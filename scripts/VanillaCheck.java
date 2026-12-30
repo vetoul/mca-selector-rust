@@ -338,16 +338,22 @@ class VanillaCheck {
         return ticks;
     }
 
-    private void verifyPlacements(int batches) throws IOException {
-        int total = 0;
+    private void verifyPlacements(int batches, boolean upgrade) throws IOException {
+        int total = 0, normalized = 0;
         for (int i = 0; i < batches; i++) {
             var root = Path.of("placements", Integer.toString(i));
-            var before = states(root.resolve("before.tsv"), read(root.resolve("input/region"), false));
-            var chunk = read(root.resolve("edited/region"), false);
+            var before = states(root.resolve("before.tsv"), read(root.resolve("input/region"), upgrade));
+            var chunk = read(root.resolve("edited/region"), upgrade);
             var expected = root.resolve("after.tsv");
             var after = states(expected, chunk);
             check(before.keySet().equals(after.keySet()) && !before.isEmpty(), root);
-            for (var pos : before.keySet()) check(before.get(pos) != after.get(pos), pos);
+            // Each historical fixture contains one edit. Both expected
+            // states match when a game upgrade discards the changed field.
+            boolean expectSame = upgrade && Files.mismatch(root.resolve("before.tsv"), expected) == -1;
+            for (var pos : before.keySet()) {
+                check((before.get(pos) == after.get(pos)) == expectSame, root + " " + pos);
+                if (expectSame) normalized++;
+            }
             var saved = Files.createDirectory(root.resolve("resaved"));
             try (var file = region(saved); var output = file.getChunkDataOutputStream(origin)) {
                 NbtIo.write(chunk.write(), output);
@@ -356,6 +362,7 @@ class VanillaCheck {
             total += after.size();
         }
         System.out.println("Minecraft reopened " + total + " placement edits");
+        if (upgrade) System.out.println("Upgrades normalized " + normalized + " edits");
     }
 
     private void verifyMaterials(Path root) throws IOException {
@@ -1117,8 +1124,8 @@ class VanillaCheck {
                 test.generateHeights();
                 return;
             }
-            if (args.length == 2 && args[0].equals("--verify-placements")) {
-                test.verifyPlacements(Integer.parseInt(args[1]));
+            if (args.length == 2 && List.of("--verify-placements", "--upgrade-placements").contains(args[0])) {
+                test.verifyPlacements(Integer.parseInt(args[1]), args[0].equals("--upgrade-placements"));
                 return;
             }
             if (args.length > 1 && args[0].equals("--materials")) {

@@ -75,6 +75,11 @@ def verify(case, exe, version, registry, block, field, value):
     if accepted:
         # The successful case must change a block, even for the default.
         initial[field] = next(item for item in choices if item != value)
+    check_edit(case, exe, version, block, initial, field, value, accepted)
+    return accepted
+
+
+def check_edit(case, exe, version, block, initial, field, value, accepted=True):
     pos = (2, 5, 3)
     original = material_region(version, [(pos, block, initial, 0)])
     source = case / "input" / REGION
@@ -87,7 +92,7 @@ def verify(case, exe, version, registry, block, field, value):
         compact = material_region(version, [(pos, block, {}, 0)])
         source.write_bytes(compact)
         check_rejected_edit(exe, case, compact, rule, field)
-        return False
+        return
     run(exe, "-m", "change", "-w", case / "input", "-o", case / "edited",
         "--fields", f'ReplaceBlocks="{rule}"')
     previous, = records(source)
@@ -98,7 +103,6 @@ def verify(case, exe, version, registry, block, field, value):
     section = edited["Level"]["Sections"][0] if version < 2800 else edited["sections"][0]
     expected = make_section(version, 0, {}, [(pos, block, initial | {field: value}, 0)])
     assert (palette_values(section) == palette_values(expected)).all(), (version, rule)
-    return True
 
 
 def main():
