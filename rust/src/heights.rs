@@ -329,7 +329,10 @@ impl StoredMaps {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Span {
     pub min: i32,
-    pub grid: Option<usize>,
+    /// Known height in sections for layouts with a numeric 3D biome grid.
+    /// Unfinished chunks can have a height before they have any biome IDs.
+    pub layers: Option<usize>,
+    has_grid: bool,
     pub version: i64,
     inferred: bool,
     stored: StoredMaps,
@@ -390,15 +393,45 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
     Ok((min, true))
 }
 
+pub(crate) fn light_marker(tags: &Tags) -> bool {
+    tags.keys()
+        .all(|key| matches!(key.as_str(), "Y" | "SkyLight" | "BlockLight"))
+}
+
+// Starting with 21w06a, a dimension's PostProcessing list has one row
+// per section, including empty sections above and below sparse terrain.
+// Later section palettes have their own height handling.
+pub(crate) fn processing_layers(tags: &Tags, version: i64) -> Result<Option<usize>> {
+    if !(2694..2834).contains(&version) {
+        return Ok(None);
+    }
+    match tags.get("PostProcessing") {
+        None => Ok(None),
+        Some(Value::List(rows)) if rows.is_empty() => Ok(None),
+        Some(Value::List(rows))
+            if rows.len() <= 256 && rows.iter().all(|row| matches!(row, Value::List(_))) =>
+        {
+            Ok(Some(rows.len()))
+        }
+        _ => Err(BiomeGridError::RowCount.into()),
+    }
+}
+
 impl Span {
+    pub fn biome_layers(self) -> Option<usize> {
+        self.layers.filter(|_| self.has_grid)
+    }
+
     pub fn read(root: &Value) -> Result<Self> {
         let version = get(root, "DataVersion")
             .and_then(Value::as_i64)
             .unwrap_or_default();
-        let Value::Compound(tags) = get(root, "Level").unwrap_or(root) else {
+        let level = get(root, "Level");
+        let Value::Compound(tags) = level.unwrap_or(root) else {
             bail!("invalid terrain chunk")
         };
-        let grid = match tags.get("Biomes") {
+        let biomes = tags.get("Biomes");
+        let grid = match biomes {
             None => None,
             Some(Value::ByteArray(b)) if b.len() == 256 => None,
             Some(Value::IntArray(b)) if b.len() == 256 && version < 2203 => None,
@@ -414,7 +447,12 @@ impl Span {
             }
             _ => bail!("unsupported legacy biome array shape"),
         };
-        let (min, inferred) = match (tags.get("yPos"), grid) {
+        let layers = if biomes.is_none() && level.is_some() {
+            processing_layers(tags, version)?
+        } else {
+            grid
+        };
+        let (min, inferred) = match (tags.get("yPos"), layers) {
             (Some(y), _) => (
                 i32::from(i8::try_from(y.as_i64().context("invalid yPos")?)?),
                 false,
@@ -424,7 +462,7 @@ impl Span {
             (None, None) if version >= 2834 => (-4, false),
             _ => (0, false),
         };
-        if let Some(layers) = grid {
+        if let Some(layers) = layers {
             ensure!(
                 min + layers as i32 <= 128,
                 "biome grid outside section range"
@@ -433,7 +471,8 @@ impl Span {
         Ok(Self {
             stored: StoredMaps::read(tags, version),
             min,
-            grid,
+            layers,
+            has_grid: grid.is_some(),
             version,
             inferred,
         })
@@ -623,7 +662,7 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
     let min = span.min;
     // PostProcessing in a modern chunk covers even missing upper air
     // sections. Do not narrow a tall dimension to its highest stored block.
-    let mut height = match (span.grid, tags.get("PostProcessing")) {
+    let mut height = match (span.layers, tags.get("PostProcessing")) {
         (Some(n), _) => n as i32 * 16,
         (None, Some(Value::List(rows))) if version >= 2834 && (1..=256).contains(&rows.len()) => {
             rows.len() as i32 * 16
@@ -634,7 +673,7 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
         ensure!(*y >= min, "terrain section below dimension minimum");
         let top = (y - min + 1) * 16;
         ensure!(
-            span.grid.is_none() || top <= height,
+            span.layers.is_none() || top <= height,
             "terrain section above biome grid"
         );
         height = height.max(top);
@@ -824,6 +863,52 @@ mod tests {
         let span = Span::read(&chunk)?;
         assert_eq!(span.min, 4);
         assert!(!span.inferred);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_processing_rows_cannot_supply_a_dimension_height() {
+        for rows in [nbt!([1, 2]), nbt!(42), Value::List(vec![nbt!([]); 257])] {
+            let root = nbt!({"DataVersion":2730,"Level":{"PostProcessing":rows}});
+            assert_eq!(
+                Span::read(&root)
+                    .unwrap_err()
+                    .downcast_ref::<BiomeGridError>(),
+                Some(&BiomeGridError::RowCount)
+            );
+        }
+    }
+
+    #[test]
+    fn post_processing_can_locate_a_dimension_without_biomes() -> Result<()> {
+        for (version, bottom, layers, width) in [
+            (2694, -4, 24, 9),
+            (2730, -4, 16, 9),
+            (2730, 4, 16, 9),
+            (2730, -8, 40, 10),
+        ] {
+            let height = (8 - bottom) as u16 * 16;
+            let surface = pack(&[height; 256], width, true);
+            let chunk = nbt!({"DataVersion":version,"Level":{
+                "Sections":[{"Y":7i8,"Palette":[{"Name":"minecraft:stone"}]}],
+                "Heightmaps":{"WORLD_SURFACE":surface.clone()},
+                "PostProcessing":vec![nbt!([]);layers]
+            }});
+            let span = Span::read(&chunk)?;
+            assert_eq!(span.min, bottom);
+            let Some(Value::Compound(mut level)) = get(&chunk, "Level").cloned() else {
+                unreachable!()
+            };
+            repair(&mut level, span, true)?;
+            assert!(!level.contains_key("Biomes"));
+            assert!(!level.contains_key("yPos"));
+            for name in &NAMES[..4] {
+                assert_eq!(
+                    get(&level["Heightmaps"], name),
+                    Some(&Value::LongArray(surface.clone()))
+                );
+            }
+        }
         Ok(())
     }
 

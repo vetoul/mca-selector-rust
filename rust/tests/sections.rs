@@ -367,6 +367,17 @@ fn invalid_legacy_entity_arrays_reject_changes_and_copies() -> Result<()> {
 }
 
 fn grid_world(path: &Path, size: usize, bottom: i32, from: i8, marker: i32) -> Result<World> {
+    grid_fixture(path, size, bottom, from, marker, true)
+}
+
+fn grid_fixture(
+    path: &Path,
+    size: usize,
+    bottom: i32,
+    from: i8,
+    marker: i32,
+    biomes: bool,
+) -> Result<World> {
     let dir = path.join("region");
     fs::create_dir_all(&dir)?;
     let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
@@ -402,6 +413,12 @@ fn grid_world(path: &Path, size: usize, bottom: i32, from: i8, marker: i32) -> R
             "Heightmaps".into(),
             nbt!({"WORLD_SURFACE":fastnbt::LongArray::new(words)}),
         );
+        if !biomes {
+            tags.remove("Biomes");
+            let mut rows = vec![nbt!([]); size / 64];
+            rows[(i32::from(from) - bottom) as usize] = nbt!([marker as i16]);
+            tags.insert("PostProcessing".into(), Value::List(rows));
+        }
     }
     writer.push(0, 42, &encode(&fastnbt::to_bytes(&level)?)?)?;
     writer.finish()?;
@@ -490,6 +507,50 @@ fn three_dimensional_biome_rows_follow_partial_transfers() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn partial_transfers_without_biomes_use_the_saved_processing_rows() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let source = grid_fixture(&dir.join("src"), 1024, -4, 6, 100, false)?;
+    let destination = grid_fixture(&dir.join("dst"), 1024, -4, 7, 200, false)?;
+    let with_grid = grid_world(&dir.join("full"), 1024, -4, 7, 200)?;
+    let transfer = |dst: &World, shift: i32, output: &Path| {
+        apply(
+            dst,
+            &selected(),
+            Edit::Paste {
+                structure_links: None,
+                source: &source,
+                offset: (0, 0),
+                destination: None,
+                overwrite: true,
+                sections: Some(&Sections::parse("6", shift)?),
+            },
+            output,
+        )
+    };
+    let out = dir.join("saved");
+    transfer(&destination, -10, &out)?;
+    let root = read(&out, "region", 0)?;
+    let level = get(&root, "Level").unwrap();
+    assert!(get(level, "Biomes").is_none() && get(level, "yPos").is_none());
+    let rows = list(level, "PostProcessing");
+    assert_eq!(rows.len(), 16);
+    assert_eq!(rows[0], nbt!([100i16]));
+    assert_eq!(rows[11], nbt!([200i16]));
+    let reject = dir.join("invalid");
+    for (dst, shift, reason) in [
+        (&destination, 6, "would leave its legacy biome grid"),
+        (&with_grid, 0, "incompatible legacy biome grids"),
+    ] {
+        let err = transfer(dst, shift, &reject).unwrap_err();
+        assert!(format!("{err:#}").contains(reason), "{err:#}");
+        assert!(!reject.exists());
+    }
+    Ok(())
+}
+
 #[test]
 fn sparse_shifted_grids_keep_their_origin_or_abort_staging() -> Result<()> {
     let tmp = tempfile::tempdir()?;

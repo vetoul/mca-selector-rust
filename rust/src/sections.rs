@@ -126,7 +126,7 @@ pub(crate) fn invalidate_blocks(t: &mut Tags) {
 const BIOME_CELLS: usize = 64;
 impl Sections {
     fn move_biomes(&self, t: &mut Tags, span: Span) -> Result<()> {
-        let Some(layers) = span.grid else {
+        let Some(layers) = span.biome_layers() else {
             return Ok(());
         };
         let bottom = span.min;
@@ -149,7 +149,7 @@ impl Sections {
     }
     fn merge_biomes(&self, s: &Tags, d: &mut Tags, span: Span) -> Result<()> {
         let bottom = span.min;
-        if span.grid.is_none() {
+        if span.biome_layers().is_none() {
             return Ok(());
         }
         let (Some(Value::IntArray(src)), Some(Value::IntArray(dst))) =
@@ -274,7 +274,7 @@ impl Sections {
             self.move_biomes(t, span)?;
         }
         let legacy_limits = if layer == "region" && role == Role::Source {
-            span.grid.map(|n| span.min..span.min + n as i32)
+            span.layers.map(|n| span.min..span.min + n as i32)
         } else {
             None
         };
@@ -321,10 +321,7 @@ impl Sections {
                         && !limits.contains(&y.checked_add(dy).context("section overflow")?)
                     {
                         // Edge sections containing only lighting are discarded on relight.
-                        if section
-                            .keys()
-                            .all(|k| matches!(k.as_str(), "Y" | "BlockLight" | "SkyLight"))
-                        {
+                        if crate::heights::light_marker(section) {
                             continue;
                         }
                         bail!("terrain section {y} would leave its legacy biome grid");
@@ -405,7 +402,10 @@ impl Sections {
         );
         let (_, other) = self.retain(dest, layer, Role::Destination, &mut edits.destination)?;
         ensure!(span.min == other.min, "different dimension minimum heights");
-        ensure!(span.grid == other.grid, "incompatible legacy biome grids");
+        ensure!(
+            span.layers == other.layers && span.biome_layers() == other.biome_layers(),
+            "incompatible legacy biome grids"
+        );
         let (s, d) = (body(source)?, body(dest)?);
         // A partial import retains destination columns and generation status.
         // The game has supplied neither terrain nor columns for this placeholder.

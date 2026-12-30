@@ -186,12 +186,8 @@ fn grid_size(body: &Tags, version: i64) -> Result<usize> {
     if version < 2203 {
         return Ok(256);
     }
-    if version >= 2694
-        && let Some(Value::List(rows)) = body.get("PostProcessing")
-        && !rows.is_empty()
-    {
-        ensure!(rows.len() <= 256, "Unexpected post-processing height");
-        return Ok(64 * rows.len());
+    if let Some(layers) = crate::heights::processing_layers(body, version)? {
+        return Ok(64 * layers);
     }
     if !(2694..2709).contains(&version) {
         return Ok(1024);
@@ -200,9 +196,15 @@ fn grid_size(body: &Tags, version: i64) -> Result<usize> {
     let Some(Value::List(sections)) = body.get("Sections") else {
         bail!("No section range for biome grid");
     };
-    let mut heights = sections.iter().filter_map(|s| match s {
-        Value::Compound(tags) if tags.len() > 1 => tags.get("Y")?.as_i64(),
-        _ => None,
+    // Light-only boundary rows can sit just outside the buildable range.
+    let mut heights = sections.iter().filter_map(|s| {
+        let Value::Compound(tags) = s else {
+            return None;
+        };
+        if crate::heights::light_marker(tags) {
+            return None;
+        }
+        tags.get("Y")?.as_i64()
     });
     let first = heights
         .next()

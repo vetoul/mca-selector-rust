@@ -499,8 +499,12 @@ fn force_creates_only_missing_versioned_arrays_and_keeps_existing_grid_sizes() -
         (2709, 1024),
         (2833, 1024),
     ] {
-        let mut level =
-            nbt!({"yPos":-4,"Sections":[{"Y":-3i8,"other":1},{"Y":19i8,"other":2},{"Y":21i8}]});
+        let mut level = nbt!({"yPos":-4,"Sections":[
+            {"Y":-5i8,"BlockLight":[B;1]},
+            {"Y":-3i8,"other":1},{"Y":19i8,"other":2},
+            {"Y":20i8,"SkyLight":[B;2]},
+            {"Y":21i8}
+        ]});
         records.push(nbt!({"DataVersion":version,"Level":level.clone()}));
         let array = if version < 1466 {
             Value::ByteArray(ByteArray::new(vec![165u8 as i8; len]))

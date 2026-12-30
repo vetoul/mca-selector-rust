@@ -672,6 +672,8 @@ A second copy keeps the bottom 256 blocks, from Y=−128 through 127. The script
 
 For sparse terrain without an explicit origin, the editor refuses to guess when stored heights contradict the blocks or a live heightmap lacks its companion `WORLD_SURFACE`. When both boundary sections establish the normal limits, height repair can proceed even if that map is damaged. Chunks with no live maps retain the conventional origin when all terrain fits.
 
+The height tests also omit `Biomes` and retain one `PostProcessing` row per section. At a dimension minimum of −64, the top of section 7 gives a relative surface height of 192. At a minimum of +64 it gives 64. The tests check the four live maps, move a populated row to the bottom section and reject a move above the build limit. Light-only rows outside the build limit do not count toward a new biome grid.
+
 ### Minestom vanilla Overworld
 
 Use the 12 files from [Minestom’s vanilla sample](https://github.com/Minestom/Minestom/tree/f3059ab8d8e52835b39e0dbc39aa0882a6aee9a0/src/test/resources/net/minestom/server/instance/anvil_vanilla_sample/dimensions/minecraft/overworld/region) ([Apache 2.0](https://github.com/Minestom/Minestom/blob/f3059ab8d8e52835b39e0dbc39aa0882a6aee9a0/LICENSE)). The scripts verify the input hashes before staging temporary copies. With Python 3.11+, nbtlib, NumPy, Pillow, JDK 21+ and JavaFX, run the following from the repository root.

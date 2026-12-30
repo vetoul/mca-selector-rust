@@ -159,9 +159,9 @@ impl Replacements {
         // 21w06a to 21w14a used variable heights before the temporary
         // return to 256 blocks. Respect verified custom 3D biome grids.
         let fixed = version < 2694 || (2709..2834).contains(&version);
-        if fixed && layout != Layout::Nested {
+        if (fixed || span.layers.is_some()) && layout != Layout::Nested {
             bottom = span.min;
-            top = bottom + span.grid.unwrap_or(16) as i32 - 1;
+            top = bottom + span.layers.unwrap_or(16) as i32 - 1;
         } else if has_origin {
             bottom = span.min;
         }
@@ -296,6 +296,27 @@ mod tests {
             // Changing blocks invalidates lighting, but the boundary
             // marker must not become a new terrain section.
             assert_eq!(result[&3], &nbt!({"Y":3i8}));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_biomes_do_not_limit_snapshot_air_fills_to_stored_sections() -> Result<()> {
+        let chunk = nbt!({"DataVersion":2694,"Level":{
+            "yPos":-4,"Sections":[{"Y":0i8,"Palette":[{"Name":"minecraft:stone"}]}],
+            "PostProcessing":vec![nbt!([]);24]
+        }});
+        let filled = apply_air(chunk, "air=glass")?.unwrap();
+        assert!(get(get(&filled, "Level").unwrap(), "Biomes").is_none());
+        let stored = rows(&filled);
+        assert!(stored.keys().copied().eq(-4..20));
+        for (y, row) in stored {
+            let name = if y == 0 {
+                "minecraft:stone"
+            } else {
+                "minecraft:glass"
+            };
+            assert_eq!(get(row, "Palette"), Some(&nbt!([{"Name":name}])));
         }
         Ok(())
     }
