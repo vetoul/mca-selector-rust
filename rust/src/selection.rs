@@ -434,6 +434,9 @@ impl Selection {
 #[path = "selection_save.rs"]
 mod save;
 
+// Includes the line ending. A regular four-coordinate row needs under 50 bytes.
+const MAX_CSV_ROW_BYTES: usize = 64 * 1024;
+
 struct CsvRows<R> {
     reader: R,
     line: String,
@@ -472,12 +475,16 @@ impl<R: BufRead> CsvRows<R> {
                 self.line.clear();
                 if let Some(progress) = validating {
                     progress.check()?;
-                    // A non-CSV file must not force an unbounded line allocation.
-                    self.reader.by_ref().take(65537).read_line(&mut self.line)?;
-                    ensure!(self.line.len() <= 65536, "Expected a selection CSV");
-                } else {
-                    self.reader.read_line(&mut self.line)?;
                 }
+                // Read one extra byte to distinguish an exact fit from a truncated row.
+                self.reader
+                    .by_ref()
+                    .take(MAX_CSV_ROW_BYTES as u64 + 1)
+                    .read_line(&mut self.line)?;
+                ensure!(
+                    self.line.len() <= MAX_CSV_ROW_BYTES,
+                    "CSV line {line_no} exceeds {MAX_CSV_ROW_BYTES} bytes"
+                );
                 let s = self.line.trim_start_matches('\u{feff}').trim();
                 if s.is_empty() {
                     continue;
@@ -587,7 +594,7 @@ fn numeric_row(bytes: &[u8]) -> Option<([i32; 4], usize, usize)> {
         let mut n = 0;
         // A supported chunk coordinate has at most nine significant digits.
         // Stop before a tenth to avoid overflow. The general parser still
-        // accepts leading zeros of any length and checks the full i32 range.
+        // accepts padded coordinates and checks the full i32 range.
         while cursor - first < 9 {
             let digit = bytes.get(cursor)?.wrapping_sub(b'0');
             if digit > 9 {
@@ -703,6 +710,21 @@ mod tests {
         for capacity in 1..=invalid.len() {
             assert!(read(invalid, capacity).is_err());
         }
+    }
+
+    #[test]
+    fn csv_limits_each_row_without_consuming_the_rest_of_the_file() -> Result<()> {
+        let row = format!("0;0;{}1;0\n", "0".repeat(MAX_CSV_ROW_BYTES - 8));
+        assert_eq!(row.len(), MAX_CSV_ROW_BYTES);
+        assert!(Selection::read(row.repeat(2).as_bytes())?.contains(1, 0));
+
+        let oversized = "0".repeat(4 * MAX_CSV_ROW_BYTES);
+        let input = format!("0;0\n{oversized};0");
+        let mut bytes = input.as_bytes();
+        let error = Selection::read(&mut bytes).unwrap_err();
+        assert_eq!(error.to_string(), "CSV line 2 exceeds 65536 bytes");
+        assert_eq!(input.len() - bytes.len(), 4 + MAX_CSV_ROW_BYTES + 1);
+        Ok(())
     }
 
     #[test]

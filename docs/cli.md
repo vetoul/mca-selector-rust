@@ -29,6 +29,7 @@ For older scripts that pass one command string, use `--use-alternative-command-p
 
 ## Folders and execution options
 
+* Each selection CSV line, including its line ending, must fit in 64 KiB. The desktop and CLI report the first oversized line. This limit applies per line regardless of file size.
 * Use `--world WorldCopy --dimension the_nether` to keep all dimensions when saving a copy. Use `--world WorldCopy/DIM-1` for a dimension-only output. With an enclosing `level.dat`, direct paths to `DIM-1`, `DIM1`, numbered mod folders, `dimensions/<namespace>/<path>` or their `region` folders retain their dimension ID for imports. This also applies to `--source-world`. Detached folders default to the Overworld.
 * If both layouts exist, `--dimension overworld`, `--dimension the_nether` and `--dimension the_end` keep selecting the older folders. Use `--dimension dimensions/minecraft/overworld`, `--dimension dimensions/minecraft/the_nether` or `--dimension dimensions/minecraft/the_end` to select the newer copy explicitly. These three paths also work with `--source-dimension` and fail if that specific folder is missing.
 * Use the exact folder name for an older mod dimension, for example `--dimension DIM-42` or `--source-dimension DIM7`. Integer player and spawn IDs match the signed number. IDs −1, 0 and 1 retain their vanilla meanings. When pasting into a numbered dimension, named lodestone and villager targets keep their original dimension and coordinates because a folder number does not supply a registry key.
