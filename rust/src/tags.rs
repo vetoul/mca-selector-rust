@@ -229,6 +229,31 @@ pub fn child<'a>(parent: &'a Value, key: &str) -> Result<Cow<'a, Value>> {
     })
 }
 
+// fastsnbt 0.3 tries numbers and booleans before bare strings. It can
+// consume the "inf" in infested_stone and then expect a comma. Quote
+// whole words with that ambiguity, leaving actual scalars unchanged.
+fn ambiguous_word(input: &str) -> Option<&str> {
+    let prefix = input.strip_prefix('-').unwrap_or(input).get(..3)?;
+    let boolean = input.starts_with("true") || input.starts_with("false");
+    if !boolean && !prefix.eq_ignore_ascii_case("inf") && !prefix.eq_ignore_ascii_case("nan") {
+        return None;
+    }
+    let len = input
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || b"_-.+".contains(b))
+        .count();
+    let word = &input[..len];
+    let number = word.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(word);
+    if matches!(word, "true" | "false")
+        || ["inf", "-inf", "nan", "infinity", "-infinity"]
+            .iter()
+            .any(|name| word.eq_ignore_ascii_case(name) || number.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    Some(word)
+}
+
 pub(crate) fn parse(text: &str) -> Result<Value> {
     ensure!(text.len() <= 1024 * 1024, TagInputError::TooLarge);
     // fastsnbt expects compact separators. Remove formatting whitespace
@@ -266,6 +291,17 @@ pub(crate) fn parse(text: &str) -> Result<Value> {
                 compact.push_str(&text[copied..start]);
                 copied = i;
             }
+        }
+        if i >= copied
+            && matches!(c, 'i' | 'I' | 'n' | 'N' | '-' | 't' | 'f')
+            && (i == copied || matches!(text.as_bytes()[i - 1], b':' | b'[' | b',' | b'{'))
+            && let Some(word) = ambiguous_word(&text[i..])
+        {
+            compact.push_str(&text[copied..i]);
+            compact.push('"');
+            compact.push_str(word);
+            compact.push('"');
+            copied = i + word.len();
         }
         if matches!(c, '"' | '\'') {
             quote = Some(c);
@@ -727,6 +763,30 @@ fn history_reuses_full_buffers_and_detaches_only_on_success() -> Result<()> {
 #[cfg(test)]
 mod snbt_tests {
     use super::*;
+
+    #[test]
+    fn scalar_prefixes_do_not_split_bare_names() -> Result<()> {
+        for word in [
+            "infested_deepslate",
+            "Infested",
+            "infinite",
+            "nanotube",
+            "true_north",
+            "falsehood",
+        ] {
+            assert_eq!(parse(word)?, Value::String(word.into()));
+            let formatted = format!("{{ {word} : [ {word} , '{word}' ] }}");
+            let quoted = format!("{{'{word}':['{word}','{word}']}}");
+            assert_eq!(parse(&formatted)?, parse(&quoted)?);
+        }
+        assert_eq!(parse("Inf")?, Value::Double(f64::INFINITY));
+        assert_eq!(parse("-inff")?, Value::Float(f32::NEG_INFINITY));
+        assert!(matches!(parse("NaNd")?, Value::Double(v) if v.is_nan()));
+        assert_eq!(parse("'true'")?, Value::String("true".into()));
+        assert_eq!(parse("0b")?, Value::Byte(0));
+        assert!(parse("{Name:infested stone}").is_err());
+        Ok(())
+    }
 
     #[test]
     fn formatted_snbt_keeps_string_contents_and_numeric_types() -> Result<()> {
