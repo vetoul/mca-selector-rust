@@ -6,7 +6,9 @@ Use Python 3.11+ on a Windows GPU desktop with the matching checkout.
 
 Each test opens a generated world on a private desktop and sends keys
 directly to its own window. Only the supplied local binaries run.
-The archive is read only.
+The archive is read only. To stress Windows shutdown, add --shutdown-runs 180.
+This cycles through the languages and closes each new process as soon as
+the terrain is ready, without sending keyboard shortcuts.
 """
 import argparse
 import ctypes as ct
@@ -183,58 +185,79 @@ def snapshot(world):
             for p in world.rglob("*") if p.is_file()}
 
 
-def exercise(folder, root, locale):
+def profile(root):
     env = {k: v for k, v in os.environ.items() if not k.startswith("MCA_")}
     env.update(APPDATA=str(root), LOCALAPPDATA=str(root), TMP=str(root), TEMP=str(root))
+    return env
+
+
+def fixture(folder, root):
     world = root / "Windward Îles 休"
     subprocess.run([folder / "mca-selector-cli.exe", "-m", "fixture", "--side", "2", "-o", world],
-                   cwd=root, env=env, timeout=60, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
-    before = snapshot(world)
+                   cwd=root, env=profile(root), timeout=60, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
     require(len(list(world.glob("region/*.mca"))) == 4, "Expected a four-region fixture")
+    return world
+
+
+def exercise(folder, root, world, locale, *, shutdown):
     args = [folder / "MCA Selector.exe", "--debug", "--world", world, "--locale", locale,
             "--process-threads", "4", "--write-threads", "1"]
     indexed = r"desktop_index regions=4 chunks=4096 "
     complete = r"visible=4 ready=4 failed=0 .*view=terrain"
-    with launch(args, root, env) as editor:
+    with launch(args, root, profile(root)) as editor:
         editor.expect(indexed)
         ready = "desktop_ready " + complete
         overlay = "view_ready action=overlay " + complete
         editor.expect(ready)
         window = editor.window()
-        editor.key(window, ord("H"), overlay, hold=True)
-        editor.key(window, ord("H"), overlay, 2)
-        editor.key(window, 0x74, ready, 2, hold=True)  # F5
-        editor.key(window, ord("F"), "view_ready action=fit " + complete)
+        if not shutdown:
+            editor.key(window, ord("H"), overlay, hold=True)
+            editor.key(window, ord("H"), overlay, 2)
+            editor.key(window, 0x74, ready, 2, hold=True)  # F5
+            editor.key(window, ord("F"), "view_ready action=fit " + complete)
         editor.close(window)
         trace = editor.log.read_text(encoding="utf8")
-        for pattern in (indexed, ready, overlay):
+        for pattern, expected in zip((indexed, ready, overlay), (1, 1, 0) if shutdown else (2, 2, 2)):
             hits = len(re.findall(pattern, trace))
-            require(hits == 2, f"{locale} expected two events for {pattern}, got {hits}")
+            require(hits == expected, f"{locale} expected {expected} events for {pattern}, got {hits}")
 
     history = root / "MCA Selector/recent.sqlite"
     with closing(sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("SELECT root, dimension FROM recent").fetchall()
         require(len(rows) == 1 and Path(rows[0][0]).samefile(world)
                 and rows[0][1] == "minecraft:overworld", f"Unexpected history {rows}")
-    require(snapshot(world) == before, "Opening the generated world changed its files")
-    print(locale, "verified startup, fit, both overlay toggles, reload, held keys, exit, history and input hashes",
-          flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--tested", type=Path, required=True, help="trusted local Windows package directory")
+    parser.add_argument("--shutdown-runs", type=int, metavar="N",
+                        help="close immediately after the terrain draw on N separate launches")
     args = parser.parse_args()
+    if args.shutdown_runs is not None and args.shutdown_runs < 1:
+        parser.error("--shutdown-runs must be positive")
     if sys.platform != "win32":
         parser.error("This check requires Windows")
     folder = args.tested.resolve(strict=True)
     check(args.archive, folder)
     locales = (REPO / "rust/data/native.tsv").read_text(encoding="utf8").splitlines()[0].split("\t")
     require(all(locales) and len(set(locales)) == len(locales), "Missing or duplicate locale")
-    for locale in locales:
-        with tempfile.TemporaryDirectory(prefix="MCA desktop ") as temp:
-            exercise(folder, Path(temp).resolve(), locale)
+    runs = args.shutdown_runs or len(locales)
+    with tempfile.TemporaryDirectory(prefix="MCA desktop ") as temp:
+        root = Path(temp).resolve()
+        world = fixture(folder, root)
+        before = snapshot(world)
+        for i in range(runs):
+            locale = locales[i % len(locales)]
+            with tempfile.TemporaryDirectory(dir=root) as home:
+                exercise(folder, Path(home), world, locale, shutdown=args.shutdown_runs is not None)
+            require(snapshot(world) == before, "Opening the generated world changed its files")
+            if args.shutdown_runs:
+                print(f"{i+1}/{runs} {locale} verified terrain draw, exit, history and input hashes", flush=True)
+            else:
+                print(locale, "verified startup, fit, both overlay toggles, reload, held keys, exit, history and input hashes",
+                      flush=True)
 
 
 if __name__ == "__main__":
