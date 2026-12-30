@@ -139,18 +139,52 @@ impl Studio {
                 self.edit(Field::Channel(next));
             }
             "up" | "down" if !k.modifiers.control => {
-                if let (Some(i), Some(picker)) = (active, &mut self.color_picker) {
+                if let Some(i) = active {
                     let step = if k.modifiers.shift { 10 } else { 1 };
-                    let delta = if k.key == "up" { step } else { -step };
-                    let next = picker.components()[i].saturating_add_signed(delta);
-                    picker.text[i] = next.to_string();
-                    self.edit(Field::Channel(i));
+                    self.step_channel(i, if k.key == "up" { step } else { -step });
                 }
             }
             "escape" | "enter" => {}
             _ => return self.type_key(k, win, cx),
         }
         cx.stop_propagation();
+    }
+
+    fn step_channel(&mut self, i: usize, delta: i8) -> bool {
+        let Some(picker) = &mut self.color_picker else {
+            return false;
+        };
+        let current = channel(&picker.text[i]);
+        let next = current
+            .unwrap_or(picker.original[i])
+            .saturating_add_signed(delta);
+        if current == Some(next) {
+            return false;
+        }
+        picker.text[i] = next.to_string();
+        // Refresh the caret when a step changes the number of digits.
+        // Scrolling another channel must leave the current input alone.
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.field == Field::Channel(i))
+        {
+            self.edit(Field::Channel(i));
+        }
+        true
+    }
+
+    fn scroll_channel(&mut self, i: usize, e: &ScrollEvent, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
+        if dy.is_finite()
+            && dy != 0.
+            && self.color_picker.as_ref().is_some_and(|p| p.drag.is_none())
+            && !self.editing.as_ref().is_some_and(Editing::composing)
+            && self.step_channel(i, dy.signum() as i8)
+        {
+            cx.notify();
+        }
     }
 
     fn press_channel(&mut self, i: usize, e: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -215,6 +249,7 @@ impl Studio {
                             .flex_1()
                             .h(px(36.))
                             .cursor_pointer()
+                            .on_scroll(cx.listener(move |s, e, _, cx| s.scroll_channel(i, e, cx)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |s, e, _, cx| s.press_channel(i, e, cx)),
@@ -229,7 +264,12 @@ impl Studio {
                                 .size_full(),
                             ),
                     )
-                    .child(div().w(px(64.)).child(self.entry(cx, Field::Channel(i))))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .on_scroll(cx.listener(move |s, e, _, cx| s.scroll_channel(i, e, cx)))
+                            .child(self.entry(cx, Field::Channel(i))),
+                    )
             })
             .collect::<Vec<_>>();
         let buttons = row()

@@ -125,6 +125,59 @@ fn edit_cancel_correct_and_commit_without_map_commands(cx: &mut TestAppContext) 
     }
 }
 
+#[gpui::test]
+fn scrolling_preserves_keyboard_input_and_clamps_channels(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|win, cx| {
+        let mut s = Studio::empty(None, win, cx);
+        s.focus.focus(win, cx);
+        s.color_picker = Some(Box::new(Picker::new(Swatch::Detail, 0x0963ff00)));
+        s
+    });
+    cx.run_until_parked();
+    let tracks = view.read_with(cx, |s, _| {
+        s.color_picker
+            .as_ref()
+            .unwrap()
+            .tracks
+            .each_ref()
+            .map(|t| t.get())
+    });
+    let wheel = |i: usize, dy| ScrollEvent {
+        position: tracks[i].center(),
+        delta: ScrollDelta::Lines(point(0., dy)),
+        ..Default::default()
+    };
+    cx.simulate_keystrokes("tab");
+    cx.simulate_event(wheel(0, 3.));
+    cx.simulate_event(wheel(1, 2.));
+    cx.simulate_event(wheel(2, 4.));
+    cx.simulate_event(wheel(3, -1.));
+    view.read_with(cx, |s, _| {
+        assert_eq!(
+            s.color_picker.as_ref().unwrap().components(),
+            [10, 100, 255, 0]
+        );
+    });
+    cx.simulate_input("42");
+    view.read_with(cx, |s, _| {
+        assert_eq!(
+            s.color_picker.as_ref().unwrap().components(),
+            [42, 100, 255, 0]
+        );
+    });
+    view.update_in(cx, |s, win, cx| {
+        s.replace_and_mark_text_in_range(Some(0..2), "7", None, win, cx);
+        assert_eq!(s.marked_text_range(win, cx), Some(0..1));
+    });
+    cx.simulate_event(wheel(0, 1.));
+    cx.simulate_event(wheel(1, -1.));
+    view.update_in(cx, |s, win, cx| {
+        assert_eq!(s.marked_text_range(win, cx), Some(0..1));
+        let picker = s.color_picker.as_ref().unwrap();
+        assert_eq!(picker.components(), [7, 100, 255, 0]);
+    });
+}
+
 #[cfg(windows)]
 mod native {
     use super::*;
@@ -161,6 +214,19 @@ mod native {
     fn click(win: &mut Window, cx: &mut App, position: Point<Pixels>) {
         down(win, cx, position);
         up(win, cx, position);
+    }
+
+    fn wheel(win: &mut Window, cx: &mut App, position: Point<Pixels>, delta: ScrollDelta) {
+        win.dispatch_event(
+            ScrollEvent {
+                position,
+                delta,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        win.draw(cx).clear(cx);
     }
 
     fn dialog(s: &Studio) -> &Picker {
@@ -202,6 +268,8 @@ mod native {
         let initial = view.read(cx).map.style.clone();
         let camera = view.read(cx).camera;
         open(view, win, cx, slot)?;
+        let panel = view.read(cx).panel_scroll(ScrollPanel::View).clone();
+        let offset = panel.offset();
         let outside = point(
             win.viewport_size().width - px(8.),
             win.viewport_size().height / 2.,
@@ -211,6 +279,7 @@ mod native {
         for i in 0..4 {
             let track = dialog(view.read(cx)).tracks[i].get();
             down(win, cx, point(track.left(), track.center().y));
+            wheel(win, cx, track.center(), ScrollDelta::Lines(point(0., 1.)));
             ensure!(dialog(view.read(cx)).components()[i] == 0);
             win.dispatch_event(
                 MouseMoveEvent {
@@ -229,7 +298,24 @@ mod native {
                 p.components()[i] == 255 && p.drag.is_none(),
                 "unreleased slider {i}"
             );
+            let field = point(track.right() + px(32.), track.center().y);
+            let lines = |y| ScrollDelta::Lines(point(0., y));
+            let pixels = |y| ScrollDelta::Pixels(point(px(0.), px(y)));
+            for (position, delta, expected) in [
+                (track.center(), lines(-3.), 254),
+                (field, pixels(-0.5), 253),
+                (field, ScrollDelta::Lines(point(-1., 0.)), 253),
+                (track.center(), pixels(16.), 254),
+                (field, lines(3.), 255),
+            ] {
+                wheel(win, cx, position, delta);
+                ensure!(
+                    dialog(view.read(cx)).components()[i] == expected,
+                    "wheel at {position:?} on channel {i} of swatch {slot}, expected {expected}"
+                );
+            }
         }
+        ensure!(panel.offset() == offset);
         let s = view.read(cx);
         ensure!(s.map.style == initial && s.camera == camera && s.count == 0 && s.undo.is_empty());
         let cancel = dialog(s).buttons.get()[0];
@@ -277,6 +363,7 @@ mod native {
                         exercise(&view, win, cx, slot)?;
                     }
                     println!("All four swatches handled drags, outside releases, Cancel and OK");
+                    println!("Verified wheel steps on all four tracks and fields for every swatch");
                     for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
                         ui_language::set(index);
                         view.update(cx, |s, _| {
