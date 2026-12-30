@@ -141,10 +141,7 @@ impl Stroke {
         let shift = if self.whole { 0 } else { 5 };
         let lo = Region(from.0.min(to.0) >> shift, from.1.min(to.1) >> shift);
         let hi = Region(from.0.max(to.0) >> shift, from.1.max(to.1) >> shift);
-        for (&region, present) in world.regions.range(lo..=hi) {
-            if !(lo.1..=hi.1).contains(&region.1) {
-                continue;
-            }
+        for (&region, present) in super::regions_in(&world.regions, [lo.0, lo.1, hi.0, hi.1]) {
             let (column, row) = axes((region.0, region.1));
             if self.whole {
                 if minor_at(column) == row {
@@ -175,16 +172,9 @@ impl Stroke {
         }
     }
 
-    // Source order matches the overview's vertical runs. The overview
-    // intersects the Z range in each column when it clips those runs.
-    pub(super) fn touched_regions(
-        &self,
-        [left, top, right, bottom]: [i32; 4],
-    ) -> impl Iterator<Item = &Region> {
-        self.touched
-            .regions
-            .range(Region(left, top)..=Region(right, bottom))
-            .map(|(r, _)| r)
+    // Source order matches the overview's vertical runs.
+    pub(super) fn touched_regions(&self, view: [i32; 4]) -> impl Iterator<Item = &Region> {
+        super::regions_in(&self.touched.regions, view).map(|(r, _)| r)
     }
 
     pub fn preview(&self, r: Region, current: Mask) -> Mask {

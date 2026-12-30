@@ -44,6 +44,8 @@ Run `cargo test --release --locked --bin mca-selector empty_positions` to check 
 
 Use `--only time_selection_history --only time_occupied_selection_history` with the optional runner for [pointer timings](benchmarks.md#large-rectangle-selections). Both tests start with all 65,536 regions selected. Each applies 20 wide drags, undoes all 20 and redoes them. The first changes whole regions. The second paints only occupied chunks, leaving empty CSV positions intact in four out of five regions. Both verify every mask and the live count after each step outside the timed sections.
 
+Run `cargo test --release --locked --bin mca-selector time_horizontal_drags -- --ignored --nocapture` for [narrow selections](benchmarks.md#horizontal-drags). Each case starts empty. The test drags right to left across one row, checks every selected mask and the live chunk count, then undoes the edit and checks that the selection is empty. It repeats this for 128 rows in both chunk and whole-region mode.
+
 To compare whole regions with Java 2.9, set `$jar` to the verified original JAR and use JDK 24. Run the following from the repository root in PowerShell.
 
 ```powershell

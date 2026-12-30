@@ -85,12 +85,11 @@ pub(super) fn overview(
         let end = (start + 32. * scale).round().max(start.round() + 1.);
         (start.round() as u32).min(px)..(end as u32).min(px)
     };
-    let [left, top, right, bottom] = camera.region_bounds();
-    let range = Region(left, top)..=Region(right, bottom);
-    let keys = selection.regions.range(range).map(|(&r, m)| (r, **m));
+    let bounds = camera.region_bounds();
+    let keys = super::regions_in(&selection.regions, bounds).map(|(&r, m)| (r, **m));
     let touched = stroke
         .into_iter()
-        .flat_map(|brush| brush.touched_regions([left, top, right, bottom]))
+        .flat_map(|brush| brush.touched_regions(bounds))
         .map(|&r| {
             (
                 r,
@@ -101,9 +100,6 @@ pub(super) fn overview(
             )
         });
     for (r, raw) in keys.chain(touched) {
-        if !(top..=bottom).contains(&r.1) {
-            continue;
-        }
         let base = if selection.inverted {
             raw.inverted()
         } else {

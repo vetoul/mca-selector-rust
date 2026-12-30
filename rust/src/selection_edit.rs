@@ -51,14 +51,15 @@ impl SelectionEdit {
         // Adding chunks to an inverted selection clears raw exceptions.
         let fill = add != base.inverted;
         let mut changes = Changes::default();
-        for (r, paint) in regions {
+        // Let a rectangular iterator choose its traversal once per drag.
+        regions.for_each(|(r, paint)| {
             if let Some(mask) = lookup(r) {
                 let changed = paint.intersect(if fill { mask.inverted() } else { *mask });
                 changes.push(r, Some(mask), changed);
             } else if fill {
                 changes.push(r, None, paint);
             }
-        }
+        });
         changes.trim();
         (changes.len() != 0).then_some(Self::Toggle(changes))
     }

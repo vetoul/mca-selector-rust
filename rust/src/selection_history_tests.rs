@@ -106,6 +106,53 @@ fn broad_edits_restore_csv_exceptions_and_recount_after_reload() {
 }
 
 #[test]
+#[ignore = "manual timing of horizontal drags and undo, no window or file I/O"]
+fn time_horizontal_drags() {
+    for (width, depth) in [(256, 256), (32, 2048), (2048, 32), (64, 64)] {
+        let mut world = tests::world(0);
+        world.regions = (-width / 2..width / 2)
+            .flat_map(|x| (-depth / 2..depth / 2).map(move |z| (Region(x, z), Mask::FULL)))
+            .collect();
+        world.count = world.regions.len() as u64 * 1024;
+        let mut selected = Arc::new(Selection::default());
+        let mut count = 0;
+        for whole in [true, false] {
+            let mut elapsed = std::time::Duration::ZERO;
+            for row in -64..64 {
+                let rect = Rect {
+                    start: (width * 16 - 1, row),
+                    end: (-width * 16, row),
+                    whole,
+                    add: true,
+                };
+                let start = Instant::now();
+                let mut edit = rect.finish(&selected, &world).unwrap();
+                edit.swap(&mut selected, &mut count, Some(&world));
+                elapsed += start.elapsed();
+
+                let bits = if whole { 1024 } else { 32 };
+                assert_eq!(count, width as u64 * bits);
+                assert_eq!(selected.regions.len(), width as usize);
+                let mut expected = Mask::default();
+                for i in 0..1024 {
+                    expected.set(i, whole || i / 32 == (row & 31) as usize);
+                }
+                for x in -width / 2..width / 2 {
+                    assert_eq!(selected.mask(Region(x, row >> 5)), expected);
+                }
+                let start = Instant::now();
+                edit.swap(&mut selected, &mut count, Some(&world));
+                elapsed += start.elapsed();
+                assert!(selected.regions.is_empty());
+                assert_eq!(count, 0);
+            }
+            let micros = elapsed.as_micros();
+            eprintln!("horizontal {width}x{depth} whole={whole} drag_undo_us={micros}");
+        }
+    }
+}
+
+#[test]
 #[ignore = "manual timing of a full pointer undo stack on a large region index"]
 fn time_selection_history() {
     time_history(true);

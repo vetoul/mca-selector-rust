@@ -49,6 +49,21 @@ Across all 60 actions, the median fell from 204.2 to 46.3 ms for whole regions a
 
 In a separate 12-pair comparison, the same 20 dense whole-region drags took **31.1 ms in Java 2.9 and 21.1 ms in Rust**. The Java harness used the original JAR’s [selection API](https://github.com/Querz/mcaselector/blob/88884a9b41dc834189eb90a872388fb226d77985/src/main/java/net/querz/mcaselector/selection/Selection.java) in the desktop's coordinate order on JDK 24. Only Rust recorded undo history. Both programs checked all regions and live counts. Chunk mode differs on empty positions, so its timings above compare only Rust builds.
 
+### Horizontal drags
+
+A narrow selection can skip offscreen rows in each region column. For very wide or sparse rectangles, the editor still scans the stored keys in order. The [horizontal drag test](testing.md#run-the-optional-windows-tests) times 128 full-width drags and their undos on dense in-memory grids. Each drag selects one row of regions or one row of chunks. The timer includes live counts and history, excluding setup, mask verification and drawing.
+
+| Grid in regions (X × Z) | Whole regions, [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/89f6c314d835cacfeaa9f3eadf83c634e362ff97) | Whole regions, updated | Chunks, previous | Chunks, updated |
+| --- | ---: | ---: | ---: | ---: |
+| 256 × 256 | 21.06 ms | 4.06 ms | 19.72 ms | 5.85 ms |
+| 32 × 2,048 | 19.86 ms | 0.89 ms | 16.41 ms | 1.14 ms |
+| 2,048 × 32 | 35.93 ms | 35.80 ms | 51.65 ms | 51.56 ms |
+| 64 × 64 | 1.89 ms | 1.53 ms | 2.19 ms | 2.08 ms |
+
+These are medians of 18 alternating pairs after one warmup per build on the same four Windows logical processors. Both processes peaked at about 34.8 MiB. An earlier run on four busy processors showed slower times for the widest grid. On the quieter set the difference was under 1% in both modes. A second ten-pair run with the broad history tests also showed little change on that grid.
+
+Separately, repeating the 20 broad whole-region edits above on the same quieter processors took 34.8 ms in Java 2.9 and 34.6 ms in the updated Rust build. Rust was faster in seven of 12 pairs. The results were too close to call a winner.
+
 ### Growing parallel strips
 
 A radius search can expand consecutive identical rows together. On a 128 × 128 region grid, the selection contained 11 full-height strips one region wide, 12 regions apart. Expansion stayed within the grid. The test checked every resulting region mask after timing.

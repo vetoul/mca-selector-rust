@@ -24,10 +24,7 @@ impl Rect {
         if self.add == base.inverted {
             // Erasing raw bits can only affect existing keys. An arbitrarily
             // large empty rectangle never needs a dense scan.
-            let keys = base
-                .regions
-                .range(first..=last)
-                .filter(|(r, _)| (first.1..=last.1).contains(&r.1))
+            let keys = super::regions_in(&base.regions, [first.0, first.1, last.0, last.1])
                 .map(|(&r, _)| (r, bits(r)));
             return Ok(SelectionEdit::drag(base, self.add, keys, sweep));
         }

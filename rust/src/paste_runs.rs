@@ -33,17 +33,13 @@ impl Columns {
             // A small border lets consecutive drags share the scan. Clip
             // each column before merging across X, since clipping can make
             // neighboring spans match even when their full extents differ.
-            let lo = Region(left - MARGIN, top - MARGIN);
-            let hi = Region(right + MARGIN, bottom + MARGIN);
-            let keys = source
-                .regions
-                .range(lo..=hi)
-                .filter_map(move |(&r, _)| (lo.1..=hi.1).contains(&r.1).then_some(r));
+            let padded = [left - MARGIN, top - MARGIN, right + MARGIN, bottom + MARGIN];
+            let keys = super::regions_in(&source.regions, padded).map(|(&r, _)| r);
             let mut runs = vertical(keys).peekable();
             self.spans.clear();
             self.spans.extend(runs.by_ref().take(MAX_SPANS));
             if runs.peek().is_none() {
-                self.bounds = [lo.0, lo.1, hi.0, hi.1];
+                self.bounds = padded;
                 self.source = Arc::downgrade(source);
             } else {
                 // Stream the rest in order, never reuse an incomplete view.
@@ -138,9 +134,10 @@ mod tests {
     #[test]
     fn clipped_runs_match_fresh_scans_across_pans_and_clipboard_changes() {
         let mut cache = Columns::default();
-        for stride in [5, 11] {
+        for (stride, depth) in [(5, 28), (11, 80)] {
             let selection = source((-54..=54).flat_map(|x| {
-                (-44..=44).filter_map(move |z| ((x * x + z) % stride != 0).then_some(Region(x, z)))
+                (-depth..=depth)
+                    .filter_map(move |z| ((x * x + z) % stride != 0).then_some(Region(x, z)))
             }));
             for i in -45i32..=45 {
                 let [l, t, r, b] = [i - 18, i / 2 - 9, i + 18, i / 2 + 9];

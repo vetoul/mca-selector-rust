@@ -5,6 +5,10 @@ use mca_selector::{
 };
 use std::sync::Arc;
 
+#[path = "region_window.rs"]
+mod region_window;
+use region_window::regions_in;
+
 #[path = "background.rs"]
 mod background;
 pub use background::Backdrop;
@@ -288,14 +292,11 @@ impl Rect {
     }
     pub fn finish(self, base: &Selection, world: &World) -> Option<SelectionEdit> {
         let (x0, z0, x1, z1) = self.bounds();
-        let regions = world
-            .regions
-            .range(Region(x0 >> 5, z0 >> 5)..=Region(x1 >> 5, z1 >> 5))
-            .filter(|(r, _)| r.1 >= z0 >> 5 && r.1 <= z1 >> 5);
         let n = base.regions.len();
         if n == 0 && self.add == base.inverted {
             return None;
         }
+        let regions = regions_in(&world.regions, [x0 >> 5, z0 >> 5, x1 >> 5, z1 >> 5]);
         let area = (i64::from(x1 >> 5) - i64::from(x0 >> 5) + 1)
             * (i64::from(z1 >> 5) - i64::from(z0 >> 5) + 1);
         // Avoid scanning a large selection to paint a small rectangle.
@@ -573,12 +574,7 @@ impl Scene {
                 });
                 markers.flush(win, colors.paste);
             } else {
-                let [lo, top, hi, bottom] = bounds;
-                let visible = chunks
-                    .regions
-                    .range(Region(lo, top)..=Region(hi, bottom))
-                    .filter(|(r, _)| (top..=bottom).contains(&r.1));
-                for (&r, mask) in visible {
+                for (&r, mask) in regions_in(&chunks.regions, bounds) {
                     let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);
                     if **mask == Mask::FULL {
                         quad(win, x, y, edge, edge, colors.paste);
