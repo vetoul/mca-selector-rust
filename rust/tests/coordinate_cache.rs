@@ -1411,6 +1411,62 @@ fn stage_cache_migrates_and_recovers_without_losing_activity() -> Result<()> {
 }
 
 #[test]
+fn timestamp_plans_keep_list_order_and_skip_only_decided_payloads() -> Result<()> {
+    let s = Session::new()?;
+    let pos = Region(-1, 0);
+    let dir = s.world.join("region");
+    fs::create_dir_all(&dir)?;
+    let mut writer = Writer::create(&dir.join(pos.name()))?;
+    // Write out of slot order. One payload is deliberately unreadable and
+    // the legacy spawn chunk has an unavailable entity list.
+    writer.push(1023, i32::MIN as u32, &encode(b"invalid NBT")?)?;
+    writer.push(0, 0, &mca_selector::fixture::chunk(-32, 0, true)?)?;
+    let spawn = nbt!({"DataVersion":2567,"Level":{
+        "xPos":-1,"zPos":1,"Status":"spawn",
+        "Entities":fastnbt::LongArray::new(vec![]),
+        "Sections":[{"Y":0i8,"Palette":[{"Name":"minecraft:stone"}]}]
+    }});
+    writer.push(63, 7, &encode(&fastnbt::to_bytes(&spawn)?)?)?;
+    writer.finish()?;
+
+    for (expr, slots) in [
+        ("Timestamp = -2147483648", &[1023][..]),
+        ("Timestamp >= 0 AND Palette contains stone", &[0, 63]),
+        ("Palette contains stone AND Timestamp = 7", &[63]),
+        ("Timestamp < 0 OR Biome contains plains", &[0, 1023]),
+        ("Timestamp = 7 OR (#Entities > 0 AND Timestamp = 0)", &[63]),
+        ("Timestamp = 7 AND (#Entities > 0 OR Timestamp = 7)", &[]),
+        ("Timestamp = 7 AND (Timestamp = 7 OR #Entities > 0)", &[63]),
+    ] {
+        let mut expected = Selection::default();
+        for &slot in slots {
+            let (x, z) = pos.chunk(slot);
+            expected.set(x, z, true);
+        }
+        assert_eq!(s.compare(expr, None, 0)?, expected, "{expr}");
+        s.assert_headers(0)?;
+    }
+    // Widen the timestamp range but exclude the unreadable slot by scope.
+    let mut scope = Selection::default();
+    scope.set(-1, 1, true);
+    scope.set(-32, 2, true); // vacant
+    let expr = "Timestamp <= 7 AND Palette contains stone";
+    let limited = s.compare(expr, Some(&scope), 0)?;
+    scope.set(-32, 2, false);
+    assert_eq!(limited, scope);
+    assert!(!s.db.exists());
+    let csv = s.temp.path().join("bad.csv");
+    let result = s
+        .cli("select")
+        .args(["-q", "Timestamp < 0 AND Palette contains stone", "-o"])
+        .arg(&csv)
+        .output()?;
+    assert!(!result.status.success());
+    assert!(!csv.exists());
+    Ok(())
+}
+
+#[test]
 fn timestamp_queries_learn_only_regions_read_in_full_and_use_live_signed_headers() -> Result<()> {
     let s = Session::new()?;
     let dir = s.world.join("region");

@@ -100,6 +100,7 @@ impl CsvQuery {
                 name,
                 "xPos"
                     | "zPos"
+                    | "Timestamp"
                     | "InhabitedTime"
                     | "LastUpdate"
                     | "Status"
@@ -137,7 +138,14 @@ impl CsvQuery {
             CsvPlan::Stored(query) => {
                 let check = || super::Query::check_cancelled(Some(progress));
                 let files = crate::world::WorldFiles::resolve(path, dimension, paths, &check)?;
-                let checks = Checks::for_csv(&files, query);
+                // A timestamp search without stored fields needs a live
+                // header anyway. Read it once and keep the same file open
+                // for any remaining palette, structure or list predicates.
+                let checks = if query.needs.fields {
+                    Checks::for_csv(&files, query)
+                } else {
+                    None
+                };
                 let reused = checks.as_ref().map_or(0, Checks::reused_headers);
                 let (world, selected) = if query.needs.neighbors
                     || reused == files.revision.regions("region").len()

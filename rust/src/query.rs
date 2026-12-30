@@ -1238,10 +1238,11 @@ impl Query {
                         return Ok(selected);
                     }
                 }
-                // Plan the remaining scalar reads from the live header, even
-                // on a first scan. A header decision for an unchecked slot
-                // must never assume its stored coordinates match the filename.
-                if metadata && n.timestamps && capture.is_none() {
+                // Resolve timestamps before sizing read-ahead, including for
+                // palette, structure and entity scans. Unchecked slots can use
+                // physical positions here, never unverified stored X/Z tags.
+                // A desktop capture still needs every value in its column.
+                if n.timestamps && capture.is_none() {
                     let unchecked = pending.intersect(header_pending.inverted());
                     if !unchecked.is_empty() {
                         let (hits, rest) =
@@ -1330,23 +1331,12 @@ impl Query {
                     }
                     return Ok(selected);
                 }
-                // A timestamp can decide a slot before its payload is read.
-                // Publish the region only if every occupied slot was decoded.
-                let mut read_all = check_axes;
                 for i in file.scan_order(pending) {
                     check()?;
                     let (x, z) = pos.chunk(i);
                     let mut rec = Record::empty(world, x, z);
                     rec.selected = limit.is_some();
                     rec.stamp = file.slots[i].epoch_seconds();
-                    if n.timestamps
-                        && capture.is_none()
-                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Header)?
-                    {
-                        read_all = false;
-                        selected.set(i, hit);
-                        continue;
-                    }
                     if n.method {
                         rec.method = file.filter_method(i)?;
                         if n.layer_methods {
@@ -1369,9 +1359,7 @@ impl Query {
                     let terrain = || file.chunk_error(i, method);
                     if n.fields {
                         rec.fields = Fields::read(bytes).with_context(terrain)?;
-                        if read_all {
-                            observe(i, method, &rec);
-                        }
+                        observe(i, method, &rec);
                     }
                     if !n.counts
                         && let Some(rows) = &mut values
@@ -1483,11 +1471,11 @@ impl Query {
                         selected.set(i, self.test_record(rec)?);
                     }
                 }
-                if read_all && let Some(cache) = coordinates {
+                if check_axes && let Some(cache) = coordinates {
                     cache.remember(pos, &mask, &exceptions, learned);
                 }
                 if let (Some(index), Some(row)) = (capture, values) {
-                    selected = index.add(pos, mask, row, read_all && exceptions.is_empty());
+                    selected = index.add(pos, mask, row, check_axes && exceptions.is_empty());
                 }
                 Ok(selected)
             },
