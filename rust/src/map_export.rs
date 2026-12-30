@@ -168,7 +168,7 @@ impl Layout {
 
     fn write(
         &self,
-        out: &mut (impl Write + Send),
+        mut write_strip: impl FnMut(&[u8]) -> Result<()> + Send,
         workers: &mut [Tiles],
         overlay: Option<&Overlay>,
         progress: &WriteProgress,
@@ -179,7 +179,7 @@ impl Layout {
         let pitch = width * 4;
         let mut encode = |pixels: &[u8], lines: usize| -> Result<()> {
             progress.check()?;
-            out.write_all(&pixels[..lines * pitch])?;
+            write_strip(&pixels[..lines * pitch])?;
             progress.advance(lines);
             Ok(())
         };
@@ -414,6 +414,48 @@ pub fn export_tracked(
     .save(world, selection, output, db, progress)
 }
 
+// The fast PNG compressor encodes zero runs very cheaply, but emits
+// other bytes as literals. If more than a quarter of the sample differs
+// from both neighbours, prefer string matches across rows. Check only
+// the first strip to avoid holding extra pixels. Odd strides keep
+// the sample from always landing on the same block in a chunk.
+fn detailed_strip(rgba: &[u8], width: usize) -> bool {
+    let (pixels, _) = rgba.as_chunks::<4>();
+    let rows = pixels.len() / width;
+    let mut changed = 0;
+    let mut total = 0;
+    for y in (1..rows).step_by((rows / 32) | 1) {
+        for x in (1..width).step_by((width / 128) | 1) {
+            let i = y * width + x;
+            if pixels[i] != pixels[i - 1] && pixels[i] != pixels[i - width] {
+                changed += 1;
+            }
+            total += 1;
+        }
+    }
+    changed * 4 > total
+}
+
+fn png_writer<W: Write>(
+    file: W,
+    width: usize,
+    height: usize,
+    scale: PngScale,
+    first_strip: &[u8],
+) -> Result<png::Writer<W>> {
+    let mut encoder = png::Encoder::new(file, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    if scale == PngScale::FULL && !detailed_strip(first_strip, width) {
+        encoder.set_compression(png::Compression::Fast);
+    } else {
+        // Scaled maps also have short repeating patterns across scanlines.
+        encoder.set_deflate_compression(png::DeflateCompression::Level(1));
+        encoder.set_filter(png::Filter::Up);
+    }
+    Ok(encoder.write_header()?)
+}
+
 pub struct PngExport<'a> {
     pub display: Display,
     pub overlay: Option<&'a Overlay>,
@@ -473,29 +515,30 @@ impl PngExport<'_> {
             } else {
                 overlay
             };
-            let mut encoder = png::Encoder::new(file, width as u32, height as u32);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            if scale == PngScale::FULL {
-                encoder.set_compression(png::Compression::Fast);
-            } else {
-                // Downsampling turns wide areas of one color into short
-                // repeated patterns. Match across rows in the DEFLATE window
-                // instead of emitting each nonzero color as a literal.
-                encoder.set_deflate_compression(png::DeflateCompression::Level(1));
-                encoder.set_filter(png::Filter::Up);
-            }
-            let mut png = encoder.write_header()?;
-            let mut stream = png.stream_writer_with_size(128 * 1024)?;
+            // Defer the header until the renderer hands us its first strip.
+            // Keep the writer so IEND and flush errors reach save_file.
+            let mut png = None;
+            let mut start = Some((file, &mut png));
+            let mut stream = None;
             layout.write(
-                &mut stream,
+                |pixels| {
+                    if let Some((file, slot)) = start.take() {
+                        let writer = slot.insert(png_writer(file, width, height, scale, pixels)?);
+                        stream = Some(writer.stream_writer_with_size(128 * 1024)?);
+                    }
+                    stream
+                        .as_mut()
+                        .context("Missing PNG stream")?
+                        .write_all(pixels)?;
+                    Ok(())
+                },
                 &mut workers,
                 overlay,
                 progress,
                 output.parent().unwrap_or_else(|| Path::new(".")),
             )?;
-            stream.finish()?;
-            png.finish()?;
+            stream.context("Missing PNG pixels")?.finish()?;
+            png.context("Missing PNG header")?.finish()?;
             Ok(())
         })
     }
@@ -504,6 +547,54 @@ impl PngExport<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn horizontal_or_vertical_runs_keep_the_fast_encoder() {
+        let solid = [0x42, 0x65, 0x3a, 255];
+        for width in [16, 512, 2048] {
+            for horizontal in [true, false] {
+                let mut pixels = solid.repeat(width * 16);
+                for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                    let axis = if horizontal { i / width } else { i % width };
+                    if axis % 2 == 0 {
+                        pixel.fill(0);
+                    }
+                }
+                assert!(!detailed_strip(&pixels, width));
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_detail_compresses_across_rows_without_changing_pixels() -> Result<()> {
+        const WIDTH: usize = 512;
+        const HEIGHT: usize = 128;
+        let mut pixels = Vec::new();
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let v = ((x + 3 * y) % 16) as u8;
+                pixels.extend_from_slice(&[v, 120 - v, v * 2, 255]);
+            }
+        }
+        let strip = WIDTH * 4 * 16;
+        assert!(detailed_strip(&pixels[..strip], WIDTH));
+        let mut data = Vec::new();
+        let mut png = png_writer(&mut data, WIDTH, HEIGHT, PngScale::FULL, &pixels[..strip])?;
+        let mut stream = png.stream_writer_with_size(128 * 1024)?;
+        for band in pixels.chunks(strip) {
+            stream.write_all(band)?;
+        }
+        stream.finish()?;
+        png.finish()?;
+        assert!(data.len() < pixels.len() / 8);
+        let mut reader = png::Decoder::new(std::io::Cursor::new(data)).read_info()?;
+        let mut decoded = vec![0; pixels.len()];
+        let info = reader.next_frame(&mut decoded)?;
+        reader.finish()?;
+        assert_eq!(info.buffer_size(), pixels.len());
+        assert_eq!(decoded, pixels);
+        Ok(())
+    }
 
     #[test]
     fn encoder_errors_on_first_and_last_strip_abort_publication() -> Result<()> {
@@ -535,10 +626,11 @@ mod tests {
                 // A short sink fails either while the renderer needs the
                 // strip back or after it has handed off the final pixels.
                 let mut sink = vec![0; limit];
+                let mut bytes = sink.as_mut_slice();
                 let progress = WriteProgress::default();
                 let result = progress.save_file(&dest.path().join("map.png"), |_| {
                     layout.write(
-                        &mut sink.as_mut_slice(),
+                        |strip| Ok(bytes.write_all(strip)?),
                         &mut workers,
                         None,
                         &progress,

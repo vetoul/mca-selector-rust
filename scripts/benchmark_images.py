@@ -4,6 +4,7 @@ Requires Python 3.10+, Pillow, NumPy and nbtlib. Supply the original Java
 2.9 JAR and a JavaFX module path for a three-way, empty-cache comparison.
 Without Java, test two Rust builds with both empty and populated caches.
 Use --cache-only to time reading the same populated SQLite tiles without PNG work.
+Use --compare-encoders when the two builds intentionally differ in PNG encoding.
 """
 import argparse
 import csv
@@ -165,6 +166,8 @@ def compare(root, args, writer):
                         cmd.extend(["--render-height", "80", "--render-caves"])
                     ms, peak = timed(cmd, home, env=environment(home), creationflags=FLAGS)
                     with Image.open(png) as image:
+                        image.verify()
+                    with Image.open(png) as image:
                         assert image.size == (512 * args.side,) * 2
                         rgba = image.convert("RGBA")
                         assert rgba.getchannel("A").histogram()[255] == sum(regions.values()) * 256
@@ -172,10 +175,12 @@ def compare(root, args, writer):
                     assert expected.setdefault("pixels", pixels) == pixels, (turn, name, state)
                     if name != "java":
                         encoded, tiles = digest(png), cache(home, regions)
-                        assert expected.setdefault("png", encoded) == encoded
+                        # Always require repeatable bytes in each build, including warm reads.
+                        key = ("png", name) if args.compare_encoders else "png"
+                        assert expected.setdefault(key, encoded) == encoded, (turn, name, state)
                         assert expected.setdefault("tiles", tiles) == tiles
                     assert snapshot(world) == before and digest(selection) == csv_digest
-                    writer.writerow([turn, position, name, state, round(ms, 3), peak, pixels])
+                    writer.writerow([turn, position, name, state, round(ms, 3), peak, pixels, png.stat().st_size])
                     if turn:
                         samples.setdefault((name, state), []).append(ms)
         print("Verified round", turn, flush=True)
@@ -192,6 +197,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cache-only", action="store_true", help="Time populated Rust cache reads with 1 and 4 workers")
     mode.add_argument("--caves", action="store_true", help="Export generated cave floors beneath uneven ceilings")
+    parser.add_argument("--compare-encoders", action="store_true",
+                        help="Compare PNG sizes while requiring identical RGBA and stable bytes per Rust build")
     parser.add_argument("--cycles", type=int, default=1, help="Repetitions of all launch orders after warmup")
     parser.add_argument("--mixed", action="store_true", help="Leave three in four regions nearly empty")
     parser.add_argument("--jar", type=Path)
@@ -199,6 +206,8 @@ def main():
     args = parser.parse_args()
     if not __debug__ or args.cycles < 1:
         parser.error("Enable assertions and request at least one cycle")
+    if args.cache_only and args.compare_encoders:
+        parser.error("Cache-only runs do not encode PNGs")
     if args.cache_only and (args.jar or args.javafx):
         parser.error("Cache reads compare the two Rust executables only")
     if args.side == 16 and not args.cache_only:
@@ -211,7 +220,7 @@ def main():
             writer.writerow(["round", "position", "program", "workers", "ms", "peak_MiB", "regions"])
             compare_reads(Path(folder), args, writer)
             return
-        writer.writerow(["round", "position", "program", "state", "ms", "peak_MiB", "rgba_sha256"])
+        writer.writerow(["round", "position", "program", "state", "ms", "peak_MiB", "rgba_sha256", "png_bytes"])
         compare(Path(folder), args, writer)
 
 
