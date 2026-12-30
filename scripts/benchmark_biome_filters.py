@@ -29,12 +29,13 @@ CASES = {"columns": (1343, BIOME), "cells": (2730, BIOME), "names": (3465, BIOME
          "combined": (3465, BOTH), "pending": (5141, BOTH)}
 
 
-# Each section has eight blocks. In one quarter of the chunks, section
+# Each named palette has eight blocks. In one quarter of the chunks, section
 # 14 replaces coal ore with gold. The whole column then contains nine.
 COMMON = "stone,dirt,gravel,cobblestone,air,sand,bedrock"
 HAS_GOLD = f'Palette contains "{COMMON},coal_ore,gold_block"'
 NO_GOLD = f'Palette = "{COMMON},coal_ore"'
 BLOCK_CASES = {
+    "legacy-combined": (1343, BOTH),
     "classic": (2730, NO_GOLD),
     "block-all": (3465, HAS_GOLD),
     "block-exact": (3465, NO_GOLD),
@@ -66,7 +67,12 @@ def template(version, forest, gold, sets=False, vary=False):
     for y in range(-4 if version >= 2834 else 0, 20 if version >= 2834 else 16):
         row = nbt.Compound(Y=nbt.Byte(y))
         if version < 1451:
-            row.update(Blocks=nbt.ByteArray([1] * 4096), Data=nbt.ByteArray([0] * 2048))
+            # Include one late gold block in the same chunks as the named
+            # palettes. Neither condition alone identifies the right rows.
+            blocks = [1] * 4096
+            if gold and y == 14:
+                blocks[-1] = 41
+            row.update(Blocks=nbt.ByteArray(blocks), Data=nbt.ByteArray([0] * 2048))
         else:
             ids = ["stone", "dirt", "gravel", "cobblestone", "air", "sand", "bedrock",
                    "gold_block" if gold and y == 14 else "coal_ore"]

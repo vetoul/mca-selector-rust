@@ -826,6 +826,68 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
 }
 
 #[test]
+fn mixed_legacy_membership_matches_full_nbt_with_late_and_extended_ids() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let chunk = |forest: bool, stone: bool| {
+        // The first section has granite or dirt. A high nibble in the
+        // second section disqualifies an otherwise identical stone ID.
+        let first = if forest { 1 } else { 3 };
+        let meta = if forest { 0x11 } else { 0 };
+        let high = if stone { 0 } else { 0x11 };
+        let biome = if forest { 4 } else { 1 };
+        let entity = if stone {
+            "minecraft:pig"
+        } else {
+            "minecraft:cow"
+        };
+        nbt!({"DataVersion":1343,"Level":{
+            "Biomes":ByteArray::new(vec![biome;256]),
+            "Entities":[{"id":entity}],
+            "Sections":[
+                {"Y":0i8,"Blocks":ByteArray::new(vec![first;4096]),"Data":ByteArray::new(vec![meta;2048])},
+                {"Y":1i8,"Blocks":ByteArray::new(vec![1;4096]),"Data":ByteArray::new(vec![0;2048]),
+                 "Add":ByteArray::new(vec![high;2048])}
+            ]
+        }})
+    };
+    let chunks = [
+        chunk(true, true),
+        chunk(true, false),
+        chunk(false, true),
+        chunk(false, false),
+    ];
+    let world = write(tmp.path(), &chunks)?;
+    for (query, slots) in [
+        ("Palette contains stone AND Biome contains forest", &[0][..]),
+        (
+            "Biome contains plains OR Palette intersects stone",
+            &[0, 2, 3],
+        ),
+        ("!(Biome contains forest OR Palette contains stone)", &[3]),
+        ("Palette !contains stone AND #Entities = 1", &[1, 3]),
+        ("Entities contains pig AND Palette contains dirt", &[2]),
+        ("Palette contains stone AND Palette contains granite", &[0]),
+        (
+            "Palette contains dirt OR Palette contains stone",
+            &[0, 2, 3],
+        ),
+        ("Palette = granite AND Biome contains forest", &[]),
+    ] {
+        let mut expected = Selection::default();
+        for &x in slots {
+            expected.set(x, 0, true);
+        }
+        for text in [
+            query.to_owned(),
+            format!(r#"({query}) AND Custom = "return true""#),
+        ] {
+            assert_eq!(Query::parse(&text)?.run(&world, None)?, expected, "{text}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn exact_block_palettes_require_all_distinct_names_across_sections() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let names: Vec<_> = (0..137).map(|i| format!("pack:block_{i}")).collect();

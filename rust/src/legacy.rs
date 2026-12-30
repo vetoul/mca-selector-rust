@@ -598,7 +598,7 @@ impl Palette {
         })
     }
 
-    /// A standalone membership query needs only one matching state.
+    /// A single block membership test needs only one matching state.
     /// The caller has already excluded IDs resolved by a block entity.
     pub(crate) fn find_state(
         &mut self,

@@ -151,6 +151,20 @@ We ran `scripts/benchmark.ps1` twice per filter with `-BaselineRust`, `-Threads 
 
 In a separate rotation with the two Rust builds above and [an earlier build](https://github.com/vetoul/mca-selector-rust/commit/4d0985d5b51499a03c58e8139b00c9fd3140bf48), the new build finished the combined search first against each of the others in 35 of 36 comparisons. The live entity count gave mixed results. It took 6 ms longer than the previous Rust build in the table, but 4 ms less in a 60-round Rust-only follow-up.
 
+### Combined searches on Minecraft 1.12 terrain
+
+With one block membership test, a combined search can stop collecting block IDs after the first match. Multiple block tests, exact palettes and blocks identified by block entities still use the complete palette.
+
+These filters ran on 4,096 copies of the [FastAnvil 1.12 chunk](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.12.chunk). Each editor read the same four generated regions with one worker and one writer. The table shows median Windows times including startup. After a warmup, six runs covered all launch orders. Java used JDK 24 and a 1 GiB heap limit. All output coordinates matched and the input hashes stayed unchanged.
+
+| Filter | Chunks | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/fe1f7cc085c258cec51aa907360327184101a319) | Updated Rust | Java 2.9 |
+|---|---:|---:|---:|---:|
+| `Palette contains stone AND Biome contains forest` | 4,096 | 188 ms | 105 ms | 1,181 ms |
+| `Palette contains "diamond_block" AND Biome contains forest` | 0 | 187 ms | 106 ms | 1,300 ms |
+| `Palette contains "iron_ore" AND #TileEntities = 0` | 4,096 | 165 ms | 95 ms | 1,025 ms |
+
+Median peak working set was about 13.5 MiB for both Rust builds and 372–393 MiB for Java. The repeated chunk gives either all matches or none. For a mixed result, run `python scripts/benchmark_biome_filters.py $previous $current $jar --blocks --side 2 --csv results.csv`. Its `legacy-combined` case checks all 512 expected matches for forest and gold across 4,096 generated chunks.
+
 ## Finding fully generated chunks after an activity search
 
 The [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/c280650da76feb2056bbe842ce7ad300ef7b7ae5) saves built-in generation stages during an activity scan. On 65,536 detailed chunks, the next process read 0.11 MiB to find all fully generated chunks. The [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/0dd60a9351be40bfcbaafe7f420030d364ba8b0e) read 257 MiB.

@@ -204,8 +204,7 @@ struct Needs {
     entities: bool,
     entity_names: bool,
     poi: bool,
-    palette: bool,
-    biomes: bool,
+    palettes: palettes::Projection,
 }
 
 /// Additional data to read if the earlier, cheaper tests are inconclusive.
@@ -243,7 +242,7 @@ impl Needs {
         if self.script {
             return Payload::Full;
         }
-        if self.palette || self.biomes {
+        if self.palettes.needs_blocks() || self.palettes.biomes {
             return Payload::Palettes(if self.entity_names {
                 palettes::Lists::Names
             } else if self.counts {
@@ -935,8 +934,10 @@ impl Expr {
                     n.entities |= program.mentions("entities");
                     n.poi |= program.mentions("poi");
                 }
-                n.palette |= matches!(t, Test::Blocks(..));
-                n.biomes |= matches!(t, Test::Biomes(..));
+                if let Test::Blocks(op, filter) = t {
+                    n.palettes.require_blocks(*op, &filter.names);
+                }
+                n.palettes.biomes |= matches!(t, Test::Biomes(..));
                 if matches!(t, Test::Entities(..)) {
                     n.entity_names = true;
                     n.entities = true;
@@ -948,7 +949,7 @@ impl Expr {
 
 impl Query {
     fn test_record(&self, mut rec: Record<'_>) -> Result<bool> {
-        if self.needs.biomes
+        if self.needs.palettes.biomes
             && let Some(grid) = rec.grid()
         {
             let grid = grid.with_context(|| format!("Biomes in chunk {},{}", rec.x, rec.z))?;
@@ -1118,7 +1119,6 @@ impl Query {
             && !n.references
             && !n.starts;
         let world = input.view();
-        let projection = palettes::Projection::for_query(self);
         let extra = if all_slots
             && (self.needs.positions
                 || self
@@ -1440,7 +1440,7 @@ impl Query {
                             // scratch space for live entities and fall back to
                             // the full reader for nonstandard list shapes.
                             debug_assert!(!n.poi && capture.is_none());
-                            let mut projected = palettes::Palettes::read(bytes, projection, lists);
+                            let mut projected = palettes::Palettes::read(bytes, n.palettes, lists);
                             if n.entities
                                 && let Some(counts) =
                                     projected.as_mut().and_then(|p| p.lists.as_mut())
@@ -1469,7 +1469,7 @@ impl Query {
                         rec.root =
                             Some(script::read_root(bytes, scalar_reads).with_context(terrain)?);
                     }
-                    if n.palette
+                    if n.palettes.needs_blocks()
                         && let Some(root) = rec.root.as_deref()
                     {
                         rec.legacy_blocks = crate::legacy::palette(root)
