@@ -149,7 +149,7 @@ fn placement_takes_over_unfinished_map_gestures(cx: &mut gpui::TestAppContext) {
         view.update(cx, |s, _| {
             assert_eq!(s.tools.offset, Some((3, -1)));
             assert!(s.grab.is_some());
-            assert!(!s.extend_pointer(s.hover.unwrap()));
+            assert!(!s.extend_pointer(s.hover.unwrap().chunk));
         });
         cx.simulate_keystrokes("right down");
         cx.simulate_mouse_move(a, left, modifiers);

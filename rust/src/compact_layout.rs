@@ -1307,7 +1307,7 @@ fn compact_overlay_scale_in_every_language() -> Result<()> {
                 studio.update(cx, |s, cx| {
                     ui_language::set(index);
                     s.map.open = false;
-                    s.hover = Some((14, 12));
+                    s.hover = Some(MapHover::at((14, 12), (14.5, 12.5)));
                     cx.notify();
                 });
                 win.draw(cx).clear(cx);

@@ -60,6 +60,7 @@ mod keyboard_pan;
 mod map_controls;
 #[path = "map_gestures.rs"]
 mod map_gestures;
+use map_gestures::MapHover;
 #[path = "map_style.rs"]
 mod map_style;
 #[path = "markers.rs"]
@@ -406,7 +407,8 @@ struct Studio {
     include_empty: bool,
     drag: Option<Rect>,
     pan_drag: Option<map_gestures::PanDrag>,
-    hover: Option<(i32, i32)>,
+    hover: Option<MapHover>,
+    block_frame_pending: bool,
     filter: filter_panel::Filter,
     builder: Option<rule_builder::Builder>,
     field_search: [field_search::Search; 4],
@@ -540,6 +542,7 @@ impl Studio {
             drag: None,
             pan_drag: None,
             hover: None,
+            block_frame_pending: false,
             filter: Default::default(),
             builder: None,
             field_search: Default::default(),
@@ -1062,7 +1065,7 @@ impl Studio {
                 .zip(self.tools.clipboard.as_ref())
                 .map(|(p, c)| (c.chunks.clone(), p)),
             grid: self.grid,
-            hover: self.hover,
+            hover: self.hover.map(|hit| hit.chunk),
         }
     }
 
@@ -1455,15 +1458,16 @@ impl Studio {
         self.check_groovy_map();
         cx.notify();
     }
-    fn hit(&self, p: (f64, f64)) -> (i32, i32) {
-        if !self.include_empty
+    fn hit(&self, p: (f64, f64)) -> MapHover {
+        let chunk = if !self.include_empty
             && self.tools.offset.is_none()
             && let Some(world) = &self.world
         {
             self.camera.pick(p, world)
         } else {
             self.camera.chunk_at(p)
-        }
+        };
+        MapHover::at(chunk, self.camera.at(p))
     }
     fn down(&mut self, e: &MouseDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         if self.height_picker.preview.is_some() || self.scroll_drag.is_some() {
@@ -1485,7 +1489,9 @@ impl Studio {
             return;
         }
         if !self.start_pan_drag(e, p) {
-            let cell = self.hit(p);
+            let hit = self.hit(p);
+            self.hover = Some(hit);
+            let cell = hit.chunk;
             if let Some((dx, dz)) = self.tools.offset {
                 if e.button == MouseButton::Left {
                     self.grab = Some((
@@ -1522,15 +1528,32 @@ impl Studio {
         }
         cx.notify();
     }
-    fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn motion(&mut self, e: &MouseMoveEvent, win: &mut Window, cx: &mut Context<Self>) {
         if self.world.is_none() || self.height_picker.preview.is_some() {
             return;
         }
         let p = viewport::local(e.position, self.bounds.get());
+        let previous = self.hover;
         if e.pressed_button.is_none() && self.map_button().is_some() {
             self.cancel_map_gesture();
             self.hover = Some(self.hit(p));
         } else if !self.track_map_pointer(p) {
+            return;
+        } else if self.pan_drag.is_none()
+            && let (Some(old), Some(hit)) = (previous, self.hover)
+            && old.chunk == hit.chunk
+            && old.block != hit.block
+        {
+            // Multiple blocks can pass under the pointer between display
+            // frames. Only the final readout matters inside the same chunk.
+            if !self.block_frame_pending {
+                self.block_frame_pending = true;
+                cx.on_next_frame(win, |s, _, cx| {
+                    if std::mem::take(&mut s.block_frame_pending) {
+                        cx.notify();
+                    }
+                });
+            }
             return;
         }
         cx.notify();
@@ -1819,6 +1842,8 @@ fn mark() -> Div {
 }
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // An intervening redraw already includes the latest pointer position.
+        self.block_frame_pending = false;
         let sz = window.viewport_size();
         self.camera.width = (f32::from(sz.width) - panel_width()).max(1.) as f64;
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
@@ -1878,7 +1903,8 @@ impl Render for Studio {
         let overlay_sample = self.overlay_sample(overview);
         let info = self
             .hover
-            .map(|(x, z)| {
+            .map(|hit| {
+                let (x, z) = hit.chunk;
                 let (r, i) = Region::at(x, z);
                 if !overview
                     && self
@@ -1908,8 +1934,11 @@ impl Render for Studio {
                 } else {
                     self.hovered_markers(r, i)
                 };
+                let block = hit.block.map_or_else(String::new, |(bx, bz)| {
+                    format!("{}  {bx}, {bz}      ", tr("Block"))
+                });
                 format!(
-                    "{names}{prefix}{}  {x}, {z}       {}  {}, {}",
+                    "{names}{prefix}{block}{}  {x}, {z}      {}  {}, {}",
                     tr("Chunk"),
                     tr("Region"),
                     r.0,

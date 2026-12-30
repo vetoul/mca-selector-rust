@@ -1,6 +1,27 @@
 //! Map navigation with the mouse wheel, touchpad and touchscreen.
 use super::*;
 
+/// A marker in the overview can select a chunk away from the pointer.
+/// Only show a precise block if it belongs to the selected chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MapHover {
+    pub(super) chunk: (i32, i32),
+    pub(super) block: Option<(i64, i64)>,
+}
+
+impl MapHover {
+    pub(super) fn at(chunk: (i32, i32), (x, z): (f64, f64)) -> Self {
+        // Floor before converting to integers, including west and north of
+        // zero. The zoomed-out viewport can exceed the i32 block range.
+        let block = ((x * 16.).floor() as i64, (z * 16.).floor() as i64);
+        let same = (block.0 >> 4, block.1 >> 4) == (i64::from(chunk.0), i64::from(chunk.1));
+        Self {
+            chunk,
+            block: same.then_some(block),
+        }
+    }
+}
+
 enum Gesture {
     Pan(f64, f64),
     Zoom(f64),
@@ -72,7 +93,7 @@ impl Studio {
             {
                 // Resolve the original press only once, after ruling out
                 // a drag. Picking can search nearby sparse region markers.
-                self.camera.reset_zoom(Some(self.hit(drag.anchor)));
+                self.camera.reset_zoom(Some(self.hit(drag.anchor).chunk));
                 self.hover = None;
             }
         }
@@ -90,13 +111,13 @@ impl Studio {
             drag.click_view = None;
             drag.anchor = p;
             Gesture::Pan(dx, dy).apply(&mut self.camera, p);
-            self.hover = Some(self.camera.chunk_at(p));
+            self.hover = Some(MapHover::at(self.camera.chunk_at(p), self.camera.at(p)));
         } else {
-            let cell = self.hit(p);
-            if !self.extend_pointer(cell) && self.hover == Some(cell) {
+            let hit = self.hit(p);
+            if !self.extend_pointer(hit.chunk) && self.hover == Some(hit) {
                 return false;
             }
-            self.hover = Some(cell);
+            self.hover = Some(hit);
         }
         true
     }
@@ -106,9 +127,9 @@ impl Studio {
         if !p.0.is_finite() || !p.1.is_finite() || !gesture.apply(&mut self.camera, p) {
             return;
         }
-        let cell = self.hit(p);
-        self.extend_pointer(cell);
-        self.hover = Some(cell);
+        let hit = self.hit(p);
+        self.extend_pointer(hit.chunk);
+        self.hover = Some(hit);
         cx.stop_propagation();
         cx.notify();
     }
@@ -137,6 +158,17 @@ mod tests {
 
     fn close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn block_coordinates_floor_negative_positions_and_do_not_follow_snapped_markers() {
+        let at = |chunk, p| MapHover::at(chunk, p).block;
+        assert_eq!(at((-1, -2), (-0.001, -1.01)), Some((-1, -17)));
+        assert_eq!(at((-32, 32), (-32., 32.)), Some((-512, 512)));
+        assert_eq!(at((0, 0), (0., 0.999)), Some((0, 15)));
+        assert_eq!(at((1, -1), (0., 0.)), None);
+        let far = (-300_000_000, 300_000_000);
+        assert_eq!(at(far, (-3e8, 3e8)), Some((-4_800_000_000, 4_800_000_000)));
     }
 
     #[test]
@@ -198,6 +230,41 @@ mod tests {
             app
         });
         (tmp, view, cx)
+    }
+
+    #[gpui::test]
+    fn moving_between_blocks_in_one_chunk_updates_only_the_readout(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        let center = view.update(cx, |s, cx| {
+            s.camera.scale = 64.;
+            s.camera.x = -0.5;
+            s.camera.z = 0.5;
+            cx.notify();
+            s.bounds.get().center()
+        });
+        let hover = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.hover.unwrap());
+        cx.simulate_mouse_move(center, None, Default::default());
+        assert_eq!(hover(cx).block, Some((-8, 8)));
+        let p = center + point(px(-1.), px(5.));
+        cx.simulate_mouse_move(p, None, Default::default());
+        let hit = hover(cx);
+        assert_eq!(hit.chunk, (-1, 0));
+        assert_eq!(hit.block, Some((-9, 9)));
+        cx.simulate_event(ScrollEvent {
+            position: p,
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            ..Default::default()
+        });
+        assert_eq!(hover(cx), hit);
+        view.update(cx, |s, _| {
+            let local = viewport::local(p, s.bounds.get());
+            assert!(!s.track_map_pointer(local));
+            assert!(s.track_map_pointer((local.0 + 6., local.1)));
+            assert_eq!(s.hover.unwrap().chunk, hit.chunk);
+            assert!(s.undo.is_empty() && s.count == 0);
+        });
+        cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
+        view.read_with(cx, |s, _| assert!(s.hover.is_none()));
     }
 
     #[gpui::test]
@@ -467,6 +534,37 @@ mod tests {
             assert_eq!(s.count, 0);
             assert!(s.undo.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn block_motion_coalesces_until_the_next_display_frame(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        let start = view.read_with(cx, |s, _| s.bounds.get().center());
+        cx.simulate_mouse_move(start, None, Default::default());
+        let events = Rc::new(Cell::new(0));
+        let _watch = cx.update(|_, cx| {
+            let events = events.clone();
+            cx.observe(&view, move |_, _| events.set(events.get() + 1))
+        });
+        // Dispatch all samples before drawing, like a high polling rate mouse.
+        cx.update(|win, cx| {
+            for dx in 1..=100 {
+                let event = MouseMoveEvent {
+                    position: start + point(px(dx as f32 / 25.), px(0.)),
+                    ..Default::default()
+                };
+                win.dispatch_event(event.to_platform_input(), cx);
+            }
+        });
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.hover.unwrap().block, Some((269, 264)));
+            assert!(app.block_frame_pending);
+        });
+        assert_eq!(events.get(), 0);
+        cx.update(|win, cx| win.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(events.get(), 1);
+        view.read_with(cx, |app, _| assert!(!app.block_frame_pending));
     }
 
     #[gpui::test]

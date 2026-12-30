@@ -107,7 +107,7 @@ impl Studio {
         if overview || !self.map.active {
             return None;
         }
-        let (x, z) = self.hover?;
+        let (x, z) = self.hover?.chunk;
         let (region, slot) = Region::at(x, z);
         let generated = self.world.as_ref()?.regions.get(&region)?;
         let image = self.images.get(&region)?;
@@ -167,7 +167,7 @@ mod tests {
             let mut s = Studio::empty(None, window, cx);
             s.world = Some(world.clone());
             s.map.active = true;
-            s.hover = Some((1, 0));
+            s.hover = Some(MapHover::at((1, 0), (1.5, 0.5)));
             s.images.insert(
                 Region(0, 0),
                 jobs::Image {
@@ -186,7 +186,7 @@ mod tests {
         view.update(cx, |s, cx| {
             assert_eq!(s.overlay_sample(false), Some(193));
             assert_eq!(s.overlay_sample(true), None);
-            s.hover = Some((-1, 0));
+            s.hover = Some(MapHover::at((-1, 0), (-0.5, 0.5)));
             assert_eq!(s.overlay_sample(false), None);
             let scroll = s.panel_scroll(ScrollPanel::Selection);
             scroll.set_offset(point(px(0.), -scroll.max_offset().y));

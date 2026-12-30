@@ -126,6 +126,7 @@ const LABELS: &[(&str, &str)] = &[
     ("selected", "status.selected"),
     ("Region", "status.region"),
     ("Chunk", "status.chunk"),
+    ("Block", "status.block"),
 ];
 
 #[derive(Default)]

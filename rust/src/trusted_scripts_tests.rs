@@ -1100,7 +1100,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                 let first = cx.update_window(handle, |root, win, cx| {
                     let studio = root.downcast::<Studio>().unwrap();
                     studio.update(cx, |s, cx| {
-                        s.hover = Some((8, 0));
+                        s.hover = Some(MapHover::at((8, 0), (8.5, 0.5)));
                         assert_eq!(s.overlay_sample(false), Some(6));
                         let before = s.map.current().unwrap();
                         s.map.high = "12".into();

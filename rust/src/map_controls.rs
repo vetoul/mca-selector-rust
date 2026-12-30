@@ -269,7 +269,8 @@ impl Studio {
                 return;
             }
             Control::ResetZoom => {
-                self.camera.reset_zoom(self.hover.take());
+                self.camera
+                    .reset_zoom(self.hover.take().map(|hit| hit.chunk));
                 return;
             }
             Control::ResetView => {
