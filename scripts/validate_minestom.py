@@ -7,6 +7,7 @@ anvil_vanilla_sample/dimensions/minecraft/overworld/region. No game data is incl
 
 import argparse
 from collections import Counter
+from dataclasses import dataclass
 from hashlib import sha1, sha256
 import io
 import os
@@ -54,17 +55,32 @@ def coord(name, slot):
     return 32 * rx + slot % 32, 32 * rz + slot // 32
 
 
+@dataclass(frozen=True)
+class Chunk:
+    status: str
+    activity: int
+    last_update: int
+    timestamp: int
+    clay: bool
+    block_entities: int
+
+
 def inventory(world):
     chunks = {}
     for name in BLOBS:
-        for slot, _, raw in records(world / "region" / name):
+        for slot, stamp, raw in records(world / "region" / name):
             data = parse(raw)
             key = coord(name, slot)
             assert key == (data["xPos"], data["zPos"]) and key not in chunks
             assert data["DataVersion"] == 5023
-            chunks[key] = str(data["Status"]), int(data["InhabitedTime"]), int(data["LastUpdate"])
+            clay = any(entry["id"] == "minecraft:clay"
+                       for section in data["sections"]
+                       for entry in section.get("block_states", {}).get("palette", ()))
+            chunks[key] = Chunk(str(data["Status"]), int(data["InhabitedTime"]),
+                                int(data["LastUpdate"]), int.from_bytes(stamp, "big", signed=True),
+                                clay, len(data["block_entities"]))
     assert len(chunks) == 6275
-    print(len(chunks), "chunks", sorted(Counter(s for s, _, _ in chunks.values()).items()))
+    print(len(chunks), "chunks", sorted(Counter(c.status for c in chunks.values()).items()))
     return chunks
 
 
@@ -86,12 +102,22 @@ def coordinates(csv):
 
 def check_queries(root, src, cli, jar, chunks):
     programs = {"rust": [cli], "java": ["java", "-Xmx512m", "-jar", jar]}
+    full = {k for k, c in chunks.items() if c.status == "minecraft:full"}
+    active = {k for k, c in chunks.items() if c.activity > 0}
+    recent = {k for k, c in chunks.items() if c.last_update >= 1700}
+    early = {k for k, c in chunks.items() if c.timestamp < 1796664000}
+    clay = {k for k, c in chunks.items() if c.clay}
+    tiles = {k for k, c in chunks.items() if c.block_entities}
     checks = [
-        ("full", "Status = full", {k for k, (s, _, _) in chunks.items() if s == "minecraft:full"}),
-        ("active", "InhabitedTime > 0", {k for k, (_, t, _) in chunks.items() if t > 0}),
-        ("recent", "LastUpdate >= 1700", {k for k, (_, _, t) in chunks.items() if t >= 1700}),
-        ("partial", "LastUpdate >= 1700 AND Status != full",
-         {k for k, (s, _, t) in chunks.items() if t >= 1700 and s != "minecraft:full"}),
+        ("full", "Status = full", full),
+        ("active", "InhabitedTime > 0", active),
+        ("recent", "LastUpdate >= 1700", recent),
+        ("partial", "LastUpdate >= 1700 AND Status != full", recent - full),
+        ("early", "Timestamp < 1796664000", early),
+        ("clay", "Timestamp < 1796664000 AND Palette contains clay", early & clay),
+        ("tiles", "#TileEntities > 0 AND Timestamp < 1796664000", tiles & early),
+        ("mixed", "Timestamp < 1796664000 OR (Status = full AND #TileEntities > 0)",
+         early | (full & tiles)),
     ]
     for label, query, expected in checks:
         for name, tool in programs.items():
@@ -100,7 +126,7 @@ def check_queries(root, src, cli, jar, chunks):
             found = coordinates(csv)
             assert found == expected, (name, query, len(found), len(expected), sorted(found ^ expected)[:5])
         print(query, len(expected), "coordinates matched Java and nbtlib")
-    return checks[1][2], checks[2][2]
+    return active, recent
 
 
 def check_changes(root, src, cli, active):
