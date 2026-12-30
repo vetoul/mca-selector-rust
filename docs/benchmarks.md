@@ -77,6 +77,21 @@ For [list edits](testing.md#desktop-workflows), the editor can copy encoded rows
 
 Each launch rotated the order of the four operations over 16 samples per operation. Timings exclude setup, copying the source to the clipboard, drawing and verifying the output. Median peak working set for the whole process was similar at 45.62 and 45.53 MiB.
 
+### Array edits and undo history
+
+The [desktop history test](testing.md#desktop-workflows) edits a 1 MiB long array alongside a 256 KiB byte array. Each trial repeats four actions three times, undoes all 12 changes and redoes them. On Windows, appending, deleting and pasting took less time in all ten alternating pairs. Median peak working set for the entire test process fell from 50.23 to 35.34 MiB.
+
+| In-memory operation | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/385030accf614320eb01669d9ccc4b59b3389bc1) | Updated Rust |
+| --- | ---: | ---: |
+| Append a long | 1.212 ms | 0.730 ms |
+| Delete a middle entry | 0.694 ms | 0.446 ms |
+| Paste after a middle entry | 0.734 ms | 0.435 ms |
+| Set a value | 0.216 ms | 0.211 ms |
+| Undo one step | 0.7 µs | 96.3 µs |
+| Redo one step | 0.6 µs | 96.3 µs |
+
+The editor saves memory by releasing decoded copies of older large records. Restoring them takes longer because the editor decodes the retained bytes again. It keeps the most recent step ready for immediate reversal. Each launch included a warmup and eight timed trials. The table shows the median of the per-launch medians, excluding setup, drawing and result checks. Memory measurements include setup and verification.
+
 ## Player locations and beds
 
 The [player benchmark](testing.md#filters-and-versioned-data) selects the union of player locations and personal spawn points on four generated 1.12.2 regions. Each run reads the same gzip files. Both Rust builds read the two positions together. The updated reader processes up to four groups of 32 files concurrently and reuses a gzip decoder within each group. Longer records still use the streaming decoder.

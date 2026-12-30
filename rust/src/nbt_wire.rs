@@ -38,7 +38,8 @@ pub(crate) use identity_patch::{ACTOR_REFERENCES, patch_identities};
 #[path = "tag_payload.rs"]
 mod tag_payload;
 pub(crate) use tag_payload::{
-    append_field, array_payload, edit_field_name, list_element_type, replace_scalar, wrap_child,
+    append_field, array_payload, edit_field_name, list_element_type, replace_scalar, resized_array,
+    wrap_child,
 };
 #[path = "reference_table.rs"]
 mod reference_table;

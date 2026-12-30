@@ -47,14 +47,6 @@ pub(super) fn unique_name(map: &HashMap<String, Value>, name: &str) -> String {
     }
 }
 
-fn inserted<T: Copy>(array: &[T], index: usize, value: T) -> Vec<T> {
-    let mut new = Vec::with_capacity(array.len() + 1);
-    new.extend_from_slice(&array[..index]);
-    new.push(value);
-    new.extend_from_slice(&array[index..]);
-    new
-}
-
 impl Document {
     /// Capture the current revision, including any staged edits and the
     /// original root name. Later edits replace the buffers in the document.
@@ -162,43 +154,35 @@ impl Document {
         item: Value,
         graft_from: Option<(&[u8], &[String])>,
     ) -> Result<usize> {
-        if matches!(self.get(layer, parent)?.as_ref(), Value::List(_)) {
-            let index = after
-                .map(|i| i.checked_add(1).context("choose an existing row"))
-                .transpose()?;
-            return self.edit_list(layer, parent, index, ListPatch::Insert(item, graft_from));
-        }
-        let layer = self.layer_mut(layer)?;
-        layer.require_complete()?;
-        let mut root = layer.value.as_ref().clone();
-        let target = container_mut(&mut root, parent)?;
-        let (key, row) = if let Value::Compound(map) = target {
-            ensure!(after.is_none(), "named tags are sorted by key");
-            let key = unique_name(map, name);
-            let position = map.keys().filter(|k| **k < key).count();
-            map.insert(key.clone(), item);
-            (key, position)
-        } else {
-            let len = super::length(target).context("paste into a container")?;
+        let node = self.get(layer, parent)?;
+        if !matches!(node.as_ref(), Value::Compound(_)) {
+            let len = super::length(&node).context("paste into a container")?;
             let index = match after {
                 Some(i) if i < len => i + 1,
                 Some(_) => bail!("choose an existing row"),
                 None => len,
             };
-            match (target, item) {
-                (Value::ByteArray(a), Value::Byte(n)) => {
-                    *a = fastnbt::ByteArray::new(inserted(a, index, n));
-                }
-                (Value::IntArray(a), Value::Int(n)) => {
-                    *a = fastnbt::IntArray::new(inserted(a, index, n));
-                }
-                (Value::LongArray(a), Value::Long(n)) => {
-                    *a = fastnbt::LongArray::new(inserted(a, index, n));
-                }
-                _ => bail!("the copied tag must match the array type"),
+            if matches!(node.as_ref(), Value::List(_)) {
+                return self.edit_list(
+                    layer,
+                    parent,
+                    Some(index),
+                    ListPatch::Insert(item, graft_from),
+                );
             }
-            (index.to_string(), index)
+            self.resize_array(layer, parent, index, Some(item))?;
+            return Ok(index);
+        }
+        ensure!(after.is_none(), "named tags are sorted by key");
+        let layer = self.layer_mut(layer)?;
+        layer.require_complete()?;
+        let mut root = layer.value.as_ref().clone();
+        let Value::Compound(map) = container_mut(&mut root, parent)? else {
+            bail!("paste into a compound")
         };
+        let key = unique_name(map, name);
+        let row = map.keys().filter(|k| **k < key).count();
+        map.insert(key.clone(), item);
         if let Some((bytes, source)) = graft_from {
             let mut path = parent.to_vec();
             path.push(key);

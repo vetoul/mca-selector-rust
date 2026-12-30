@@ -1,7 +1,7 @@
-//! Fixed-width edits leave all NBT headers unchanged. Patch affected words
-//! in a private revision, then read back the entire array before committing.
+//! Edit only the affected array words and (on resize) the length prefix.
+//! Read back the entire array before committing.
 use super::{Document, Packing, array_len, container_mut, parse, tag_type};
-use crate::nbt_wire::array_payload;
+use crate::nbt_wire::{array_payload, resized_array};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::{ops::Range, sync::Arc};
@@ -60,6 +60,61 @@ impl Document {
         }
     }
 
+    pub(super) fn resize_array(
+        &mut self,
+        name: &str,
+        path: &[String],
+        index: usize,
+        inserted: Option<Value>,
+    ) -> Result<()> {
+        let original = self.get(name, path)?;
+        let count = array_len(&original).context("Expected a numeric array")?;
+        ensure!(
+            index < count || (index == count && inserted.is_some()),
+            "Index out of range"
+        );
+        let layer = self
+            .layers
+            .iter()
+            .find(|l| l.name == name)
+            .context("layer absent")?;
+        let span = array_payload(layer.bytes(), path, tag_type(&original), count)?;
+        let adding = inserted.is_some();
+        let room = crate::region::LIMIT.saturating_sub(layer.bytes().len());
+        let edited = match original.as_ref() {
+            Value::ByteArray(a) => {
+                let n = match inserted {
+                    None => None,
+                    Some(Value::Byte(n)) => Some(n),
+                    _ => bail!("expected a byte such as 1b"),
+                };
+                Value::ByteArray(fastnbt::ByteArray::new(splice(a, index, n, room)?))
+            }
+            Value::IntArray(a) => {
+                let n = match inserted {
+                    None => None,
+                    Some(Value::Int(n)) => Some(n),
+                    _ => bail!("expected an integer"),
+                };
+                Value::IntArray(fastnbt::IntArray::new(splice(a, index, n, room)?))
+            }
+            Value::LongArray(a) => {
+                let n = match inserted {
+                    None => None,
+                    Some(Value::Long(n)) => Some(n),
+                    _ => bail!("expected a long such as 1L"),
+                };
+                Value::LongArray(fastnbt::LongArray::new(splice(a, index, n, room)?))
+            }
+            _ => bail!("Expected a numeric array"),
+        };
+        let bytes = resized_array(layer.bytes(), span, index, adding, &edited)?;
+        let layer = self.layer_mut(name)?;
+        *container_mut(Arc::make_mut(&mut layer.value), path)? = edited;
+        layer.bytes = super::history_bytes(bytes);
+        Ok(())
+    }
+
     pub(super) fn swap_array(
         &mut self,
         layer: &str,
@@ -114,6 +169,28 @@ impl Document {
         layer.value = Arc::new(value);
         Ok(())
     }
+}
+
+fn splice<T: Copy>(old: &[T], index: usize, inserted: Option<T>, room: usize) -> Result<Vec<T>> {
+    ensure!(
+        inserted.is_none() || size_of::<T>() <= room,
+        "edited NBT exceeds 32 MiB"
+    );
+    let remove = usize::from(inserted.is_none());
+    let mut out = Vec::with_capacity(old.len() - remove + usize::from(inserted.is_some()));
+    out.extend_from_slice(&old[..index]);
+    if let Some(n) = inserted {
+        out.push(n);
+    }
+    out.extend_from_slice(&old[index + remove..]);
+    Ok(out)
+}
+
+#[test]
+fn resize_checks_space_before_allocating() {
+    assert!(splice(&[1i64], 1, Some(2), 7).is_err());
+    assert_eq!(splice(&[1i64], 1, Some(2), 8).unwrap(), [1, 2]);
+    assert!(splice(&[1i64], 0, None, 0).unwrap().is_empty());
 }
 
 fn fill_rows<T: Copy>(items: &mut [T], ranges: &[Range<usize>], value: T) -> Result<()> {

@@ -1718,6 +1718,115 @@ fn numeric_moves_preserve_every_byte_outside_the_target_array() -> Result<()> {
 }
 
 #[test]
+fn resizing_arrays_preserves_unrelated_duplicates_and_neighboring_bytes() -> Result<()> {
+    let record = |bytes: &[i8], ints: &[i32], longs: &[i64]| {
+        // Nonempty root name, variable-depth fields, a repeated sibling
+        // key, a typed empty list and the exact payload of a NaN.
+        let mut raw =
+            b"\x0a\0\x01R\x01\0\x01v\x01\x01\0\x01v\x02\x09\0\x01a\x0a\0\0\0\x01".to_vec();
+        raw.extend(b"\x07\0\x01b");
+        raw.extend((bytes.len() as u32).to_be_bytes());
+        raw.extend(bytes.iter().map(|&b| b as u8));
+        raw.extend(b"\x0b\0\x01i");
+        raw.extend((ints.len() as u32).to_be_bytes());
+        raw.extend(ints.iter().flat_map(|n| n.to_be_bytes()));
+        raw.extend(b"\x0c\0\x01l");
+        raw.extend((longs.len() as u32).to_be_bytes());
+        raw.extend(longs.iter().flat_map(|n| n.to_be_bytes()));
+        raw.extend(b"\x09\0\x01t\x08\0\0\0\0\0\x05\0\x01q\x7f\xc0\0\x51\0");
+        raw
+    };
+    let empty = record(&[], &[], &[]);
+    let start = record(&[1, 2], &[3, 4], &[5, 6]);
+    let inserted = record(&[1, -128, 2], &[3, i32::MIN, 4], &[5, i64::MIN, 6]);
+    check_raw_edit(&empty, &start, |doc| {
+        for (key, first, second) in [("b", "1b", "2b"), ("i", "3", "4"), ("l", "5L", "6L")] {
+            for value in [first, second] {
+                doc.change(
+                    "region",
+                    &path(&format!("a/0/{key}")),
+                    Mutation::Insert("", value),
+                )?;
+            }
+        }
+        Ok(())
+    })?;
+    check_raw_edit(&start, &inserted, |doc| {
+        let original = doc.clone();
+        for (key, kind, input) in [
+            ("b", Tag::Byte, "-128"),
+            ("i", Tag::Int, "-2147483648"),
+            ("l", Tag::Long, "-9223372036854775808"),
+        ] {
+            let target = path(&format!("a/0/{key}"));
+            let new = NewTag {
+                kind,
+                name: "",
+                input,
+            };
+            assert_eq!(doc.create_tag("region", &target, Some(0), new)?, 1);
+            assert_eq!(
+                mca_selector::tags::length(original.get("region", &target)?.as_ref()),
+                Some(2)
+            );
+        }
+        assert!(!original.dirty());
+        Ok(())
+    })?;
+    let pasted = record(&[1, 2, 2], &[3, 4, 4], &[5, 6, 6]);
+    check_raw_edit(&start, &pasted, |doc| {
+        for key in ["b", "i", "l"] {
+            let clip = doc.copy_tag("region", &path(&format!("a/0/{key}/1")))?;
+            doc.paste_tag("region", &path(&format!("a/0/{key}")), Some(0), &clip)?;
+        }
+        Ok(())
+    })?;
+    check_raw_edit(&inserted, &empty, |doc| {
+        for key in ["b", "i", "l"] {
+            for index in [1, 0, 0] {
+                doc.change(
+                    "region",
+                    &path(&format!("a/0/{key}/{index}")),
+                    Mutation::Remove,
+                )?;
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn resizing_arrays_never_guesses_between_identical_names() -> Result<()> {
+    let raw =
+        b"\x0a\0\0\x07\0\x01a\0\0\0\x01\x01\x07\0\x01a\0\0\0\x01\x02\x07\0\x01b\0\0\0\x01\x03\0";
+    let mut expected = raw.to_vec();
+    expected[raw.len() - 2] = 4;
+    check_raw_edit(raw, &expected, |doc| {
+        let clip = doc.copy_tag("region", &path("b/0"))?;
+        assert!(
+            doc.change("region", &path("a/0"), Mutation::Remove)
+                .is_err()
+        );
+        assert!(
+            doc.change("region", &path("a"), Mutation::Insert("", "3b"))
+                .is_err()
+        );
+        assert!(doc.paste_tag("region", &path("a"), None, &clip).is_err());
+        assert!(
+            doc.paste_tag("region", &path("b"), Some(usize::MAX), &clip)
+                .is_err()
+        );
+        assert!(doc.paste_tag("region", &path("b"), Some(1), &clip).is_err());
+        assert!(
+            doc.change("region", &path("b"), Mutation::Insert("", "1L"))
+                .is_err()
+        );
+        assert!(!doc.dirty());
+        doc.change("region", &path("b/0"), Mutation::Set("4b"))
+    })
+}
+
+#[test]
 fn array_edits_change_only_the_requested_payload_bytes() -> Result<()> {
     use mca_selector::tags::ArrayFill;
     // Named root, typed empty list, a NaN with a noncanonical payload, and two

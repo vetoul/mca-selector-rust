@@ -204,7 +204,7 @@ impl Default for Inputs {
 }
 
 struct Snapshot {
-    doc: Document,
+    doc: tags::Checkpoint,
     layer: &'static str,
     path: Vec<String>,
     packing: Option<Packing>,
@@ -229,7 +229,7 @@ impl History {
         self.revise_and_trim();
     }
 
-    fn step(&mut self, current: Snapshot, forward: bool) -> Result<Snapshot> {
+    fn step(&mut self, current: Snapshot, forward: bool, doc: &mut Document) -> Result<Snapshot> {
         let index = if forward {
             ensure!(self.cursor < self.entries.len(), "No tag changes to redo");
             self.cursor
@@ -238,6 +238,7 @@ impl History {
                 .checked_sub(1)
                 .context("No tag changes to undo")?
         };
+        doc.restore(&self.entries[index].doc)?;
         let next = std::mem::replace(&mut self.entries[index], current);
         self.cursor = index + usize::from(forward);
         self.revise_and_trim();
@@ -257,6 +258,13 @@ impl History {
                 self.entries.pop_back()
             };
             bytes -= removed.unwrap().doc.edit_bytes();
+        }
+        // Keep immediate reversals cheap. Older large records can be
+        // decoded again directly from their original history buffers.
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            if i + 1 < self.cursor || i > self.cursor {
+                entry.doc.compact();
+            }
         }
     }
 }
@@ -302,7 +310,7 @@ impl Editor {
     }
     fn snapshot(&self) -> Snapshot {
         Snapshot {
-            doc: self.doc.clone(),
+            doc: self.doc.checkpoint(),
             layer: self.layer,
             path: self.path.clone(),
             packing: self.packing,
@@ -636,10 +644,10 @@ impl Editor {
                 return self.apply(Tool::Row(row), input);
             }
             Tool::Undo | Tool::Redo => {
-                let previous = self
-                    .history
-                    .step(self.snapshot(), matches!(tool, Tool::Redo))?;
-                self.doc = previous.doc;
+                let current = self.snapshot();
+                let previous =
+                    self.history
+                        .step(current, matches!(tool, Tool::Redo), &mut self.doc)?;
                 self.path = previous.path;
                 self.layer = previous.layer;
                 self.packing = previous.packing;
@@ -2582,6 +2590,154 @@ mod tests {
             editor.doc = Document::open(&World::open(dir)?, &selection)?;
             editor.apply(Tool::Row(37), &mut input)?;
             assert_eq!(input.value, expected);
+        }
+        Ok(())
+    }
+
+    fn history_fixture() -> anyhow::Result<(tempfile::TempDir, World, Selection, Vec<i64>)> {
+        use fastnbt::{ByteArray, LongArray, Value};
+        use mca_selector::region::{Writer, encode};
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        let dir = src.join("region");
+        fs::create_dir_all(&dir)?;
+        let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+        let initial = vec![7i64; 1 << 17];
+        let tag = Value::Compound(std::collections::HashMap::from([
+            (
+                "data".into(),
+                Value::LongArray(LongArray::new(initial.clone())),
+            ),
+            (
+                "extra".into(),
+                Value::ByteArray(ByteArray::new(vec![19; 1 << 18])),
+            ),
+        ]));
+        writer.push(0, 900, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        writer.finish()?;
+        drop(tag);
+        let world = World::open(&src)?;
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        Ok((tmp, world, selection, initial))
+    }
+
+    #[test]
+    fn large_array_history_restores_branches_and_saves_exactly() -> anyhow::Result<()> {
+        use fastnbt::Value;
+        use mca_selector::operations::{Edit, apply};
+        let (tmp, world, selection, mut expected) = history_fixture()?;
+        let mut editor = Editor::new(Document::open(&world, &selection)?);
+        editor.path = vec!["data".into()];
+        let mut input = Inputs::default();
+        for n in 0..12 {
+            input.value = n.to_string();
+            editor.apply(Tool::Insert, &mut input)?;
+        }
+        assert_eq!(editor.history.entries.len(), 12);
+        for _ in 0..12 {
+            editor.apply(Tool::Undo, &mut input)?;
+        }
+        assert!(!editor.dirty());
+        assert!(editor.apply(Tool::Undo, &mut input).is_err());
+        for n in 0..6 {
+            editor.apply(Tool::Redo, &mut input)?;
+            expected.push(n);
+        }
+        editor.apply(Tool::Row(2), &mut input)?;
+        editor.apply(Tool::Remove, &mut input)?;
+        expected.remove(2);
+        assert!(editor.apply(Tool::Redo, &mut input).is_err());
+        let out = tmp.path().join("copy");
+        apply(&world, &selection, Edit::Tags(&editor.doc), &out)?;
+        let saved = Document::open(&World::open(&out)?, &selection)?;
+        let array = saved.get("region", &["data".into()])?;
+        let Value::LongArray(words) = array.as_ref() else {
+            anyhow::bail!("wrong type")
+        };
+        assert!(words.as_ref() == expected.as_slice());
+        let original = Document::open(&world, &selection)?;
+        assert_eq!(
+            original.get("region", &["extra".into()])?,
+            saved.get("region", &["extra".into()])?
+        );
+        assert!(!original.dirty());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measure array edits and undo history on a generated record"]
+    fn benchmark_array_history() -> anyhow::Result<()> {
+        use fastnbt::Value;
+        use std::time::Instant;
+        let (_tmp, world, selection, initial) = history_fixture()?;
+        let labels = ["append", "remove", "paste", "set", "undo", "redo"];
+        let mut samples = labels.map(|_| Vec::new());
+        let check = |editor: &Editor, expected: &[i64]| -> anyhow::Result<()> {
+            let array = editor.doc.get("region", &editor.path)?;
+            let Value::LongArray(words) = array.as_ref() else {
+                anyhow::bail!("wrong type")
+            };
+            assert!(words.as_ref() == expected);
+            Ok(())
+        };
+        for trial in 0..=8 {
+            let mut editor = Editor::new(Document::open(&world, &selection)?);
+            editor.path = vec!["data".into()];
+            let mut input = Inputs::default();
+            editor.apply(Tool::Row(0), &mut input)?;
+            editor.apply(Tool::Copy, &mut input)?;
+            let mut expected = initial.clone();
+            let mut time = |editor: &mut Editor,
+                            input: &mut Inputs,
+                            label: usize,
+                            tool: Tool|
+             -> anyhow::Result<()> {
+                let start = Instant::now();
+                editor.apply(tool, input)?;
+                if trial > 0 {
+                    samples[label].push(start.elapsed().as_nanos());
+                }
+                Ok(())
+            };
+            let mid = initial.len() / 2;
+            for round in 0..3 {
+                editor.apply(Tool::Row(mid), &mut input)?;
+                input.value = (100 + round).to_string();
+                time(&mut editor, &mut input, 0, Tool::Insert)?;
+                expected.push(100 + round);
+                check(&editor, &expected)?;
+                editor.apply(Tool::Row(mid), &mut input)?;
+                time(&mut editor, &mut input, 1, Tool::Remove)?;
+                expected.remove(mid);
+                check(&editor, &expected)?;
+                editor.apply(Tool::Row(mid), &mut input)?;
+                time(&mut editor, &mut input, 2, Tool::Paste)?;
+                expected.insert(mid + 1, 7);
+                check(&editor, &expected)?;
+                editor.apply(Tool::Row(mid), &mut input)?;
+                input.value = (-100 - round).to_string();
+                time(&mut editor, &mut input, 3, Tool::Set)?;
+                expected[mid] = -100 - round;
+                check(&editor, &expected)?;
+            }
+            assert_eq!(editor.history.entries.len(), 12);
+            for _ in 0..12 {
+                time(&mut editor, &mut input, 4, Tool::Undo)?;
+            }
+            check(&editor, &initial)?;
+            assert!(!editor.dirty());
+            for _ in 0..12 {
+                time(&mut editor, &mut input, 5, Tool::Redo)?;
+            }
+            check(&editor, &expected)?;
+            assert!(editor.dirty());
+        }
+        for (label, mut group) in labels.into_iter().zip(samples) {
+            group.sort_unstable();
+            let mid = group.len() / 2;
+            println!("{label} median_ns={}", (group[mid - 1] + group[mid]) / 2);
         }
         Ok(())
     }

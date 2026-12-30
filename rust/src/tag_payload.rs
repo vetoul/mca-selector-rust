@@ -82,6 +82,56 @@ pub(crate) fn array_payload(
     locate(input, path, expected, Some(count))
 }
 
+/// Insert one numeric word or remove one. Only the array count and the
+/// selected span change. Validate the full resulting array against the
+/// separate typed edit before publishing the new record.
+pub(crate) fn resized_array(
+    input: &[u8],
+    span: Range<usize>,
+    index: usize,
+    adding: bool,
+    edited: &Value,
+) -> Result<Vec<u8>> {
+    let (width, count) = match edited {
+        Value::ByteArray(a) => (1, a.len()),
+        Value::IntArray(a) => (4, a.len()),
+        Value::LongArray(a) => (8, a.len()),
+        _ => bail!("expected a numeric array"),
+    };
+    let old_len = span.len() / width;
+    ensure!(index <= old_len, "invalid array index");
+    let start = span.start + index * width;
+    let mut out = if adding {
+        ensure!(count == old_len + 1, "invalid array insertion");
+        match edited {
+            Value::ByteArray(a) => replace_payload(input, start..start, &a[index].to_be_bytes())?,
+            Value::IntArray(a) => replace_payload(input, start..start, &a[index].to_be_bytes())?,
+            Value::LongArray(a) => replace_payload(input, start..start, &a[index].to_be_bytes())?,
+            _ => bail!("expected a numeric array"),
+        }
+    } else {
+        ensure!(
+            index < old_len && count + 1 == old_len,
+            "invalid array removal"
+        );
+        replace_payload(input, start..start + width, &[])?
+    };
+    let header = span.start - 4;
+    out[header..span.start].copy_from_slice(&i32::try_from(count)?.to_be_bytes());
+    let mut cursor = Walk {
+        bytes: &out[header..span.start + count * width],
+        path: Vec::new(),
+        check_strings: true,
+        strings: (),
+    };
+    ensure!(
+        matches_value(&mut cursor, crate::tags::tag_type(edited), edited, 0)?
+            && cursor.bytes.is_empty(),
+        "resized array did not round-trip"
+    );
+    Ok(out)
+}
+
 /// An empty Value::List loses its declared element type. Read the original
 /// leading tag byte only when the editor asks to insert the first item.
 pub(crate) fn list_element_type(input: &[u8], path: &[String]) -> Result<Option<Tag>> {

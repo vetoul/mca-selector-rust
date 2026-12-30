@@ -19,6 +19,9 @@ pub use create::{NewTag, TagTarget};
 #[path = "tag_fill.rs"]
 mod fill;
 pub use fill::ArrayFill;
+#[path = "tag_history.rs"]
+mod history;
+pub use history::Checkpoint;
 #[path = "tag_move.rs"]
 mod movement;
 #[path = "tag_scalar.rs"]
@@ -400,55 +403,10 @@ fn container_mut<'a>(root: &'a mut Value, path: &[String]) -> Result<&'a mut Val
     }
     Ok(node)
 }
-fn resize_array<T: Copy>(
-    mut a: Vec<T>,
-    key: &str,
-    append: Option<&str>,
-    convert: impl Fn(Value) -> Result<T>,
-) -> Result<Vec<T>> {
-    if let Some(text) = append {
-        a.push(convert(parse(text)?)?);
-    } else {
-        a.remove(at(key, a.len())?);
-    }
-    Ok(a)
-}
 fn shifted(i: usize, by: isize, len: usize) -> Result<usize> {
     i.checked_add_signed(by)
         .filter(|&n| n < len)
         .context("cannot move past the end")
-}
-fn updated_array(node: &Value, key: &str, append: Option<&str>) -> Result<Value> {
-    Ok(match node {
-        Value::ByteArray(a) => Value::ByteArray(fastnbt::ByteArray::new(resize_array(
-            a.to_vec(),
-            key,
-            append,
-            |v| match v {
-                Value::Byte(n) => Ok(n),
-                _ => bail!("expected a byte such as 1b"),
-            },
-        )?)),
-        Value::IntArray(a) => Value::IntArray(fastnbt::IntArray::new(resize_array(
-            a.to_vec(),
-            key,
-            append,
-            |v| match v {
-                Value::Int(n) => Ok(n),
-                _ => bail!("expected an integer"),
-            },
-        )?)),
-        Value::LongArray(a) => Value::LongArray(fastnbt::LongArray::new(resize_array(
-            a.to_vec(),
-            key,
-            append,
-            |v| match v {
-                Value::Long(n) => Ok(n),
-                _ => bail!("expected a long such as 1L"),
-            },
-        )?)),
-        _ => bail!("this tag cannot hold child entries"),
-    })
 }
 
 impl Document {
@@ -581,29 +539,26 @@ impl Document {
         };
         let node = self.get(layer, parent)?;
         if let Some(len) = array_len(&node) {
-            let append = match mutation {
+            return match mutation {
                 Mutation::Set(text) => {
                     let i = at(key, len)?;
-                    return self.fill_array(
+                    self.fill_array(
                         layer,
                         parent,
                         std::slice::from_ref(&(i..i + 1)),
                         ArrayFill::Raw(text),
-                    );
+                    )
                 }
                 Mutation::Shift(by) => {
                     let i = at(key, len)?;
-                    return self.swap_array(layer, parent, i, shifted(i, by, len)?);
+                    self.swap_array(layer, parent, i, shifted(i, by, len)?)
                 }
                 Mutation::Rename(_) => bail!("array entries cannot be renamed"),
-                Mutation::Insert(_, text) => Some(text),
-                Mutation::Remove => None,
+                Mutation::Insert(_, text) => {
+                    self.resize_array(layer, parent, len, Some(parse(text)?))
+                }
+                Mutation::Remove => self.resize_array(layer, parent, at(key, len)?, None),
             };
-            return self.modify(layer, |root| {
-                let array = container_mut(root, parent)?;
-                *array = updated_array(array, key, append)?;
-                Ok(ListEdit::Unchanged)
-            });
         }
         match mutation {
             Mutation::Set(text) => {

@@ -415,7 +415,7 @@ The tag clipboard stays inside the open editor and works across terrain, POI and
 
 Some nonstandard NBT records contain two fields with the same name in one compound. The editor shows only one of them. In v0.1.0, renaming or removing another field can discard a repeated entry. Keep a backup and check edited copies before using them.
 
-Builds after v0.1.0 preserve unrelated bytes when you rename, remove or add a named field, or change a scalar without changing its type. You can also insert, paste, delete and reorder items within an unambiguous list. Deleting the last item keeps the list’s declared type. The editor blocks ambiguous edits and operations that would lose hidden entries. You can still copy an unambiguous field or the entire record.
+Builds after v0.1.0 preserve unrelated bytes when you rename, remove or add a named field, or change a scalar without changing its type. You can also insert, paste, delete and reorder items within an unambiguous list or numeric array. Deleting the last item keeps the list’s declared type. The editor blocks ambiguous edits and operations that would lose hidden entries. You can still copy an unambiguous field or the entire record.
 
 You can change several numeric array entries at once.
 
@@ -425,7 +425,9 @@ You can change several numeric array entries at once.
 
 If you page away from a single row, you can still **Shift-click** or **Ctrl-click** to include it in a selection. The hidden row cannot be edited or deleted on its own. Page back to edit it. A selection of multiple rows stays active across pages.
 
-**Ctrl+Z** undoes a staged change. **Ctrl+Y** or **Ctrl+Shift+Z** redoes it. A successful new edit clears the redo history. Both directions share a limit of 12 revisions and 16 MiB of serialized edits. **Ctrl+S** saves a separate world. The editor checks binary round trips and detects changed source records. It cannot validate arbitrary Minecraft or mod schemas.
+**Ctrl+Z** undoes a staged change. **Ctrl+Y** or **Ctrl+Shift+Z** redoes it. A successful new edit clears the redo history. Both directions share a limit of 12 revisions and 16 MiB of serialized edits. In builds after v0.1.0, the editor can free decoded copies of large records and read them back from memory when you undo several edits.
+
+**Ctrl+S** saves a separate world. The editor checks binary round trips and detects changed source records. It cannot validate arbitrary Minecraft or mod schemas.
 
 Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then **Padded** for independent words or **Overlap** for a continuous bit stream. In Preview 19, pressing **Enter** in the width box keeps the active layout and defaults to **Padded** from **Raw**. On Preview 18 and earlier, click **Overlap** again after changing the width. Index zero starts at the low bit of the first word. The table shows all complete fields, including any unused slots in the last word. For example, a 37-word padded heightmap at 9 bits has 256 logical columns and three spare slots. **Go to index** jumps directly to a zero-based array position. Enter a decimal value and use **Set field** to change those bits. Page Up and Page Down move between pages.
 

@@ -1,4 +1,4 @@
-"""Compare two optimized Rust 'tags' integration test executables on synthetic records."""
+"""Compare two optimized Rust NBT test executables on synthetic records."""
 import argparse
 import filecmp
 import re
@@ -15,6 +15,10 @@ ARRAYS = [
 ]
 LISTS = [
     ("benchmark_list_patch", ("drag", "swap", "remove", "paste")),
+]
+HISTORY = [
+    ("desktop::tag_editor::tests::benchmark_array_history",
+     ("append", "remove", "paste", "set", "undo", "redo")),
 ]
 FIELDS = [
     ("benchmark_scalar_patch", (
@@ -57,6 +61,8 @@ def main():
                        help="Time named field edits with the shared large array fixture")
     group.add_argument("--lists", action="store_const", dest="suite", const=LISTS,
                        help="Time edits to a list of 256 compounds in a 5 MiB record")
+    group.add_argument("--history", action="store_const", dest="suite", const=HISTORY,
+                       help="Time twelve edits, undo and redo in the desktop test executable")
     parser.set_defaults(suite=ARRAYS)
     args = parser.parse_args()
     if args.pairs < 2 or args.pairs % 2:
