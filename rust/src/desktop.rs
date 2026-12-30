@@ -21,6 +21,8 @@ use std::{
     sync::Arc,
 };
 
+#[path = "color_picker.rs"]
+mod color_picker;
 #[cfg(all(windows, test))]
 #[path = "compact_layout.rs"]
 mod compact_layout;
@@ -217,6 +219,7 @@ pub fn launch(
 
 #[derive(Clone, Copy)]
 enum Action {
+    CloseColor(bool),
     Help,
     Settings,
     PngOptions,
@@ -393,6 +396,9 @@ struct Studio {
     display: Display,
     height: i32,
     height_picker: height_control::Picker,
+    color_picker: Option<Box<color_picker::Picker>>,
+    #[cfg(all(test, windows))]
+    swatches: Rc<[Cell<Bounds<Pixels>>; 4]>,
     pointer: PointerMode,
     include_empty: bool,
     drag: Option<Rect>,
@@ -523,6 +529,9 @@ impl Studio {
             display: Display::default(),
             height: map_controls::DEFAULT_HEIGHT,
             height_picker: Default::default(),
+            color_picker: None,
+            #[cfg(all(test, windows))]
+            swatches: Default::default(),
             pointer: PointerMode::Select,
             include_empty: false,
             drag: None,
@@ -987,6 +996,9 @@ impl Studio {
     }
     fn accept_index(&mut self, world: Arc<World>) {
         self.navigation = Default::default();
+        if self.color_picker.is_some() {
+            self.release_panel_input();
+        }
         self.height_picker.preview = None;
         self.stop_groovy_map();
         self.scripts.total = None;
@@ -1076,10 +1088,20 @@ impl Studio {
     // native text callbacks still in flight from the preceding frame.
     fn release_panel_input(&mut self) {
         self.editing = None;
+        self.color_picker = None;
         self.jump_anchor = None;
         self.height_picker.preview = None;
     }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
+        // A click queued in the last frame must not reach the map through
+        // a newly opened picker, or focus a channel after the dialog closed.
+        if matches!(
+            action,
+            Action::CloseColor(_) | Action::Edit(Field::Channel(_))
+        ) != self.color_picker.is_some()
+        {
+            return;
+        }
         if !matches!(action, Action::Navigate(..)) {
             self.navigation = Default::default();
         }
@@ -1340,6 +1362,7 @@ impl Studio {
             Action::Overwrite => self.tools.overwrite = !self.tools.overwrite,
             Action::Force => self.tools.force = !self.tools.force,
             Action::Move(dx, dz) => self.nudge_placement(dx, dz),
+            Action::CloseColor(apply) => self.finish_color(apply),
             Action::Edit(field) => self.edit(field),
             Action::Tag(tool) => self.tag_action(tool),
             Action::Vertical(step) => {
@@ -1622,7 +1645,9 @@ impl Studio {
             }
             return;
         }
-        if k.key == "escape"
+        if self.color_picker.is_some() {
+            self.color_key(k, win, cx);
+        } else if k.key == "escape"
             && ((self.builder.is_some()
                 && cx.active_drag_cursor_style() == Some(CursorStyle::OpenHand)
                 && cx.stop_active_drag(win))
@@ -2183,7 +2208,7 @@ impl Render for Studio {
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::release_pan))
             .on_modifiers_changed(cx.listener(Self::pan_modifiers))
-            .when(!self.busy, |root| {
+            .when(!self.busy && self.color_picker.is_none(), |root| {
                 root.drag_over::<ExternalPaths>(|style, _, _, _| {
                     style.border_2().border_color(rgb(ACCENT))
                 })
@@ -2206,6 +2231,9 @@ impl Render for Studio {
             .child(top)
             .child(row().flex_1().gap_0().min_h_0().child(side).child(map))
             .child(bottom)
+            .when_some(self.color_picker.as_deref(), |root, picker| {
+                root.child(self.color_dialog(picker, cx))
+            })
             .into_any_element()
     }
 }

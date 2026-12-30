@@ -34,6 +34,7 @@ pub(super) enum Field {
     Jump,
     Height,
     MapColor,
+    Channel(usize),
     ProcessThreads,
     WriteThreads,
     MaxLoadedFiles,
@@ -70,6 +71,10 @@ pub(super) struct Editing {
 }
 
 impl Editing {
+    pub(super) fn composing(&self) -> bool {
+        self.buffer.marked.is_some()
+    }
+
     pub(super) fn accepts_repeat(&self, key: &Keystroke) -> bool {
         // Leave composition and character entry to the native input handler.
         if self.buffer.marked.is_some() {
@@ -121,6 +126,9 @@ impl Studio {
             Field::WriteThreads => &mut self.processing.write,
             Field::MaxLoadedFiles => &mut self.processing.files,
             Field::MapColor => &mut self.map.style.color,
+            Field::Channel(i) => {
+                &mut self.color_picker.as_mut().expect("open color picker").text[i]
+            }
             Field::Highlight(i) => &mut self.map.style.tints[i],
             Field::Hue(i) => &mut self.map.hues.as_mut().expect("custom hues enabled")[i],
             Field::Jump => &mut self.map.jump,
@@ -130,6 +138,9 @@ impl Studio {
 
     pub(super) fn edit(&mut self, field: Field) {
         // A click from the preceding frame can outlive the field it targets.
+        if matches!(field, Field::Channel(_)) != self.color_picker.is_some() {
+            return;
+        }
         match field {
             Field::RuleValue => {
                 let Some(draft) = self.builder.as_mut().filter(|b| b.shows_value()) else {
@@ -273,6 +284,15 @@ impl Studio {
             Field::WriteThreads => ("write-threads", &self.processing.write),
             Field::MaxLoadedFiles => ("max-loaded-files", &self.processing.files),
             Field::MapColor => ("low-detail-color", &self.map.style.color),
+            Field::Channel(i) => (
+                [
+                    "channel-red",
+                    "channel-green",
+                    "channel-blue",
+                    "channel-alpha",
+                ][i],
+                &self.color_picker.as_ref().expect("open color picker").text[i],
+            ),
             Field::Highlight(i) => (
                 ["chunk-tint", "region-tint", "paste-tint"][i],
                 &self.map.style.tints[i],
@@ -315,7 +335,15 @@ impl Studio {
             .rounded_md()
             .bg(rgb(BASE))
             .border_1()
-            .border_color(rgb(if active.is_some() { ACCENT } else { EDGE }))
+            .border_color(rgb(
+                if matches!(kind, Field::Channel(_)) && color_picker::channel(value).is_none() {
+                    0xff998c
+                } else if active.is_some() {
+                    ACCENT
+                } else {
+                    EDGE
+                },
+            ))
             .font_family("Consolas")
             .text_size(px(13.));
         if let Some(edit) = active {
@@ -447,7 +475,11 @@ impl Studio {
                     draft.finish_value();
                 }
             }
-            Field::MapColor | Field::Highlight(_) | Field::ChangeValue | Field::Sections => {}
+            Field::Channel(_)
+            | Field::MapColor
+            | Field::Highlight(_)
+            | Field::ChangeValue
+            | Field::Sections => {}
             Field::Name => {
                 if self
                     .inspector

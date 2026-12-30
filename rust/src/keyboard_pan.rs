@@ -99,6 +99,11 @@ pub(super) fn watch_focus(focus: &FocusHandle, window: &mut Window, cx: &mut Con
     cx.observe_window_activation(window, |studio, win, cx| {
         if !win.is_window_active() {
             studio.navigation = KeyboardPan::default();
+            if let Some(picker) = &mut studio.color_picker
+                && picker.drag.take().is_some()
+            {
+                cx.notify();
+            }
             if studio.map_button().is_some()
                 || studio.height_picker.preview.is_some()
                 || studio.scroll_drag.is_some()
@@ -126,6 +131,7 @@ impl Studio {
             || self.inspector.is_some()
             || self.png.is_some()
             || self.dimension_picker.is_some()
+            || self.color_picker.is_some()
             || self.height_picker.preview.is_some()
         {
             self.navigation = KeyboardPan::default();

@@ -281,7 +281,7 @@ impl Studio {
             .child(label("LOW DETAIL COLOR"))
             .child(row()
                 .child(div().flex_1().min_w_0().child(self.entry(cx,Field::MapColor)))
-                .child(color_preview(detail, DEFAULT_COLOR))
+                .child(Swatch::Detail.button(self, cx))
                 .child(button(cx,"Reset",Action::Map(Control::ColorReset),false)))
             .child(div().text_size(px(12.)).text_color(rgb(if detail.is_some() { MUTED } else { 0xff998c }))
                 .child("#RRGGBB  /  #RRGGBBAA"))
@@ -293,16 +293,15 @@ impl Studio {
                 .child(label("SELECTION"))
                 .child(div().flex_1())
                 .child(button(cx,"Reset colors",Action::Map(Control::HighlightReset),false)))
-            .children(["Chunk color", "Region color", "Pasted chunks color"]
-                .into_iter().enumerate().map(|(i,title)| self.tint_control(cx, i, title)))
+            .children((0..3).map(|i| self.tint_control(cx, i)))
             .child(div().text_size(px(12.)).text_color(rgb(MUTED))
                 .child(tr("Use #RRGGBB or add two digits for opacity, from 00 to FF.")))
     }
 
-    fn tint_control(&self, cx: &mut Context<Self>, index: usize, title: &'static str) -> Div {
+    fn tint_control(&self, cx: &mut Context<Self>, index: usize) -> Div {
         let style = &self.map.style;
-        let default = values(Highlights::default())[index];
-        let color = parse_color(&style.tints[index], default);
+        let target = Swatch::Highlight(index);
+        let color = target.value(style);
         let palette = [
             0x27f8d5, 0x69baff, 0xc49bff, 0xf87daf, 0xff805c, 0xffb537, 0xc5ea64, 0xffffff,
         ];
@@ -311,7 +310,7 @@ impl Studio {
             .flex_col()
             .gap_1()
             .py_1()
-            .child(div().text_size(px(12.)).child(tr(title)))
+            .child(div().text_size(px(12.)).child(tr(target.title())))
             .child(
                 row()
                     .child(
@@ -320,7 +319,7 @@ impl Studio {
                             .min_w_0()
                             .child(self.entry(cx, Field::Highlight(index))),
                     )
-                    .child(color_preview(color, default)),
+                    .child(target.button(self, cx)),
             )
             .child(
                 row()
@@ -346,24 +345,87 @@ impl Studio {
     }
 }
 
-fn color_preview(value: Option<u32>, default: u32) -> Div {
-    let swatch = |bg| {
-        div()
-            .flex_1()
-            .h_full()
-            .bg(rgb(bg))
-            .child(div().size_full().bg(rgba(value.unwrap_or(default))))
-    };
-    div()
-        .w(px(48.))
-        .h(px(30.))
-        .flex()
-        .overflow_hidden()
-        .rounded(px(5.))
-        .border_1()
-        .border_color(rgb(if value.is_some() { EDGE } else { 0xff998c }))
-        .child(swatch(0x192431))
-        .child(swatch(0xd2dbe1))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Swatch {
+    Detail,
+    Highlight(usize),
+}
+
+impl Swatch {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Detail => "LOW DETAIL COLOR",
+            Self::Highlight(i) => ["Chunk color", "Region color", "Pasted chunks color"][i],
+        }
+    }
+
+    fn fallback(self) -> u32 {
+        match self {
+            Self::Detail => DEFAULT_COLOR,
+            Self::Highlight(i) => values(Highlights::default())[i],
+        }
+    }
+
+    fn value(self, style: &Style) -> Option<u32> {
+        match self {
+            Self::Detail => style.detail_rgba(),
+            Self::Highlight(i) => parse_color(&style.tints[i], self.fallback()),
+        }
+    }
+
+    pub(super) fn current(self, style: &Style) -> u32 {
+        self.value(style).unwrap_or_else(|| self.fallback())
+    }
+
+    pub(super) fn apply(self, style: &mut Style, color: u32) {
+        // Preserve the user's six-digit form and capitalization on a no-op.
+        if self.value(style) == Some(color) {
+            return;
+        }
+        let output = match self {
+            Self::Detail => &mut style.color,
+            Self::Highlight(i) => &mut style.tints[i],
+        };
+        *output = format!("#{color:08X}");
+    }
+
+    fn button(self, studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement + use<> {
+        let value = self.value(&studio.map.style);
+        let color = value.unwrap_or_else(|| self.fallback());
+        let swatch = |bg| {
+            div()
+                .flex_1()
+                .h_full()
+                .bg(rgb(bg))
+                .child(div().size_full().bg(rgba(color)))
+        };
+        let button = div();
+        #[cfg(all(test, windows))]
+        let button = {
+            let positions = studio.swatches.clone();
+            let slot = match self {
+                Self::Detail => 0,
+                Self::Highlight(i) => i + 1,
+            };
+            button.on_children_prepainted(move |items, _, _| {
+                positions[slot].set(items[0]);
+            })
+        };
+        button
+            .id(self.title())
+            .cursor_pointer()
+            .w(px(48.))
+            .h(px(30.))
+            .flex()
+            .overflow_hidden()
+            .rounded(px(5.))
+            .border_1()
+            .border_color(rgb(if value.is_some() { EDGE } else { 0xff998c }))
+            .hover(|s| s.border_color(rgb(ACCENT)))
+            .on_click(cx.listener(move |s, _, win, cx| s.open_color(self, win, cx)))
+            .child(swatch(0x192431))
+            .child(swatch(0xd2dbe1))
+    }
 }
 
 #[cfg(test)]

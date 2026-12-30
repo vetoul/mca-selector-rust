@@ -69,6 +69,7 @@ const LABELS: &[(&str, &str)] = &[
     ("Swap two selected chunks", "menu.tools.swap_chunks"),
     ("CHANGE CHUNK DATA", "menu.tools.change_fields"),
     ("Cancel", "button.cancel"),
+    ("OK", "button.ok"),
     ("Error", "dialog.error.title"),
     ("VALUE", "dialog.edit_array.value"),
     ("Array length", "dialog.request_number.title.array_length"),
