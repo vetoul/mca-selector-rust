@@ -553,7 +553,9 @@ Run `python scripts/validate_biomes.py PATH_TO_CLI REGISTRY_FOLDER --jar PATH_TO
 
 The same test models a [report of shuffled custom biomes](https://github.com/Querz/mcaselector/issues/616). Nine separate saves edit eight stripes and an overlapping selection in a generated 1.20.1 region. The test checks every tag in 1,169 changed records, compares 8,047 untouched records byte for byte and verifies all nine biome queries, including names with identical paths in different namespaces. This checks saved chunk data. Forge and the original datapack are outside the test.
 
-Run `python scripts/validate_blending.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to compare 40 generated chunks across ten versions. The checks cover missing, empty and outlying sections, existing metadata and both boundaries of the 4317–4323 workaround.
+Run `python scripts/validate_blending.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to compare 40 generated chunks across ten versions. The checks cover missing, empty and outlying sections, existing metadata and both boundaries of the 4317–4323 workaround. A separate Rust check puts conflicting terrain in a second region and verifies that both inputs stay unchanged and no output appears, even with `--force`.
+
+Add `--blending` to the Minecraft client check for seven generated chunks. The game reads, rewrites and reads each chunk again. Its blending height must match the dimension on both reads. Cases include lighting below the Overworld, short and raised build ranges, a tall world with omitted sections and a tall chunk without `PostProcessing`. Minecraft 26.3, 26.4 and 26.4.1 passed all seven cases. The check covers saved heights only. It does not simulate terrain generation.
 
 Run `python scripts/validate_lighting.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` for 27 generated chunks including stale and missing lighting flags. Java and Rust select the same six chunks. The script independently verifies normal changes, forced changes, lighting removal, all unrelated tags, timestamps and the original file.
 

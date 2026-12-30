@@ -96,6 +96,7 @@ import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 import net.minecraft.world.level.chunk.storage.SerializableChunkData;
 import net.minecraft.world.level.gameevent.vibrations.VibrationSystem;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.blending.BlendingData;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.phys.Vec3;
 
@@ -765,6 +766,27 @@ class VanillaCheck {
                 + names.size() * side * side * side + " cells");
     }
 
+    private void verifyBlending(Path root) throws IOException {
+        for (var line : Files.readAllLines(root.resolve("ranges.txt"))) {
+            var parts = line.split(" ");
+            int bottom = Integer.parseInt(parts[1]), end = Integer.parseInt(parts[2]);
+            var height = LevelHeightAccessor.create(bottom * 16, (end - bottom) * 16);
+            try (var file = region(root.resolve(parts[0]).resolve("region"));
+                 var input = file.getChunkDataInputStream(origin)) {
+                var data = NbtIo.read(input);
+                for (int save = 0; save < 2; save++) {
+                    var chunk = SerializableChunkData.parse(height, palettes, data);
+                    check(chunk != null && chunk.blendingData() != null, line);
+                    var area = BlendingData.unpack(chunk.blendingData()).getAreaWithOldGeneration();
+                    check(area.getMinY() == height.getMinY() && area.getHeight() == height.getHeight(),
+                            line + " got " + chunk.blendingData());
+                    if (save == 0) data = chunk.write();
+                }
+            }
+        }
+        System.out.println("Minecraft decoded and resaved the expected blending height ranges");
+    }
+
     private void verifyStatuses(Path root) throws IOException {
         var accepted = Files.readAllLines(root.resolve("accepted.txt"));
         var registry = BuiltInRegistries.CHUNK_STATUS;
@@ -1166,6 +1188,10 @@ class VanillaCheck {
                 test.verifyBiomeNames(Path.of("."));
                 return;
             }
+            if (args.length == 1 && args[0].equals("--blending")) {
+                test.verifyBlending(Path.of("."));
+                return;
+            }
             if (args.length == 1 && args[0].equals("--chunk-status")) {
                 test.verifyStatuses(Path.of("."));
                 return;
@@ -1214,6 +1240,7 @@ class VanillaCheck {
             }
             test.verifyBiomeGrids();
             test.verifyBiomeNames(Path.of("biome-names"));
+            test.verifyBlending(Path.of("blending"));
             test.verifyStatuses(Path.of("statuses"));
             test.verifyRetrogen();
             test.verifyCompasses();

@@ -734,6 +734,42 @@ def generate_biome_names(root, exe, release, client):
     (root / "names.txt").write_text("".join(f"minecraft:{name}\n" for name in names), encoding="ascii")
 
 
+def generate_blending(root, exe, release):
+    """The saved build range can be wider or narrower than the stored sections."""
+    version = DATA_VERSIONS[release]
+    ranges = []
+    for name, bottom, end in [("normal", -4, 20), ("light", -4, 20), ("short", 0, 16),
+                              ("tall", -8, 32), ("raised", 4, 20), ("sparse", -8, 32),
+                              ("no-rows", -8, 32)]:
+        sections = nbt.List[nbt.Compound]()
+        for y in ([0] if name == "sparse" else range(bottom, end)):
+            section = grids.section(16 if version >= 5116 else 4, ["plains"])
+            section["Y"] = nbt.Byte(y)
+            sections.append(section)
+        if name == "light":
+            for y in (bottom - 1, end):
+                sections.append(nbt.Compound(Y=nbt.Byte(y), SkyLight=nbt.ByteArray([15] * 2048)))
+        data = nbt.File(dict(DataVersion=nbt.Int(version), xPos=nbt.Int(0), zPos=nbt.Int(0),
+                             yPos=nbt.Int(bottom), sections=sections, isLightOn=nbt.Byte(1),
+                             Heightmaps=nbt.Compound(WORLD_SURFACE=nbt.LongArray([0] * 37))))
+        data["status" if version >= 5116 else "Status"] = nbt.String("minecraft:full")
+        if name != "no-rows":
+            data["PostProcessing"] = nbt.List([nbt.List() for _ in range(end - bottom)])
+        src = root / (name + "-input")
+        dst = root / name
+        file, original = put(src, "region", data, (0, 0))
+        run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", "ForceBlend=1")
+        assert file.read_bytes() == original
+        (_, _, raw), = records(dst / REGION)
+        after = parse(raw)
+        del data["isLightOn"], data["Heightmaps"]
+        bounds = after.pop("blending_data")
+        assert canonical(data) == canonical(after), name
+        print(name, "blending bounds", int(bounds["min_section"]), int(bounds["max_section"]))
+        ranges.append(f"{name} {bottom} {end}\n")
+    (root / "ranges.txt").write_text("".join(ranges), encoding="ascii")
+
+
 def generate_statuses(root, exe, release):
     """Give the game every output the editor accepts, including the empty stage."""
     version = DATA_VERSIONS[release]
@@ -1108,6 +1144,9 @@ def verify(args):
         if args.biome_names:
             generate_biome_names(root, args.exe.resolve(), args.version, client)
             return run_client(root, [*command, "--biome-names"])
+        if args.blending:
+            generate_blending(root, args.exe.resolve(), args.version)
+            return run_client(root, [*command, "--blending"])
         if args.chunk_status:
             generate_statuses(root, args.exe.resolve(), args.version)
             return run_client(root, [*command, "--chunk-status"])
@@ -1165,6 +1204,7 @@ def verify(args):
             return
         samples += commands
         generate_biome_names(root / "biome-names", args.exe.resolve(), args.version, client)
+        generate_blending(root / "blending", args.exe.resolve(), args.version)
         generate_statuses(root / "statuses", args.exe.resolve(), args.version)
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
@@ -1215,6 +1255,7 @@ if __name__ == "__main__":
     fixture.add_argument("--entity-links", action="store_true", help="Load and resave copied mob targets in Minecraft")
     fixture.add_argument("--biome-upgrades", type=Path, help="Compare pinned numeric registries with game upgrades")
     fixture.add_argument("--biome-names", action="store_true", help="Load each vanilla biome after an edit")
+    fixture.add_argument("--blending", action="store_true", help="Check ForceBlend in standard and custom dimensions")
     fixture.add_argument("--chunk-status", action="store_true", help="Check status edits against the game's registry")
     fixture.add_argument("--biome-grids", action="store_true", help="Check biome grids and section clearing on generated chunks")
     fixture.add_argument("--fastanvil", type=Path, help="Run the pinned 1.19.4 region check instead of generated cases")

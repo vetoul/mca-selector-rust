@@ -4,6 +4,7 @@ import io
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import tempfile
 
 import nbtlib as nbt
@@ -69,6 +70,30 @@ def verify(label, src, dst):
     print(f"{label} matched {len(seen)} expected chunk trees across {len(VERSIONS)} versions", flush=True)
 
 
+def conflicting_range(base, exe):
+    """A second region with terrain beyond its declared height must abort the whole copy."""
+    src, out = base / "inconsistent", base / "rejected"
+    original = create(src)
+    rows = nbt.List([nbt.List() for _ in range(16)])
+    blocks = nbt.Compound(palette=nbt.List([nbt.String("minecraft:stone")]))
+    section = nbt.Compound(Y=nbt.Byte(16), block_states=blocks)
+    data = nbt.File(dict(xPos=nbt.Int(32), zPos=nbt.Int(0), yPos=nbt.Int(0),
+                         DataVersion=nbt.Int(5141), status=nbt.String("minecraft:full"),
+                         PostProcessing=rows, sections=nbt.List([section])))
+    buf = io.BytesIO()
+    data.write(buf)
+    bad = src / "region/r.1.0.mca"
+    before = fixture(buf.getvalue(), 0, 0)
+    bad.write_bytes(before)
+    for flags in ([], ["--force"]):
+        p = subprocess.run([exe, "-m", "change", "-w", src, "-o", out, "--fields", "ForceBlend=1",
+                            "--process-threads", "1", *flags], capture_output=True, timeout=90)
+        assert p.returncode and b"terrain outside saved height range" in p.stderr, p.stderr[-600:]
+        assert not out.exists()
+        assert (src / REGION).read_bytes() == original and bad.read_bytes() == before
+    print("Conflicting terrain cancelled both edits and preserved both input regions")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -90,6 +115,7 @@ def main():
         run(args.exe, *change, src, "-o", out)
         verify("Rust", src, out)
         assert original == (src / REGION).read_bytes()
+        conflicting_range(base, args.exe)
 
 
 if __name__ == "__main__":
