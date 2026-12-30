@@ -80,14 +80,6 @@ def check_entity_deletion(exe, src, root):
     print("Removed 395 entities, preserved all 201 records and 1,967 terrain chunks")
 
 
-def compare_filter(command, src, csv):
-    expected = sorted(f"{x // 32};{z // 32};{x};{z}" for x, z in slots(src, "entities"))
-    run(*command, "-m", "select", "-w", src, "-q", "#Entities > 0", "-o", csv,
-        "--process-threads", "1")
-    assert len(expected) == 201 and sorted(csv.read_text(encoding="utf-8").splitlines()) == expected
-    print(csv.stem, "verified 201 entity-bearing chunks")
-
-
 def compare_scalar_scripts(exe, src, root):
     """Check direct getters with a nested Level and sparse entity files."""
     for layer in ("region", "entities"):
@@ -146,14 +138,26 @@ def compare_paths(exe, src):
     print(f"Verified {len(totals)} path totals across terrain and entity records")
 
 
-def mixed_filters(src):
+def sample_filters(src):
     """Calculate matching coordinates from the pinned NBT, independently of either CLI."""
     side = {pos: parse(raw)["Entities"] for pos, (_, raw) in slots(src, "entities").items()}
     ore, pigs, blocks, ocean, deep = set(), set(), set(), set(), set()
-    for pos, (_, raw) in slots(src, "region").items():
+    live, multiple, sheep, early = set(), set(), set(), set()
+    cutoff = 1633981248
+    for pos, (stamp, raw) in slots(src, "region").items():
         tag = parse(raw)
         level = tag["Level"]
         entities = side.get(pos, []) if int(tag["DataVersion"]) >= 2681 else level.get("Entities", [])
+        if entities:
+            live.add(pos)
+            # The timestamp belongs to terrain. At this cutoff the entity
+            # headers alone would select just 11 of the 201 live chunks.
+            if int.from_bytes(stamp, "big", signed=True) <= cutoff:
+                early.add(pos)
+            if len(entities) > 1:
+                multiple.add(pos)
+            if any(e.get("id") == "minecraft:sheep" for e in entities):
+                sheep.add(pos)
         palette = {str(block["Name"]) for section in level.get("Sections", [])
                    for block in section.get("Palette", [])}
         biomes = set(map(int, level.get("Biomes", [])))
@@ -171,7 +175,16 @@ def mixed_filters(src):
     # The four deep-ocean chunks have no root proto-entity list.
     assert ocean == {(0, -16), (1, -16), (2, -16), (2, -15)}
     assert not deep
-    return [
+    assert live == side.keys() and len(live) == 201
+    entity_cases = [
+        ("#Entities > 0", live),
+        (f"Timestamp <= {cutoff} AND #Entities > 0", early),
+        (f"Timestamp <= {cutoff} AND #Entities > 1", early & multiple),
+        (f"Entities contains sheep AND Timestamp <= {cutoff}", early & sheep),
+        (f"#Entities > 1 AND (Timestamp <= {cutoff} OR Entities contains sheep)", multiple & (early | sheep)),
+    ]
+    assert [len(matches) for _, matches in entity_cases] == [201, 126, 58, 24, 60]
+    return entity_cases, [
         ('Palette contains "diamond_ore" AND #Entities > 0', ore),
         ("Biome contains plains OR Entities contains pig", pigs),
         ("Palette contains stone AND #TileEntities > 0", blocks),
@@ -180,13 +193,13 @@ def mixed_filters(src):
     ]
 
 
-def compare_mixed(exe, src, root):
-    for i, (query, positions) in enumerate(mixed_filters(src)):
+def compare_filters(command, src, root, label, cases):
+    for i, (query, positions) in enumerate(cases):
         expected = sorted(f"{x // 32};{z // 32};{x};{z}" for x, z in positions)
-        csv = root / f"mixed-{i}.csv"
-        run(exe, "-m", "select", "-w", src, "-q", query, "-o", csv, "--process-threads", "1")
+        csv = root / f"{label}-{i}.csv"
+        run(*command, "-m", "select", "-w", src, "-q", query, "-o", csv, "--process-threads", "1")
         assert sorted(csv.read_text(encoding="utf-8").splitlines()) == expected, query
-        print(query, "verified", len(positions), "chunks")
+        print(label, query, "verified", len(positions), "chunks")
 
 
 def compare_entities(src, out, dx, dz):
@@ -434,10 +447,10 @@ def main():
         (dst / "region").mkdir(parents=True)
         if args.import_baseline:
             benchmark_imports(args.import_baseline, args.exe, src, dst, root)
-        compare_filter([args.exe.resolve()], src, root / "rust.csv")
+        live, mixed = sample_filters(src)
+        compare_filters([args.exe.resolve()], src, root, "rust", live + mixed)
         if args.jar:
-            compare_filter(["java", "-jar", args.jar.resolve()], src, root / "java.csv")
-        compare_mixed(args.exe.resolve(), src, root)
+            compare_filters(["java", "-jar", args.jar.resolve()], src, root, "java", live)
         compare_scalar_scripts(args.exe.resolve(), src, root)
         compare_paths(args.exe.resolve(), src)
         check_entity_deletion(args.exe.resolve(), src, root)
