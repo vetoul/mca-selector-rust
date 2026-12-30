@@ -208,7 +208,7 @@ impl Tiles {
     ) -> Result<Self> {
         let prefix = cache_prefix(root, &layers.region)?;
         // Rebuild old colors at every zoom without discarding coordinate checks.
-        let key = format!("{prefix}grid15:{display:?}");
+        let key = format!("{prefix}grid16:{display:?}");
         Ok(Self {
             store: Store::open(db, &layers.region, &prefix, mode)?,
             layers,

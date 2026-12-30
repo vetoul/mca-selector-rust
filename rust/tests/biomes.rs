@@ -686,6 +686,78 @@ fn invalid_biome_sentinel_does_not_turn_unsigned_ids_negative() -> Result<()> {
 }
 
 #[test]
+fn numeric_tint_fallbacks_do_not_alias_stored_biome_ids() -> Result<()> {
+    use fastnbt::LongArray;
+    use mca_selector::tiles::{Display, Tiles};
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("numeric");
+    let ids = [0, 1, 255, -1, 256, 65537];
+    let mut chunks = Vec::new();
+    for (version, count) in [(1976, 256), (2730, 1024)] {
+        for id in ids.map(Some).into_iter().chain([None]) {
+            let x = chunks.len() as i32;
+            let mut level = nbt!({"xPos":x,"zPos":0,
+                "Sections":[{"Y":4i8, "Palette":[{"Name":"minecraft:grass_block"}],
+                    "BlockStates":LongArray::new(vec![0;256])}]});
+            if let Some(id) = id {
+                let Value::Compound(tags) = &mut level else {
+                    unreachable!()
+                };
+                tags.insert(
+                    "Biomes".to_string(),
+                    Value::IntArray(IntArray::new(vec![id; count])),
+                );
+            }
+            chunks.push(nbt!({"DataVersion":version, "Level":level}));
+        }
+    }
+    let world = write(&root, &chunks)?;
+    let r = Region(0, 0);
+    let display = Display {
+        shading: false,
+        water: false,
+        altitude: false,
+        ..Display::default()
+    };
+    let db = tmp.path().join("tiles.sqlite");
+    // Unshaded grass from the Java 2.9 renderer. Slot 255 is unassigned,
+    // while an integer outside the table uses the color of slot zero.
+    let ocean = [0x51, 0x6a, 0x40, 255];
+    let colors = [
+        ocean,
+        [0x53, 0x6c, 0x33, 255],
+        [0, 0, 0, 255],
+        ocean,
+        ocean,
+        ocean,
+        ocean, // Absent array, no match for Biome = 0.
+    ];
+    for _ in 0..2 {
+        let tiles = Tiles::open(&root, &db, display)?;
+        for stride in [1, 2, 4, 8, 16] {
+            let image = tiles.render_at(r, None, stride)?;
+            for (slot, color) in colors.iter().cycle().take(chunks.len()).enumerate() {
+                let start = slot * 16 / stride * 4;
+                assert_eq!(
+                    &image.pixels[start..start + 4],
+                    color,
+                    "slot {slot}, stride {stride}"
+                );
+            }
+        }
+    }
+    for (i, id) in ids.into_iter().enumerate() {
+        let selected = Query::parse(&format!("Biome = {id}"))?.run(&world, None)?;
+        assert_eq!(
+            selected.mask(r).indices().collect::<Vec<_>>(),
+            [i, i + colors.len()]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn early_section_palettes_render_at_full_height_and_all_zoom_levels() -> Result<()> {
     use mca_selector::tiles::{Display, Tiles, VerticalView};
 
