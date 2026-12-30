@@ -132,6 +132,8 @@ mod property_error;
 pub use property_error::{BlockPropertyError, PropertyProblem};
 #[path = "block_properties.rs"]
 mod block_properties;
+#[path = "placement_versions.rs"]
+mod placement_versions;
 use block_properties::PropertyEdit;
 #[path = "container_changes.rs"]
 mod container_changes;
@@ -159,6 +161,7 @@ struct Target {
     state: Arc<Destination>,
     change: BlockChange,
     edit: PropertyEdit,
+    limit: Option<&'static placement_versions::Limit>,
 }
 impl Target {
     fn resolve(from: &str, state: Arc<Destination>) -> Result<Arc<Self>> {
@@ -170,10 +173,18 @@ impl Target {
             ensure!(mode.matches(template)?, "conflicting structure block modes");
         }
         Ok(Arc::new(Self {
+            limit: placement_versions::Limit::for_target(&state.name, state.props.as_ref()),
             state,
             change,
             edit,
         }))
+    }
+
+    fn check_version(&self, version: i64) -> Result<()> {
+        if let Some(limit) = self.limit {
+            limit.check(&self.state.name, version)?;
+        }
+        self.edit.check_version(version)
     }
 
     // Explicit states must qualify for scheduled updates from their own properties.
@@ -192,12 +203,6 @@ impl Target {
     fn merges_properties(&self) -> bool {
         match self.edit {
             PropertyEdit::Literal => false,
-            // A fill level belongs to this cauldron. Never merge placement
-            // fields from an unrelated source into a new cauldron.
-            PropertyEdit::Cauldron(_) => {
-                self.change == BlockChange::Same
-                    && matches!(&self.state.props, Some(Value::Compound(p)) if !p.is_empty())
-            }
             PropertyEdit::Note(_) => self.change == BlockChange::Same,
             _ => true,
         }
@@ -1174,7 +1179,7 @@ impl ChunkRules<'_> {
                 Some((rule, _))
                     if rule.change != BlockChange::Same || rule.state.props.is_some() =>
                 {
-                    rule.edit.check_version(version)?;
+                    rule.check_version(version)?;
                     Entry::Changed(rule.value(fmt, &states.palette[old])?)
                 }
                 _ if strings && fmt == Format::Modern => Entry::Changed(Value::Compound(

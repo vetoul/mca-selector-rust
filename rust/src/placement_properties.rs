@@ -139,11 +139,11 @@ pub(super) fn schema(id: &str, edits: &Tags) -> Option<Schema<'static>> {
             ("vertical_direction", &["up", "down"]),
             ("waterlogged", FLAG),
         ],
-        "ice_crystal"
-        | "amethyst_cluster"
+        "ice_crystal" => &[("facing", DIRECTIONS), ("waterlogged", FLAG)],
+        "amethyst_cluster"
         | "large_amethyst_bud"
         | "medium_amethyst_bud"
-        | "small_amethyst_bud" => &[("facing", DIRECTIONS), ("waterlogged", FLAG)],
+        | "small_amethyst_bud" => &[("facing", DIRECTIONS), ("waterlogged", FLAG), ("lit", FLAG)],
         "mangrove_propagule" => &[
             ("age", ZERO_TO_FOUR),
             ("hanging", FLAG),
@@ -235,7 +235,7 @@ fn single(id: &str, name: &str, edits: &Tags) -> Option<Schema<'static>> {
             &[("age", ZERO_TO_THREE)]
         }
         "chorus_flower" => &[("age", &["0", "1", "2", "3", "4", "5"])],
-        "torchflower_crop" => &[("age", &["0", "1"])],
+        "torchflower_crop" => &[("age", &["0", "1", "2"])],
         "kelp" | "weeping_vines" | "twisting_vines" => &[("age", VINE_AGE)],
         "sniffer_egg" => &[("hatch", &["0", "1", "2"])],
         "bubble_column" => &[("drag", FLAG)],

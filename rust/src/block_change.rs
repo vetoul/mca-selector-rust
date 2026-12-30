@@ -715,6 +715,7 @@ mod tests {
             .into(),
             change: BlockChange::between(from, to),
             edit: PropertyEdit::Literal,
+            limit: None,
         }
     }
 

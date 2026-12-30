@@ -71,7 +71,7 @@ fn cauldron_levels_preserve_extensions_only_on_the_same_block() -> Result<()> {
         let rule = format!("{id}={{Name:{id},Properties:{{level:'{level}'}}}}");
         let rules = Replacements::parse(&rule)?;
         let target = &rules.named[&key];
-        target.edit.check_version(version)?;
+        target.check_version(version)?;
         let output = target.value(Format::Classic, &old)?;
         assert_eq!(
             properties(&output),
@@ -181,12 +181,107 @@ fn heart_edits_respect_the_encoding_in_each_palette() -> Result<()> {
 }
 
 #[test]
+fn placement_limits_apply_to_the_edited_field_only() -> Result<()> {
+    for (name, field, unaffected, first, added) in [
+        ("bell", "powered:'true'", "facing:east", 2203, true),
+        (
+            "soul_lantern",
+            "waterlogged:'true'",
+            "hanging:'true'",
+            2572,
+            true,
+        ),
+        ("chain", "axis:x", "waterlogged:'false'", 2573, true),
+        (
+            "lightning_rod",
+            "waterlogged:'false'",
+            "powered:'true'",
+            2703,
+            true,
+        ),
+        ("small_dripleaf", "facing:east", "half:lower", 2703, true),
+        ("amethyst_cluster", "lit:'true'", "facing:up", 2712, false),
+        ("decorated_pot", "cracked:'true'", "facing:west", 3442, true),
+        ("torchflower_crop", "age:'2'", "age:'1'", 3443, false),
+        ("player_head", "powered:'true'", "rotation:'8'", 3571, true),
+        (
+            "zombie_wall_head",
+            "powered:'false'",
+            "facing:west",
+            3571,
+            true,
+        ),
+    ] {
+        for key in [field, unaffected] {
+            let rule = format!("{name}={{Name:{name},Properties:{{{key}}}}}");
+            let rules = Replacements::parse(&rule)?;
+            let target = rules.named.values().next().unwrap();
+            for version in [0, first - 1, first] {
+                let ok = version == 0 || key == unaffected || (version >= first) == added;
+                assert_eq!(
+                    target.check_version(version).is_ok(),
+                    ok,
+                    "{rule} at {version}"
+                );
+            }
+        }
+    }
+    let rules = Replacements::parse("lantern={Name:soul_lantern,Properties:{waterlogged:'true'}}")?;
+    assert!(
+        rules.named["minecraft:lantern"]
+            .check_version(2571)
+            .is_err()
+    );
+    for name in ["mod:bell", "mod:player_head", "minecraft:custom_head"] {
+        let rules = Replacements::parse(&format!(
+            "'{name}'={{Name:'{name}',Properties:{{powered:'true'}}}}"
+        ))?;
+        rules.named[name].check_version(2000)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_placements_do_not_need_keys_to_identify_the_schema() -> Result<()> {
+    for (name, fields, range) in [
+        ("jigsaw", "facing:east", 0..2520),
+        ("jigsaw", "orientation:east_up", 2520..i64::MAX),
+        ("creaking_heart", "creaking:active", 0..4174),
+        ("creaking_heart", "natural:'true'", 4174..i64::MAX),
+        (
+            "creaking_heart",
+            "active:'true',natural:'false'",
+            4174..4298,
+        ),
+        (
+            "creaking_heart",
+            "creaking_heart_state:awake",
+            4298..i64::MAX,
+        ),
+    ] {
+        let rule = format!("{name}={{Name:{name},Properties:{{{fields}}}}}");
+        let rules = Replacements::parse(&rule)?;
+        let target = rules.named.values().next().unwrap();
+        for version in [2515, 2520, 4082, 4174, 4189, 4298] {
+            assert_eq!(
+                target.check_version(version).is_ok(),
+                range.contains(&version),
+                "{rule} at {version}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn playlist_mode_is_unavailable_on_older_jukeboxes() -> Result<()> {
     let rules = Replacements::parse("jukebox={Name:jukebox,Properties:{playlist_mode:'true'}}")?;
     let rule = &rules.named["minecraft:jukebox"];
-    assert!(rule.edit.check_version(5023).is_err());
-    for version in [0, 5136, 5141] {
-        rule.edit.check_version(version)?;
+    for version in [5023, 5119, 5122] {
+        assert!(rule.check_version(version).is_err());
+    }
+    for version in [0, 5124, 5136, 5141] {
+        rule.check_version(version)?;
     }
     let input =
         nbt!({"id":"minecraft:jukebox","properties":{"has_record":"true","playlist_mode":"false"}});

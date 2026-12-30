@@ -82,7 +82,7 @@ def mixed_versions(root, exe):
                         "jukebox={Name:jukebox,Properties:{playlist_mode:'true'}}", "playlist_mode")
     check_rejected_edit(exe, case, original,
                         "creaking_heart={Name:creaking_heart,Properties:{creaking_heart_state:dormant}}",
-                        "creaking heart stores active")
+                        "creaking_heart_state")
     run(exe, "-m", "change", "-w", case / "input", "-o", case / "edited",
         "--fields", 'ReplaceBlocks="creaking_heart={Name:creaking_heart,Properties:{axis:x}}"')
     for old, record in zip(inputs, records(case / "edited" / REGION), strict=True):
