@@ -1331,7 +1331,10 @@ impl Query {
                     }
                     return Ok(selected);
                 }
-                for i in file.scan_order(pending) {
+                let order = file.selected_slots(pending);
+                sidecar.follow_terrain(&order);
+                poi_file.follow_terrain(&order);
+                for i in order.iter().copied().map(usize::from) {
                     check()?;
                     let (x, z) = pos.chunk(i);
                     let mut rec = Record::empty(world, x, z);

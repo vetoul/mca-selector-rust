@@ -84,11 +84,16 @@ pub(super) fn extra_regions(world: ScanWorld<'_>) -> BTreeSet<Region> {
         .collect()
 }
 
+enum Visits<'a> {
+    Vacant(&'a Mask),
+    Terrain(&'a [u16]),
+}
+
 pub(super) struct Sidecar<'a> {
     world: ScanWorld<'a>,
     region: Region,
     name: &'static str,
-    within: &'a Mask,
+    visits: Visits<'a>,
     file: Option<Option<Reader>>,
 }
 
@@ -103,20 +108,32 @@ impl<'a> Sidecar<'a> {
             world,
             region,
             name,
-            within,
+            visits: Visits::Vacant(within),
             file: None,
+        }
+    }
+
+    // Keep the reader lazy. A vacant-slot query may already have opened it
+    // for an orphan record, in which case reuse that handle and buffer.
+    pub(super) fn follow_terrain(&mut self, order: &'a [u16]) {
+        self.visits = Visits::Terrain(order);
+        if let Some(Some(reader)) = &mut self.file {
+            reader.plan_layer_reads(order);
         }
     }
 
     fn open(&mut self) -> Result<Option<&mut Reader>> {
         if self.file.is_none() {
             let reader = if self.world.revision.has_region(self.name, self.region) {
-                Some(Reader::open_for_scan(
+                let file = crate::region::ScanFile::open(
                     self.world.layers.dir(self.name),
                     self.region,
-                    self.within,
                     false,
-                )?)
+                )?;
+                Some(match self.visits {
+                    Visits::Vacant(within) => file.reader(within),
+                    Visits::Terrain(order) => file.reader_in_order(order),
+                })
             } else {
                 None
             };

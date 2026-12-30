@@ -153,6 +153,65 @@ fn malformed_entity_arrays_cannot_be_used_as_lists() -> Result<()> {
 }
 
 #[test]
+fn entity_order_follows_filtered_terrain_after_reading_an_orphan() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+
+    let tmp = tempfile::tempdir()?;
+    let pos = Region(0, 0);
+    for dir in ["region", "entities"] {
+        fs::create_dir(tmp.path().join(dir))?;
+    }
+    let mut terrain = Writer::create(&tmp.path().join("region").join(pos.name()))?;
+    for slot in [63, 1, 0, 3, 64] {
+        let (x, z) = pos.chunk(slot);
+        let tag = nbt!({"DataVersion":3465, "xPos":x, "zPos":z});
+        let stamp = if slot == 1 { 9 } else { 3 };
+        terrain.push(slot, stamp, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+    }
+    terrain.finish()?;
+    let mut side = Writer::create(&tmp.path().join("entities").join(pos.name()))?;
+    for slot in [3, 0, 4, 1, 63] {
+        let id = if slot == 0 {
+            "minecraft:pig"
+        } else {
+            "minecraft:cow"
+        };
+        let tag = nbt!({"DataVersion":3465, "Entities":[{"id":id}]});
+        side.push(slot, 7, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+    }
+    side.finish()?;
+
+    let world = World::open(tmp.path())?;
+    // Slot 4 exists only in the entity file. Its position can trigger a
+    // sidecar read before the terrain visit order is known.
+    for (expr, slots) in [
+        ("Timestamp = 3 AND Entities contains cow", &[3, 63][..]),
+        (
+            "(Timestamp = 3 OR Circle contains 4;0;0) AND Entities contains cow",
+            &[3, 4, 63],
+        ),
+        (
+            "(Timestamp = 3 OR Circle contains 4;0;0) AND #Entities > 0",
+            &[0, 3, 4, 63],
+        ),
+        ("Timestamp = 3 AND #Entities = 0", &[64]),
+    ] {
+        let mut expected = Selection::default();
+        for &slot in slots {
+            let (x, z) = pos.chunk(slot);
+            expected.set(x, z, true);
+        }
+        assert_eq!(
+            Query::parse(expr)?.select(&world, None)?,
+            expected,
+            "{expr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn live_entity_storage_and_proto_lists_match_java_across_20w45a() -> Result<()> {
     use fastnbt::nbt;
     use mca_selector::{

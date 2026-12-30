@@ -203,14 +203,28 @@ impl ScanFile {
         &self.header.slots
     }
 
-    pub(crate) fn reader(self, within: &Mask) -> Reader {
+    pub(crate) fn reader(mut self, within: &Mask) -> Reader {
+        let capacity = self.header.plan_reads(within);
+        self.into_reader(capacity)
+    }
+
+    /// Another layer dictates the visit order. Size the buffer for the
+    /// contiguous runs in that order, including only records we have.
+    pub(crate) fn reader_in_order(mut self, order: &[u16]) -> Reader {
+        if order == self.header.order {
+            return self.reader(&Mask::FULL);
+        }
+        let capacity = plan_windows(&mut self.header.slots, order, &self.header.mask, 0);
+        self.into_reader(capacity)
+    }
+
+    fn into_reader(self, capacity: usize) -> Reader {
         let Self {
             pos,
             path,
             file,
-            mut header,
+            header,
         } = self;
-        let capacity = header.plan_reads(within);
         let file = WindowedFile {
             file,
             limit: capacity,
@@ -368,12 +382,16 @@ impl Reader {
 
     /// A detached list (at most 2 KiB) lets callers decode with the same
     /// mutable reader. Results must be indexed by logical slot.
+    pub(crate) fn selected_slots(&self, within: Mask) -> Vec<u16> {
+        let mut order = self.order.clone();
+        if within != self.mask && within != Mask::FULL {
+            order.retain(|&i| within.contains(usize::from(i)));
+        }
+        order
+    }
+
     pub(crate) fn scan_order(&self, within: Mask) -> impl Iterator<Item = usize> + use<> {
-        self.order
-            .clone()
-            .into_iter()
-            .map(usize::from)
-            .filter(move |&i| within.contains(i))
+        self.selected_slots(within).into_iter().map(usize::from)
     }
 
     /// Use the densest layer's disk order, then visit any orphan records.
@@ -1170,6 +1188,36 @@ mod tests {
             let (_, data) = Reader::decode_body(&mut decoder, 3, method, &small[5..], &mut out)?;
             assert_eq!(data, b"next");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn secondary_reader_sizes_its_buffer_for_selected_terrain_runs() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let pos = Region(0, 0);
+        let mut writer = Writer::create(&tmp.path().join(pos.name()))?;
+        for i in (0..128).rev() {
+            writer.push(i, 7, &encode(&[i as u8])?)?;
+        }
+        writer.finish()?;
+        let open = || ScanFile::open(tmp.path(), pos, false);
+        let mut reader = open()?.reader_in_order(&[0, 10, 30, 50]);
+        assert_eq!(reader.file.capacity(), SECTOR);
+        let mut raw = Vec::new();
+        let mut nbt = Vec::new();
+        for i in [0, 10, 30, 50] {
+            reader.decode(i, &mut raw, &mut nbt)?;
+            assert_eq!(nbt, [i as u8]);
+            assert!(reader.file.buffer().is_empty());
+        }
+        // Missing sidecar records don't break a contiguous run. Skipping
+        // a physically present record does.
+        let reader = open()?.reader_in_order(&[100, 150, 99, 98, 96]);
+        assert_eq!(reader.file.capacity(), 3 * SECTOR);
+        assert_eq!(reader.slots[100].read_ahead, 3);
+        let order = reader.selected_slots(Mask::FULL);
+        let reader = open()?.reader_in_order(&order);
+        assert_eq!(reader.file.capacity(), usize::from(WINDOW_SECTORS) * SECTOR);
         Ok(())
     }
 
