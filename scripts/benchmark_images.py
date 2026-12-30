@@ -9,7 +9,7 @@ import argparse
 import csv
 from contextlib import closing
 from hashlib import sha256
-from itertools import permutations
+from itertools import permutations, product
 import os
 from pathlib import Path
 import sqlite3
@@ -33,11 +33,44 @@ def environment(home):
                 HOME=str(home), TEMP=str(home), TMP=str(home), RAYON_NUM_THREADS="4")
 
 
-def generate(root, cli, side, mixed):
+def cave_regions(world, side):
+    """Build a 1.17.1 cave with a grass and stone floor below an uneven ceiling."""
+    import nbtlib as n
+    from validate_biomes import add_chunk, grid
+
+    palette = n.List([n.Compound(Name=n.String("minecraft:" + name))
+                      for name in ("grass_block", "stone", "air")])
+
+    def block(x, y, z):
+        if y >= 6 + (x + z) % 8:
+            return 1
+        if y > 1 + (x ^ z) % 4:
+            return 2
+        return 0 if (x + z) % 5 == 0 else 1
+
+    words = n.LongArray([sum(block(x, y, z) << (4 * x) for x in range(16))
+                         for y in range(16) for z in range(16)])
+    sections = n.List([n.Compound(Y=n.Byte(4), Palette=palette, BlockStates=words)])
+    grids = [grid(2730, 1024, i) for i in (0, 1, 2, 4, 6, 19, 21, 165)]
+    for rx, rz in product(range(side), repeat=2):
+        data = bytearray(8192)
+        for slot in range(1024):
+            x, z = rx * 32 + slot % 32, rz * 32 + slot // 32
+            level = n.Compound(Biomes=grids[(x + 3 * z) % len(grids)], Sections=sections,
+                               xPos=n.Int(x), zPos=n.Int(z), Status=n.String("full"),
+                               TerrainPopulated=n.Byte(1))
+            add_chunk(data, slot, n.File({"DataVersion": n.Int(2730), "Level": level}))
+        (world / "region" / f"r.{rx}.{rz}.mca").write_bytes(data)
+
+
+def generate(root, cli, side, mixed, *, caves=False):
     world = root / "generated terrain"
-    subprocess.run([cli, "-m", "fixture", "--terrain", "--side", str(side), "-o", world],
+    # Cave regions replace the seed region, so only generate one in that case.
+    subprocess.run([cli, "-m", "fixture", "--terrain", "--side", str(1 if caves else side), "-o", world],
                    cwd=root, capture_output=True, timeout=180, env=environment(root),
                    creationflags=FLAGS, check=True)
+    if caves:
+        cave_regions(world, side)
     regions = {}
     for path in sorted((world / "region").glob("*.mca")):
         x, z = map(int, path.name.split(".")[1:3])
@@ -110,7 +143,7 @@ def compare(root, args, writer):
     if args.jar:
         commands["java"] = [java_runtime(), "-Djava.awt.headless=true", "-Xmx2g", "-XX:ActiveProcessorCount=4",
                             "--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"]
-    world, selection, regions = generate(root, commands["previous"][0], args.side, args.mixed)
+    world, selection, regions = generate(root, commands["previous"][0], args.side, args.mixed, caves=args.caves)
     before, csv_digest = snapshot(world), digest(selection)
     print(f"{len(regions)} regions with {sum(regions.values()):,} chunks")
     orders = [tuple(commands), *list(permutations(commands)) * args.cycles]
@@ -128,6 +161,8 @@ def compare(root, args, writer):
                     png = home / f"{state}.png"
                     cmd = [*command, "-m", "image", "-w", world, "-s", selection, "-o", png,
                            "--process-threads", "4", "--write-threads", "1"]
+                    if args.caves:
+                        cmd.extend(["--render-height", "80", "--render-caves"])
                     ms, peak = timed(cmd, home, env=environment(home), creationflags=FLAGS)
                     with Image.open(png) as image:
                         assert image.size == (512 * args.side,) * 2
@@ -154,7 +189,9 @@ def main():
     parser.add_argument("previous", type=Path)
     parser.add_argument("csv", type=Path)
     parser.add_argument("--side", type=int, choices=(4, 8, 16), default=8)
-    parser.add_argument("--cache-only", action="store_true", help="Time populated Rust cache reads with 1 and 4 workers")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cache-only", action="store_true", help="Time populated Rust cache reads with 1 and 4 workers")
+    mode.add_argument("--caves", action="store_true", help="Export generated cave floors beneath uneven ceilings")
     parser.add_argument("--cycles", type=int, default=1, help="Repetitions of all launch orders after warmup")
     parser.add_argument("--mixed", action="store_true", help="Leave three in four regions nearly empty")
     parser.add_argument("--jar", type=Path)
