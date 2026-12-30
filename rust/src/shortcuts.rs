@@ -93,6 +93,120 @@ pub(super) fn shortcut(key: &str, shift: bool, java: bool, mode: Combine) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn chooser_arrival_releases_hidden_text_input(cx: &mut TestAppContext) {
+        use mca_selector::{query::Progress, tiles::PngBounds, world::DimensionList};
+        let tmp = tempfile::tempdir().unwrap();
+        for folder in ["region", "DIM-1/region"] {
+            std::fs::create_dir_all(tmp.path().join(folder)).unwrap();
+        }
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut s = Studio::empty(None, win, cx);
+            s.world = Some(Arc::new(World::open(tmp.path()).unwrap()));
+            let mut selection = Selection::default();
+            selection.set(0, 0, true);
+            s.change(selection);
+            s
+        });
+        for png in [true, false] {
+            view.update_in(cx, |s, win, cx| {
+                let response = if png {
+                    let bounds =
+                        PngBounds::measure(s.world.as_ref().unwrap(), &s.selected).unwrap();
+                    Update::PngSize(s.selected.clone(), bounds)
+                } else {
+                    Update::Dimensions(
+                        DimensionList::discover(tmp.path(), &Progress::default()).unwrap(),
+                    )
+                };
+                s.busy = true;
+                s.act(Action::FocusPanel(Field::Query), win, cx);
+                assert!(s.editing.is_some());
+                let query = s.filter.query.clone();
+                s.inbox.push_back(Message::Job(Ok(response)));
+                s.poll(cx);
+                assert_eq!(s.png.is_some(), png);
+                assert_eq!(s.dimension_picker.is_some(), !png);
+                // The OS can still call the previous frame's text handler.
+                s.replace_text_in_range(None, "late input", win, cx);
+                assert_eq!(s.filter.query, query);
+                assert!(s.selected_text_range(false, win, cx).is_none());
+            });
+            cx.simulate_keystrokes("escape");
+        }
+    }
+
+    #[gpui::test]
+    fn chooser_keys_preserve_the_selection_until_escape(cx: &mut TestAppContext) {
+        use mca_selector::tiles::PngBounds;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("world");
+        mca_selector::fixture::generate(&path, 1, false).unwrap();
+        std::fs::create_dir_all(path.join("DIM-1/region")).unwrap();
+        let world = Arc::new(World::open(&path).unwrap());
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut app = Studio::empty(None, win, cx);
+            app.world = Some(world);
+            app.pending.insert((app.epoch, Region(0, 0)));
+            app
+        });
+        for java in [false, true] {
+            for png in [false, true] {
+                cx.simulate_keystrokes("ctrl-a");
+                let selection = view.update_in(cx, |s, win, cx| {
+                    s.map.java_keys = java;
+                    assert_eq!(s.count, 1024);
+                    let selection = s.selected.clone();
+                    if png {
+                        let bounds =
+                            PngBounds::measure(s.world.as_ref().unwrap(), &selection).unwrap();
+                        s.accept_png_size(&selection, bounds);
+                    } else {
+                        s.act(Action::Dimensions, win, cx);
+                    }
+                    assert_eq!(s.png.is_some(), png);
+                    assert_eq!(s.dimension_picker.is_some(), !png);
+                    selection
+                });
+                for key in [
+                    "ctrl-l",
+                    "ctrl-u",
+                    "ctrl-shift-u",
+                    "ctrl-z",
+                    "ctrl-f",
+                    "ctrl-shift-o",
+                    "alt-f5",
+                ] {
+                    cx.simulate_keystrokes(key);
+                    view.read_with(cx, |s, _| {
+                        assert!(
+                            Arc::ptr_eq(&s.selected, &selection),
+                            "selection changed on {key}"
+                        );
+                        assert_eq!(s.png.is_some(), png, "{key}");
+                        assert_eq!(s.dimension_picker.is_some(), !png, "{key}");
+                        assert!(!s.busy && s.editing.is_none(), "{key}");
+                    });
+                }
+                cx.simulate_keystrokes("ctrl-q");
+                assert_eq!(cx.pending_prompt().unwrap().0, "Unsaved selection");
+                cx.simulate_prompt_answer("Keep open");
+                cx.run_until_parked();
+                view.read_with(cx, |s, _| {
+                    assert!(Arc::ptr_eq(&s.selected, &selection));
+                    assert_eq!(s.png.is_some(), png);
+                    assert_eq!(s.dimension_picker.is_some(), !png);
+                });
+                cx.simulate_keystrokes("down up escape ctrl-l");
+                view.read_with(cx, |s, _| {
+                    assert!(s.png.is_none() && s.dimension_picker.is_none());
+                    assert_eq!(s.count, 0);
+                });
+            }
+        }
+    }
+
     #[test]
     fn shifted_commands_cannot_be_shadowed_by_plain_bindings() {
         let command = |key, shift| shortcut(key, shift, false, Combine::Add);

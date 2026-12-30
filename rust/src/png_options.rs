@@ -133,6 +133,7 @@ impl Studio {
             self.status = "Select a smaller area for PNG export".into();
             return;
         };
+        self.release_panel_input();
         self.png = Some(Options { bounds, scale });
         self.status = "Save PNG".into();
     }
@@ -228,9 +229,17 @@ mod tests {
                         prepare(s, 65537, cx);
                     });
                     window.draw(cx).clear(cx);
+                    let selection = studio.read(cx).selected.clone();
+                    for (key, scale) in
+                        [("ctrl-l", 8), ("ctrl-right", 8), ("right", 16), ("left", 8)]
+                    {
+                        window.dispatch_keystroke(Keystroke::parse(key)?, cx);
+                        let s = studio.read(cx);
+                        ensure!(Arc::ptr_eq(&selection, &s.selected));
+                        ensure!(s.png.as_ref().is_some_and(|p| p.scale.blocks() == scale));
+                    }
                     window.draw(cx).clear(cx);
-                    let options = studio.read(cx).png.as_ref().unwrap();
-                    ensure!(options.scale.blocks() == 8);
+                    window.draw(cx).clear(cx);
                     for label in [
                         "Blocks per pixel",
                         "Too large",
@@ -242,6 +251,8 @@ mod tests {
                     if let Some(dir) = &output {
                         frame.save(dir.join(format!("{}.png", lang.code)))?;
                     }
+                    window.dispatch_keystroke(Keystroke::parse("escape")?, cx);
+                    ensure!(studio.read(cx).png.is_none());
                     Ok(())
                 })??;
             }

@@ -179,16 +179,15 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                         assert_eq!(title(&picker.source.entries()[1].0), "example:sky/islands");
                         assert_eq!(title(&picker.source.entries()[45].0), "DIM-42");
                     });
+                    window.draw(cx).clear(cx);
                     for (label, keys, expected) in [
                         ("home", "home", 0),
-                        ("mixed", "down down down down", 4),
+                        ("mixed", "down ctrl-down down down down", 4),
                         ("end", "end", 45),
                     ] {
-                        studio.update(cx, |s, cx| {
-                            for key in keys.split_whitespace() {
-                                s.dimension_key(&Keystroke::parse(key).unwrap(), window, cx);
-                            }
-                        });
+                        for key in keys.split_whitespace() {
+                            window.dispatch_keystroke(Keystroke::parse(key)?, cx);
+                        }
                         window.draw(cx).clear(cx);
                         window.draw(cx).clear(cx);
                         let picker = studio.read(cx).dimension_picker.as_ref().unwrap();
@@ -213,22 +212,27 @@ fn compact_dimensions_in_every_language() -> Result<()> {
             .into_iter()
             .enumerate()
             {
-                cx.update_window(handle, |root, window, cx| {
-                    root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                cx.update_window(handle, |root, window, cx| -> Result<()> {
+                    let studio = root.downcast::<Studio>().unwrap();
+                    studio.update(cx, |s, cx| {
                         ui_language::set(0);
                         if i > 0 {
                             s.act(Action::Dimensions, window, cx);
                         }
-                        for key in keys.split_whitespace() {
-                            s.dimension_key(&Keystroke::parse(key).unwrap(), window, cx);
-                        }
-                        if i == 0 {
-                            s.act(Action::OpenDimension, window, cx);
-                        } else {
-                            s.dimension_key(&Keystroke::parse("enter").unwrap(), window, cx);
-                        }
                     });
-                })?;
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse("ctrl-f")?, cx);
+                    ensure!(studio.read(cx).dimension_picker.is_some());
+                    for key in keys.split_whitespace() {
+                        window.dispatch_keystroke(Keystroke::parse(key)?, cx);
+                    }
+                    if i == 0 {
+                        studio.update(cx, |s, cx| s.act(Action::OpenDimension, window, cx));
+                    } else {
+                        window.dispatch_keystroke(Keystroke::parse("enter")?, cx);
+                    }
+                    Ok(())
+                })??;
                 let start = Instant::now();
                 loop {
                     cx.background_executor()

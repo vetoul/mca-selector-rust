@@ -699,6 +699,7 @@ impl Studio {
                             self.status = "Ready".into();
                         }
                         Ok(Update::Dimensions(list)) => {
+                            self.release_panel_input();
                             self.png = None;
                             self.sidebar = Sidebar::Main;
                             self.status = "Select dimension".into();
@@ -1049,6 +1050,14 @@ impl Studio {
         self.start(label, move || {
             jobs::run(cmd, world, selection, display, tools, overlay, &output)
         });
+    }
+    // Chooser results can arrive after the user has focused another field.
+    // Retire the previous panel's input before it disappears, including any
+    // native text callbacks still in flight from the preceding frame.
+    fn release_panel_input(&mut self) {
+        self.editing = None;
+        self.jump_anchor = None;
+        self.height_picker.preview = None;
     }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
         if !matches!(action, Action::Navigate(..)) {
@@ -1571,10 +1580,16 @@ impl Studio {
                 || self.height_picker.preview.take().is_some())
         {
             cx.notify();
-        } else if self.png.is_some() && !k.modifiers.control && !k.modifiers.alt {
-            self.png_key(k, win, cx);
-        } else if self.dimension_picker.is_some() && !k.modifiers.control && !k.modifiers.alt {
-            self.dimension_key(k, win, cx);
+        } else if self.png.is_some() || self.dimension_picker.is_some() {
+            // Modified keys must neither confirm the chooser nor run a map
+            // command behind it. The window-level quit command stays above.
+            if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+                if self.png.is_some() {
+                    self.png_key(k, win, cx);
+                } else {
+                    self.dimension_key(k, win, cx);
+                }
+            }
         } else if k.key == "escape" && self.sidebar == Sidebar::Help && self.inspector.is_none() {
             self.act(Action::Help, win, cx);
         } else if k.key == "escape" && self.writing.is_some() {

@@ -88,6 +88,8 @@ Use **Save CSV** (Ctrl+S) to keep a selection. The app warns before closing, swi
 
 ## Keyboard and mouse shortcuts
 
+While choosing a dimension or a PNG resolution, use the arrow keys to move, **Enter** to confirm or **Esc** to go back. Map shortcuts resume when the chooser closes. **Ctrl+Q** still checks for unsaved work.
+
 Press **F1** on the welcome screen or map, or click **? F1** in the status bar. The panel shows the installed version, credits and common shortcuts. It reflects the **Java shortcuts** setting. **User guide** and **Credits** reveal the bundled files in Explorer. If the files are missing, the corresponding guide opens on GitHub in your default browser. Press **Esc** to close the panel.
 
 On Windows, **Check for updates** requests the public list of releases from GitHub. This only happens when you click it. The request contains no world names, paths or account credentials. Preview builds can see new previews as well as stable versions. Stable builds check for stable versions only. Click a newer version number to review the release in your browser. The app never downloads or installs an update on its own.
@@ -252,7 +254,7 @@ The list with counts below the groups lets you hide individual variants and modd
 
 Under **View → Style → Selection**, choose separate highlight colors for chunks, full regions and pasted chunks. Click a swatch or enter `#RRGGBB` for the default opacity. Add two digits to set opacity yourself, from `00` (transparent) to `FF` (opaque). A swatch keeps the current opacity. **Reset colors** restores all three defaults. At overview scale, markers use the chosen colors with opacity based on chunk density. Use **Save view defaults** to keep the colors.
 
-**View → Map → Save screenshot** captures the current frame at display resolution. It can include partial previews during loading. The app reads only its own GPU scene and crops away the toolbar and sidebar. **Save PNG** exports the selected terrain at full block resolution instead. This PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The background pattern and low-detail view only affect the desktop and screenshots.
+**View → Map → Save screenshot** captures the current frame at display resolution. It can include partial previews during loading. The app reads only its own GPU scene and crops away the toolbar and sidebar. **Save PNG** exports the selected terrain at the resolution you choose. This PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The background pattern and low-detail view only affect the desktop and screenshots.
 
 The map samples terrain and activity at up to 16 blocks per pixel across as many as 8,192 visible regions. Above this limit or below eight pixels per region, the map switches to a coverage image capped at 4 MiB. Fit includes even widely separated outposts. On sparse maps, blue marks occupied regions and green marks selected regions. In region mode, Ctrl+click a location or hover over it and press Ctrl+0 to jump to 100% zoom. Zoom in to 64 visible regions or fewer for full detail and structure markers.
 
