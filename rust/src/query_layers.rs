@@ -327,7 +327,7 @@ impl super::Query {
         // without coordinate reads only needs to evaluate those once. Each
         // referenced sidecar record still needs a separate checked read.
         let per_slot = self.needs.script && !lone_script.is_some_and(|p| p.uniform_vacant());
-        let scalar_reads = lone_script.is_some_and(|p| p.scalar_reads());
+        let sidecar_input = lone_script.map(|p| p.sidecar_input()).unwrap_or_default();
         let script_entities = self.needs.script && self.needs.entities;
         let mut individual = if per_slot { pending } else { Mask::default() };
         if !per_slot
@@ -378,8 +378,7 @@ impl super::Query {
                     );
                 }
                 if script_entities {
-                    rec.entities =
-                        Some(crate::script::read_root(bytes, scalar_reads).with_context(location)?);
+                    rec.entities = Some(sidecar_input.read(bytes).with_context(location)?);
                 }
             }
             if self.needs.poi
@@ -387,7 +386,8 @@ impl super::Query {
             {
                 let (method, bytes) = reader.filter_data(i, &mut buf, &mut data)?;
                 rec.poi = Some(
-                    crate::script::read_root(bytes, scalar_reads)
+                    sidecar_input
+                        .read(bytes)
                         .with_context(|| reader.chunk_error(i, method))?,
                 );
             }

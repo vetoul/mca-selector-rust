@@ -297,6 +297,48 @@ fn direct_scalar_scripts_agree_with_full_tree_reads() -> Result<()> {
 }
 
 #[test]
+fn coordinate_scripts_keep_sidecars_and_occupied_chunk_errors() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(tmp.path())?;
+    let mixed = Query::parse(
+        r#"Custom = "data.location().getX() == 0" AND Custom = "region.getList(\"sections\").size() == 1""#,
+    )?;
+    assert!(mixed.run(&w, None)?.contains(0, 0));
+    assert!(filter(
+        &w,
+        r#"entities.getList("Entities").getCompound(0).getString("id") == "minecraft:pig""#
+    )?);
+    let overlay = Overlay::preset(Metric::Script)
+        .with_data(r#"entities.getList("Entities").size() + poi.getCompound("Sections").size()"#)?;
+    assert_eq!(overlay.read(&w.root, Region(0, 0))?[0], 2);
+    let invalid = Overlay::preset(Metric::Script).with_data("1 / data.location().getX()")?;
+    assert!(invalid.read(&w.root, Region(0, 0)).is_err());
+    Ok(())
+}
+
+#[test]
+fn coordinate_scripts_reject_corrupt_nested_terrain() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    let path = dir.join("r.0.0.mca");
+    let mut raw = fastnbt::to_bytes(&nbt!({"sections":[{"nested":"BAD"}]}))?;
+    let idx = raw.windows(3).position(|v| v == b"BAD").unwrap();
+    raw[idx] = 0xff;
+    let mut writer = Writer::create(&path)?;
+    writer.push(0, 812, &encode(&raw)?)?;
+    writer.finish()?;
+    let original = fs::read(&path)?;
+    let w = World::open(tmp.path())?;
+    let query = Query::parse("Script: data.location().getX() == 0")?;
+    assert!(query.run(&w, None).is_err());
+    let overlay = Overlay::preset(Metric::Script).with_data("data.location().getX()")?;
+    assert!(overlay.read(&w.root, Region(0, 0)).is_err());
+    assert_eq!(fs::read(&path)?, original);
+    Ok(())
+}
+
+#[test]
 fn script_selection_is_explicit_even_when_it_covers_every_chunk() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let source = create(&tmp.path().join("source"))?;

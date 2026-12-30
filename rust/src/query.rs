@@ -1173,16 +1173,27 @@ impl Query {
                 if undecided.is_empty() {
                     return Ok(selected);
                 }
-                // Other predicates in a combined query can need nested values.
-                let scalar_reads =
-                    matches!(&self.expr, Expr::Test(_, Test::Custom { program, .. }) if program.scalar_reads());
                 // Only standalone scripts can declare this callback. An inline
                 // Custom clause is never allowed to suppress other OR branches.
-                if let Expr::Test(_, Test::Custom { inline: false, program, .. }) = &self.expr
+                if let Expr::Test(
+                    _,
+                    Test::Custom {
+                        inline: false,
+                        program,
+                        ..
+                    },
+                ) = &self.expr
                     && !program.matches_region(pos)?
                 {
                     return Ok(selected);
                 }
+                // Other predicates in a combined query can need nested values.
+                let (terrain_input, sidecar_input) = match &self.expr {
+                    Expr::Test(_, Test::Custom { program, .. }) => {
+                        (program.terrain_input(), program.sidecar_input())
+                    }
+                    _ => Default::default(),
+                };
                 let mut sidecar = layers::Sidecar::new(world, pos, "entities", &undecided);
                 let mut poi_file = layers::Sidecar::new(world, pos, "poi", &undecided);
                 if all_slots && mask != Mask::FULL {
@@ -1276,22 +1287,28 @@ impl Query {
                 let mut values = capture.map(|index| index.rows(pos, mask, pending, cached));
                 if live_lists_only {
                     let mut rec = Record::empty(world, 0, 0);
-                    sidecar.scan_live(file, &pending, n.entity_names, check, |i, stamp, lists| {
-                        (rec.x, rec.z) = pos.chunk(i);
-                        rec.stamp = stamp;
-                        rec.lists = Some(lists);
-                        if let Some(rows) = &mut values {
-                            rows.record(i, &rec);
-                        } else {
-                            selected.set(
-                                i,
-                                self.expr
-                                    .evaluate(&rec, Phase::Full)?
-                                    .context("incomplete entity filter")?,
-                            );
-                        }
-                        Ok(())
-                    })?;
+                    sidecar.scan_live(
+                        file,
+                        &pending,
+                        n.entity_names,
+                        check,
+                        |i, stamp, lists| {
+                            (rec.x, rec.z) = pos.chunk(i);
+                            rec.stamp = stamp;
+                            rec.lists = Some(lists);
+                            if let Some(rows) = &mut values {
+                                rows.record(i, &rec);
+                            } else {
+                                selected.set(
+                                    i,
+                                    self.expr
+                                        .evaluate(&rec, Phase::Full)?
+                                        .context("incomplete entity filter")?,
+                                );
+                            }
+                            Ok(())
+                        },
+                    )?;
                     if let (Some(index), Some(rows)) = (capture, values) {
                         selected = index.add(pos, mask, rows, false);
                     }
@@ -1466,8 +1483,7 @@ impl Query {
                         Payload::Full => {}
                     }
                     if rec.lists.is_none() {
-                        rec.root =
-                            Some(script::read_root(bytes, scalar_reads).with_context(terrain)?);
+                        rec.root = Some(terrain_input.read(bytes).with_context(terrain)?);
                     }
                     if n.palettes.needs_blocks()
                         && let Some(root) = rec.root.as_deref()
@@ -1498,10 +1514,7 @@ impl Query {
                                     c.use_sidecar(bytes, n.entity_names)
                                         .with_context(location)?;
                                 } else {
-                                    *dst = Some(
-                                        script::read_root(bytes, scalar_reads)
-                                            .with_context(location)?,
-                                    );
+                                    *dst = Some(sidecar_input.read(bytes).with_context(location)?);
                                 }
                             }
                         }

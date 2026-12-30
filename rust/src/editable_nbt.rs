@@ -47,10 +47,26 @@ impl super::StringSink for CheckedStrings {
 // markers. An NBT path sees ordinary names and strings, as stored on disk.
 struct ScriptStrings;
 impl super::StringSink for ScriptStrings {
+    // Keep names and string payloads containing a possible array marker
+    // on the checked path. Other ASCII leaves need no decoding.
+    fn can_skip_leaf(text: &[u8]) -> bool {
+        text.is_ascii() && !text.contains(&b'_')
+    }
+
     fn observe(&mut self, raw: &[u8], remaining: usize) -> Result<()> {
         ensure!(!raw.starts_with(b"__fastnbt_"), "reserved array marker");
         super::StringSink::observe(&mut CheckedStrings, raw, remaining)
     }
+}
+
+/// A script that cannot inspect the terrain still needs the same checks on
+/// root type, lengths, nesting, strings and reserved array markers.
+pub(crate) fn check_script_root(bytes: &[u8]) -> Result<()> {
+    ensure!(bytes.len() <= LIMIT, "NBT exceeds 32 MiB");
+    let (mut input, _) = Walk::with_strings(bytes, ScriptStrings)?;
+    input.skip_value(Tag::Compound)?;
+    ensure!(input.bytes.is_empty(), "trailing NBT data");
+    Ok(())
 }
 
 // Scripts that only use scalar getters cannot distinguish a container from
@@ -218,6 +234,7 @@ mod tests {
             "Level": {"below": 4}
         });
         let bytes = fastnbt::to_bytes(&root)?;
+        check_script_root(&bytes)?;
         let Value::Compound(fields) = script_scalars(&bytes)? else {
             unreachable!()
         };
@@ -230,12 +247,14 @@ mod tests {
         }
         for end in 0..bytes.len() {
             assert!(script_scalars(&bytes[..end]).is_err(), "end {end}");
+            assert!(check_script_root(&bytes[..end]).is_err(), "end {end}");
         }
         let bad = bytes.windows(5).position(|w| w == b"value").unwrap();
         let mut broken = bytes;
         broken[bad] = 0xff;
+        assert!(check_script_root(&broken).is_err());
         assert!(script_scalars(&broken).is_err());
-        assert!(crate::script::read_root(&broken, true).is_err());
+        assert!(crate::script::Input::Scalars.read(&broken).is_err());
         Ok(())
     }
 
@@ -256,8 +275,11 @@ mod tests {
         // A reserved prefix in a string can safely fall back to the full decoder.
         let root = fastnbt::nbt!({"deep": [{"text": "__fastnbt_long_array"}]});
         let bytes = fastnbt::to_bytes(&root)?;
+        assert!(check_script_root(&bytes).is_err());
         assert!(script_scalars(&bytes).is_err());
-        assert_eq!(*crate::script::read_root(&bytes, true)?, root);
+        let input = crate::script::Program::compile("x == 0")?.terrain_input();
+        assert_eq!(*input.read(&bytes)?, root);
+        assert_eq!(*crate::script::Input::Scalars.read(&bytes)?, root);
         Ok(())
     }
 

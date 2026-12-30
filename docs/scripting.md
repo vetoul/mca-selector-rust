@@ -42,7 +42,7 @@ For a top-level field, use a direct getter such as `region.getLong("InhabitedTim
 
 ## Editing across layers
 
-A standalone `--change-script` can update terrain, entities and points of interest together. In Preview 19 the inline **Custom** field can do the same. In **Tools → Edit fields**, add **Custom** and enter the following expression to copy the activity counter from modern terrain to an existing entity record.
+A standalone `--change-script` or an inline **Custom** field can update terrain, entities and points of interest together. In **Tools → Edit fields**, add **Custom** and enter the following expression to copy the activity counter from modern terrain to an existing entity record.
 
 ```groovy
 if (region != null && entities != null) {
@@ -58,7 +58,7 @@ The script runs once at each selected coordinate with at least one referenced re
 ./mca-selector-cli.exe -m change -w WorldCopy -o Edited --fields 'InhabitedTime=900,Custom="if (region != null && entities != null) { entities.putLong(\"ticks\",region.getLong(\"InhabitedTime\")); }",InhabitedTime=42'
 ```
 
-Use `CustomEntities` or `CustomPOI` for scripts restricted to one of those layers. Preview 18 and earlier restrict `Custom` to terrain. Use typed setters such as `putByte`, `putInt` and `putString` on compounds. Check the result in game before relying on the copy.
+Use `CustomEntities` or `CustomPOI` for scripts restricted to one of those layers. Use typed setters such as `putByte`, `putInt` and `putString` on compounds. Check the result in game before relying on the copy.
 
 ## NBT values
 
@@ -72,7 +72,7 @@ return palette != null && palette.contains(StringTag.valueOf("minecraft:plains")
 
 ### Containers and numeric arrays
 
-**Updating scripts from Preview 26 or earlier.** A direct `getList`, `getCompound`, `getByteArray`, `getIntArray` or `getLongArray` now fails on a missing key or the wrong tag type. If the field is optional, replace `getList("sections")?.size()` with `getListTag("sections")?.size()`. All five getters have a nullable `Tag` form for compound keys. Use `getListOrDefault("sections", null)` or `getCompoundOrDefault(0, null)` to provide a fallback for a key or list index.
+A direct `getList`, `getCompound`, `getByteArray`, `getIntArray` or `getLongArray` fails on a missing key or the wrong tag type. If the field is optional, replace `getList("sections")?.size()` with `getListTag("sections")?.size()`. All five getters have a nullable `Tag` form for compound keys. Use `getListOrDefault("sections", null)` or `getCompoundOrDefault(0, null)` to provide a fallback for a key or list index.
 
 Array indices start at zero. A native change script can edit a single signed element without replacing the entire array. This example updates a custom counter and copies the result to another tag.
 
@@ -88,7 +88,7 @@ Native array handles refer to the current tag at that path. Read the handle agai
 
 Use native `putFloat` or `putDouble` to change the sign of a zero explicitly. The Java 2.9 API gives Groovy the same value for both signs. When a Groovy edit leaves a zero at the same compound key or list index, the editor keeps the original sign. Moving a value to a different path can lose that sign.
 
-Preview 20 preserves these bits. In Preview 19 and earlier, a Groovy edit can also change the bit pattern of an unrelated NaN. Keep the original save if you work with custom numeric tags.
+If you edited custom numeric tags in Preview 19 or earlier, check your backup. A Groovy edit could change the bit pattern of an unrelated NaN.
 
 ## Compatibility with Java scripts
 
@@ -96,7 +96,7 @@ For Java command lines, `--script` aliases the change script in change mode and 
 
 ### Chunk coordinates
 
-A native script can use `Point2i` to select chunks by their centers in block coordinates. This example selects a rectangle around block (−40, 24).
+**Available in builds from `main` after v0.1.0.** This native filter uses `Point2i` to select chunks whose centers fall within a rectangle around block (−40, 24). The Windows v0.1.0 download can run this example in trusted Groovy mode.
 
 ```groovy
 import net.querz.mcaselector.io.mca.ChunkData;
@@ -108,6 +108,8 @@ boolean filter(ChunkData data) {
     return distance.getX() <= 64 && distance.getZ() <= 72;
 }
 ```
+
+When a native filter or overlay uses only coordinates, the reader can validate the terrain without building a tree of its tags. A corrupt chunk can still stop the operation.
 
 Use `new Point2i()` for the origin or `new Point2i(x, z)` for a pair of signed 32-bit integers. The methods `add`, `sub`, `mul`, `div` and `mod` accept a point, one integer for both axes or two integers. They return a new point. Integer division rounds toward zero. For negative coordinates, use `blockToChunk()` or `chunkToRegion()` to round down. The native engine also supports `and`, `shiftLeft`, `shiftRight`, `abs` and point equality. Use trusted Groovy for mutable points, single-argument constructors and floating-point arithmetic.
 
@@ -164,7 +166,7 @@ Trusted filters, changes and overlays accept NBT text in Java’s modified UTF-8
 
 On sparse worlds, `data.region()` can be null even when entities or points of interest are present. Check it before reading terrain. If a trusted filter or overlay raises a script exception at a position without terrain, the filter returns false or the overlay contributes zero. Later positions still run. Script errors on existing terrain, malformed records and failed edits still stop the operation.
 
-Since Preview 23, the **trusted Groovy** option in the desktop and CLI accepts callbacks declared as methods or assigned as closures. Preview 22 requires methods.
+The **trusted Groovy** option in the desktop and CLI accepts callbacks declared as methods or assigned as closures.
 
 For example, this filter selects generated terrain with less than one minute of inhabited time. The `before` hook sets a variable shared with the filter. The final count goes to standard error in the CLI.
 
@@ -253,7 +255,7 @@ Use **Stop Groovy**, **Turn off** or **H** to end the session. The overlay gradi
 
 ### Command line
 
-The CLI has supported trusted Groovy since Windows preview 14.
+Pass the path to the trusted 2.9 jar with `--trusted-groovy-jar` for each command.
 
 ```powershell
 $jar = 'C:\Tools\mcaselector-2.9.jar'

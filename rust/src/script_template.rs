@@ -156,6 +156,7 @@ pub(super) struct NativeBody {
     pub text: String,
     pub layers: [bool; 3],
     pub scalar_reads: bool,
+    pub validate_only: bool,
     pub reads_position: bool,
 }
 
@@ -210,7 +211,8 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
     let mut layers = [false; 3];
     let mut reads_position = false;
     // Leave nested block comments, escapes and interpolated strings to Rhai.
-    let mut scalar_reads = !body.contains("/*") && !body.contains(['#', '\\', '`', '\'']);
+    let simple_tokens = !body.contains("/*") && !body.contains(['#', '\\', '`', '\'']);
+    let mut scalar_reads = simple_tokens;
     fn word(input: &str) -> &str {
         let n = input
             .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
@@ -295,6 +297,8 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
     }
     Ok(NativeBody {
         text: output,
+        // Do not project terrain away if the token scan is ambiguous.
+        validate_only: simple_tokens && !layers[0],
         layers,
         scalar_reads,
         reads_position,
@@ -304,6 +308,30 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terrain_can_be_discarded_only_when_inaccessible() -> Result<()> {
+        for body in [
+            "def center = data.location().chunkToBlock().add(8); center.getZ() > 3",
+            r#"entities.getInt("region") == 7"#,
+            "data.selected()",
+            "// region\nx < 0",
+        ] {
+            assert!(native_body(body)?.validate_only, "{body}");
+        }
+        for body in [
+            "region",
+            "data.region()",
+            "let r = data; r.region()",
+            r#"Fn("region").call(data)"#,
+            "data /* comment */ .region()",
+            "`${region.size()}`",
+            "/* nested /* comment */ */ x < 0",
+        ] {
+            assert!(!native_body(body)?.validate_only, "{body}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn scalar_projection_requires_only_direct_getters() -> Result<()> {

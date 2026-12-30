@@ -263,13 +263,31 @@ fn scalar(v: &Value) -> Dynamic {
 /// This order is shared by the script scope, the filter and the change writer.
 pub(crate) const LAYERS: [&str; 3] = ["region", "entities", "poi"];
 
-/// Request scalars only when a read-only script is the sole consumer.
-/// Other predicates in a combined query may need the entire tree.
-pub(crate) fn read_root(bytes: &[u8], scalars: bool) -> Result<Arc<Value>> {
-    if scalars && let Ok(fields) = crate::nbt_wire::script_scalars(bytes) {
-        return Ok(Arc::new(fields));
+/// Read projections are only safe when a single script consumes the record.
+#[derive(Default)]
+pub(crate) enum Input {
+    #[default]
+    Full,
+    Scalars,
+    /// Retain the distinction between an occupied slot and a missing chunk.
+    Present(Arc<Value>),
+}
+
+impl Input {
+    pub(crate) fn read(&self, bytes: &[u8]) -> Result<Arc<Value>> {
+        if let Self::Present(marker) = self
+            && crate::nbt_wire::check_script_root(bytes).is_ok()
+        {
+            return Ok(Arc::clone(marker));
+        }
+        if matches!(self, Self::Scalars)
+            && let Ok(fields) = crate::nbt_wire::script_scalars(bytes)
+        {
+            return Ok(Arc::new(fields));
+        }
+        // Keep the original decoder's behavior on unusual or malformed input.
+        Ok(Arc::new(fastnbt::from_bytes(bytes)?))
     }
-    Ok(Arc::new(fastnbt::from_bytes(bytes)?))
 }
 
 #[derive(Clone)]
@@ -287,6 +305,7 @@ pub(crate) struct Program {
     region: Option<AST>,
     layers: [bool; 3],
     scalar_reads: bool,
+    validate_only: bool,
     uniform_vacant: bool,
     pub(crate) edit_selected: bool,
 }
@@ -324,6 +343,7 @@ impl Program {
             ast,
             layers: native.layers,
             scalar_reads: native.scalar_reads,
+            validate_only: native.validate_only,
             edit_selected: false,
             uniform_vacant: native.scalar_reads && !native.reads_position,
             tag_types: template.body.contains("Tag"),
@@ -335,8 +355,20 @@ impl Program {
         })
     }
 
-    pub(crate) fn scalar_reads(&self) -> bool {
-        self.scalar_reads
+    pub(crate) fn sidecar_input(&self) -> Input {
+        if self.scalar_reads {
+            Input::Scalars
+        } else {
+            Input::Full
+        }
+    }
+
+    pub(crate) fn terrain_input(&self) -> Input {
+        if self.validate_only {
+            Input::Present(Arc::new(Value::Compound(Default::default())))
+        } else {
+            self.sidecar_input()
+        }
     }
 
     /// Direct reads with no position inputs have the same outcome wherever
@@ -550,21 +582,23 @@ impl Program {
                 extra = extra.intersect(records);
             }
         }
+        let terrain_input = self.terrain_input();
+        let sidecar_input = self.sidecar_input();
         let order = regions.as_ref().map(|file| file.scan_order(terrain));
         for i in order.into_iter().flatten().chain(extra.indices()) {
             scope.check()?;
-            let mut load = |reader: Option<&mut Reader>| -> Result<_> {
+            let mut load = |reader: Option<&mut Reader>, input: &Input| -> Result<_> {
                 let Some(file) = reader.filter(|f| f.mask.contains(i)) else {
                     return Ok(None);
                 };
                 let (_, slice) = file.decode_view(i, &mut buf, &mut bytes)?;
-                Ok(Some(Root::Read(read_root(slice, self.scalar_reads)?)))
+                Ok(Some(Root::Read(input.read(slice)?)))
             };
             values[i] = self.overlay_value(
                 [
-                    load(regions.as_mut())?,
-                    load(entities.as_mut())?,
-                    load(poi.as_mut())?,
+                    load(regions.as_mut(), &terrain_input)?,
+                    load(entities.as_mut(), &sidecar_input)?,
+                    load(poi.as_mut(), &sidecar_input)?,
                 ],
                 r.chunk(i),
                 scope.chunks.is_some(),
