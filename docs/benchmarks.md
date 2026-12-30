@@ -64,6 +64,19 @@ The editor now writes the changed field directly into a new copy of the record. 
 
 Each launch took 16 samples per operation on a generated 5 MiB record. The table shows the median of the per-launch medians. The timer excludes setup, drawing, saving and reopening. Median peak working set for the entire test process, including setup and verification, fell from 58.58 to 55.20 MiB.
 
+### Editing a list of compounds
+
+For [list edits](testing.md#desktop-workflows), the editor can copy encoded rows without rebuilding the rest of the record. We measured a 256-row list in a generated 5 MiB record on Windows. Both builds used the same test with desktop features enabled. The updated Rust build was faster in all ten alternating pairs for every operation.
+
+| In-memory operation | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/1e9cef5a8eaa2e71436a25cf6a1e1120c46f09c5) | Updated Rust |
+| --- | ---: | ---: |
+| Drag row 17 to index 241 | 4.63 ms | 1.83 ms |
+| Swap rows 17 and 241 | 4.78 ms | 1.82 ms |
+| Delete row 17 | 4.66 ms | 1.81 ms |
+| Paste a copy of row 17 at index 241 | 4.68 ms | 1.83 ms |
+
+Each launch rotated the order of the four operations over 16 samples per operation. Timings exclude setup, copying the source to the clipboard, drawing and verifying the output. Median peak working set for the whole process was similar at 45.62 and 45.53 MiB.
+
 ## Player locations and beds
 
 The [player benchmark](testing.md#filters-and-versioned-data) selects the union of player locations and personal spawn points on four generated 1.12.2 regions. Each run reads the same gzip files. Both Rust builds read the two positions together. The updated reader processes up to four groups of 32 files concurrently and reuses a gzip decoder within each group. Longer records still use the streaming decoder.

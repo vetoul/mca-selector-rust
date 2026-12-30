@@ -511,6 +511,109 @@ fn renamed_typed_empty_list_keeps_its_declared_type() -> Result<()> {
 }
 
 #[test]
+fn list_patch_preserves_unrelated_duplicates_and_nested_types() -> Result<()> {
+    // A named root with two equal keys outside the list. Items have different
+    // lengths and contain typed empty lists and noncanonical NaN payloads.
+    let a = b"\x08\0\x01s\0\x01a\x09\0\x01z\x03\0\0\0\0\0".as_slice();
+    let b = b"\x09\0\x01z\x08\0\0\0\0\x05\0\x01f\x7f\xc0\0\x34\0".as_slice();
+    let c = b"\0".as_slice();
+    let d = b"\x09\0\x01z\x04\0\0\0\0\0".as_slice();
+    let record = |items: &[&[u8]]| {
+        let mut raw = b"\x0a\0\x01R\x01\0\x01v\x01\x01\0\x01v\x02\x09\0\x01a\x0a".to_vec();
+        raw.extend((items.len() as u32).to_be_bytes());
+        raw.extend(items.concat());
+        raw.extend(b"\x03\0\x01n\0\0\0\x0b\0");
+        raw
+    };
+    let original = record(&[a, b, c, d]);
+    for (from, to, order) in [
+        (0, 3, [b, c, d, a]),
+        (3, 0, [d, a, b, c]),
+        (1, 2, [a, c, b, d]),
+    ] {
+        check_raw_edit(&original, &record(&order), |doc| {
+            doc.move_row("region", &path("a"), from, Some(to))
+        })?;
+    }
+    for (index, by) in [(0, 3), (3, -3)] {
+        check_raw_edit(&original, &record(&[d, b, c, a]), |doc| {
+            doc.change("region", &path(&format!("a/{index}")), Mutation::Shift(by))
+        })?;
+    }
+    check_raw_edit(&original, &record(&[a, c, d]), |doc| {
+        doc.change("region", &path("a/1"), Mutation::Remove)
+    })?;
+    check_raw_edit(&original, &record(&[a, b, a, c, d]), |doc| {
+        let tag = doc.copy_tag("region", &path("a/0"))?;
+        assert_eq!(doc.paste_tag("region", &path("a"), Some(1), &tag)?, 2);
+        Ok(())
+    })?;
+    check_raw_edit(&original, &record(&[a, b, c, d, c]), |doc| {
+        doc.change("region", &path("a"), Mutation::Insert("", "{}"))
+    })
+}
+
+#[test]
+fn list_patch_checks_indices_types_and_ambiguous_paths_before_writing() -> Result<()> {
+    let raw = |values: &[i32]| {
+        let mut raw = b"\x0a\0\0\x09\0\x01x\x03\0\0\0\x01\0\0\0\x08\x09\0\x01x\x03\0\0\0\x01\0\0\0\x09\x09\0\x01a\x03".to_vec();
+        raw.extend((values.len() as u32).to_be_bytes());
+        for value in values {
+            raw.extend(value.to_be_bytes());
+        }
+        raw.push(0);
+        raw
+    };
+    check_raw_edit(&raw(&[]), &raw(&[9, 7, -1]), |doc| {
+        let initial = doc.clone();
+        assert!(
+            doc.change("region", &path("x/0"), Mutation::Remove)
+                .is_err()
+        );
+        assert!(
+            doc.change("region", &path("x"), Mutation::Insert("", "7"))
+                .is_err()
+        );
+        assert!(doc.move_row("region", &path("a"), 0, Some(1)).is_err());
+        let err = doc
+            .change("region", &path("a"), Mutation::Insert("", "7L"))
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref(),
+            Some(&mca_selector::tags::TagInputError::MixedList)
+        );
+        assert!(!doc.dirty());
+        doc.change("region", &path("a"), Mutation::Insert("", "9"))?;
+        doc.change_scalar("region", &path("a/0"), "-1", Some(""))?;
+        doc.create_tag(
+            "region",
+            &path("a"),
+            Some(0),
+            NewTag {
+                kind: Tag::Int,
+                name: "",
+                input: "7",
+            },
+        )?;
+        assert_eq!(
+            *initial.get("region", &path("a"))?,
+            fastnbt::Value::List(vec![])
+        );
+        assert!(!initial.dirty());
+        assert!(
+            doc.move_row("region", &path("a"), 1, Some(usize::MAX))
+                .is_err()
+        );
+        assert!(
+            doc.move_row("region", &path("a"), usize::MAX, Some(1))
+                .is_err()
+        );
+        assert_eq!(*doc.get("region", &path("a"))?, nbt!([9, 7, -1]));
+        Ok(())
+    })
+}
+
+#[test]
 fn empty_list_types_follow_drag_swap_and_delete() -> Result<()> {
     fn root(types: &[u8]) -> Vec<u8> {
         let mut wire = b"\x0a\0\x01R\x09\0\x01a\x0a".to_vec();
@@ -1207,6 +1310,75 @@ fn large_record(
             Value::List(vec![Value::Compound(section)]),
         ),
     ]))
+}
+
+#[test]
+#[ignore = "measure list edits on a generated 5 MiB record"]
+fn benchmark_list_patch() -> Result<()> {
+    use fastnbt::Value;
+    use std::time::Instant;
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    fs::create_dir_all(src.join("region"))?;
+    let mut writer = Writer::create(&src.join("region/r.0.0.mca"))?;
+    let rows: Vec<_> = (0..256)
+        .map(|i| nbt!({"id":i,"label":format!("row {i}")}))
+        .collect();
+    let record = large_record(
+        vec![0; 1 << 17],
+        std::collections::HashMap::from([("rows".into(), Value::List(rows.clone()))]),
+    );
+    writer.push(0, 900, &encode_as(&fastnbt::to_bytes(&record)?, 2)?)?;
+    writer.finish()?;
+    let world = World::open(&src)?;
+    let base = Document::open(&world, &selection())?;
+    let list = path("sections/0/rows");
+    let source = path("sections/0/rows/17");
+    let tag = base.copy_tag("region", &source)?;
+    let labels = ["drag", "swap", "remove", "paste"];
+    let mut samples = labels.map(|_| Vec::new());
+    for run in 0..=16 {
+        for slot in 0..labels.len() {
+            let i = (slot + run) % labels.len();
+            let mut doc = base.clone();
+            let start = Instant::now();
+            match i {
+                0 => doc.move_row("region", &list, 17, Some(241))?,
+                1 => doc.change("region", &source, Mutation::Shift(224))?,
+                2 => doc.change("region", &source, Mutation::Remove)?,
+                _ => {
+                    doc.paste_tag("region", &list, Some(240), &tag)?;
+                }
+            }
+            let elapsed = start.elapsed();
+            let mut expected = rows.clone();
+            match i {
+                0 => {
+                    let item = expected.remove(17);
+                    expected.insert(241, item);
+                }
+                1 => expected.swap(17, 241),
+                2 => {
+                    expected.remove(17);
+                }
+                _ => expected.insert(241, rows[17].clone()),
+            }
+            assert_eq!(*doc.get("region", &list)?, Value::List(expected));
+            if run == 0 {
+                let out = temp.path().join(labels[i]);
+                apply(&world, &selection(), Edit::Tags(&doc), &out)?;
+                let saved = Document::open(&World::open(&out)?, &selection())?;
+                assert_eq!(saved.get("region", &[])?, doc.get("region", &[])?);
+            } else {
+                samples[i].push(elapsed);
+            }
+        }
+    }
+    for (label, mut times) in labels.into_iter().zip(samples) {
+        times.sort_unstable();
+        println!("{label} median {:?}", (times[7] + times[8]) / 2);
+    }
+    Ok(())
 }
 
 #[test]

@@ -13,6 +13,9 @@ ARRAYS = [
     ("benchmark_array_moves", ("drag", "shift")),
     ("benchmark_packed_array_edits", ("individual", "batch")),
 ]
+LISTS = [
+    ("benchmark_list_patch", ("drag", "swap", "remove", "paste")),
+]
 FIELDS = [
     ("benchmark_scalar_patch", (
         "rename", "remove", "n snbt", "n typed", "label snbt", "label typed",
@@ -49,8 +52,12 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--pairs", type=int, default=8)
-    parser.add_argument("--fields", action="store_true",
-                        help="Time named field edits with the shared large array fixture")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--fields", action="store_const", dest="suite", const=FIELDS,
+                       help="Time named field edits with the shared large array fixture")
+    group.add_argument("--lists", action="store_const", dest="suite", const=LISTS,
+                       help="Time edits to a list of 256 compounds in a 5 MiB record")
+    parser.set_defaults(suite=ARRAYS)
     args = parser.parse_args()
     if args.pairs < 2 or args.pairs % 2:
         parser.error("Use a positive even number of pairs for balanced order")
@@ -60,7 +67,7 @@ def main():
     samples = [[], []]
     for trial in range(args.pairs + 1):
         for index in (trial % 2, 1 - trial % 2):
-            result = timings(builds[index], FIELDS if args.fields else ARRAYS)
+            result = timings(builds[index], args.suite)
             if trial:
                 samples[index].append(result)
     print(f"One warmup and {args.pairs} timed pairs, alternating order")

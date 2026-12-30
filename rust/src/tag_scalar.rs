@@ -104,9 +104,9 @@ impl Document {
                 self.add_field(layer, parent, name, || Ok(value))?;
                 return Ok(());
             }
-            return self.modify(layer, |root| {
-                append_list(container_mut(root, parent)?, parent, value)
-            });
+            return self
+                .edit_list(layer, parent, None, ListPatch::Insert(value, None))
+                .map(|_| ());
         }
 
         self.replace_scalar(layer, path, value)

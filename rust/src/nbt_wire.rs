@@ -13,7 +13,10 @@ mod record_lists;
 pub(crate) use record_lists::{PaletteOrder, Records, SectionEdits, Start};
 #[path = "list_types.rs"]
 mod list_types;
-pub(crate) use list_types::{IndexEdit, ListEdit};
+pub(crate) use list_types::ListEdit;
+#[path = "list_payload.rs"]
+mod list_payload;
+pub(crate) use list_payload::{ListPatch, edit_list};
 #[path = "query_fields.rs"]
 mod query_fields;
 pub(crate) use query_fields::Fields;

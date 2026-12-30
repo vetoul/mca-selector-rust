@@ -1,5 +1,5 @@
 //! Locate one tag in an existing record without re-encoding its parents.
-//! Walk the entire record so duplicate keys and trailing data are rejected.
+//! Reject ambiguous paths and trailing data while allowing unrelated duplicate keys.
 use super::{Walk, verify::matches_value};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{Tag, Value};
@@ -7,7 +7,7 @@ use std::ops::Range;
 
 /// Copy unchanged spans directly into the history buffer. The caller validates
 /// the replacement against the decoded tag before publishing this revision.
-fn replace_payload(input: &[u8], span: Range<usize>, payload: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn replace_payload(input: &[u8], span: Range<usize>, payload: &[u8]) -> Result<Vec<u8>> {
     if span.len() == payload.len() {
         let mut bytes = input.to_vec();
         bytes[span].copy_from_slice(payload);
@@ -33,15 +33,19 @@ pub(crate) fn append_field(
     ensure!(!super::array_marker(name), crate::tags::TagInputError::Name);
     let span = locate(input, parent, Tag::Compound, None)?;
     let end = span.end - 1;
-    // Let fastnbt handle modified UTF-8, scalar widths and nested payloads.
-    // Strip the anonymous root header and its terminator from this single field.
+    let field = encode_field(name, value)?;
+    replace_payload(input, end..end, &field[3..field.len() - 1])
+}
+
+/// Encode and verify one named value inside an anonymous compound. For an
+/// unnamed list element the caller also strips the type and empty key.
+pub(super) fn encode_field(name: &str, value: &Value) -> Result<Vec<u8>> {
     let field = fastnbt::to_bytes(&std::collections::HashMap::from([(name, value)]))?;
     let (mut body, root_name) = Walk::new(&field)?;
     ensure!(
         root_name.is_empty() && body.bytes.len() > 1 && body.bytes.last() == Some(&0),
         "invalid field encoding"
     );
-    let encoded = &body.bytes[..body.bytes.len() - 1];
     let tag = body.tag()?;
     ensure!(
         cesu8::from_java_cesu8(body.string()?)? == name
@@ -49,7 +53,7 @@ pub(crate) fn append_field(
             && body.bytes == [0],
         "new field did not round-trip"
     );
-    replace_payload(input, end..end, encoded)
+    Ok(field)
 }
 
 /// Copy one payload verbatim, including any empty list declarations.
@@ -153,7 +157,7 @@ pub(crate) fn edit_field_name(
     Ok(bytes)
 }
 
-fn locate(
+pub(super) fn locate(
     input: &[u8],
     path: &[String],
     expected: Tag,

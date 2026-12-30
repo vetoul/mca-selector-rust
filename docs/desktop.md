@@ -415,7 +415,7 @@ The tag clipboard stays inside the open editor and works across terrain, POI and
 
 Some nonstandard NBT records contain two fields with the same name in one compound. The editor shows only one of them. In v0.1.0, renaming or removing another field can discard a repeated entry. Keep a backup and check edited copies before using them.
 
-Builds after v0.1.0 preserve unrelated bytes when you rename, remove or add a named field, or change a scalar without changing its type. The editor blocks ambiguous edits and operations that would lose hidden entries. You can still copy an unambiguous field or the entire record.
+Builds after v0.1.0 preserve unrelated bytes when you rename, remove or add a named field, or change a scalar without changing its type. You can also insert, paste, delete and reorder items within an unambiguous list. Deleting the last item keeps the list’s declared type. The editor blocks ambiguous edits and operations that would lose hidden entries. You can still copy an unambiguous field or the entire record.
 
 You can change several numeric array entries at once.
 

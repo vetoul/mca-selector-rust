@@ -1,6 +1,6 @@
 //! Typed single-chunk edits. Keep original bytes for an optimistic concurrency check.
 use crate::{
-    nbt_wire::{IndexEdit, ListEdit},
+    nbt_wire::{ListEdit, ListPatch},
     packing::Packing,
     region::{LAYERS, Reader},
     selection::{Region, Selection},
@@ -165,7 +165,7 @@ pub fn kind(value: &Value) -> &'static str {
     type_name(tag_type(value))
 }
 
-fn tag_type(value: &Value) -> Tag {
+pub(crate) fn tag_type(value: &Value) -> Tag {
     match value {
         Value::Byte(_) => Tag::Byte,
         Value::Short(_) => Tag::Short,
@@ -418,18 +418,6 @@ fn shifted(i: usize, by: isize, len: usize) -> Result<usize> {
         .filter(|&n| n < len)
         .context("cannot move past the end")
 }
-fn append_list<'p>(node: &mut Value, path: &'p [String], value: Value) -> Result<ListEdit<'p>> {
-    let Value::List(items) = node else {
-        bail!("select a compound or list")
-    };
-    items.push(value);
-    Ok(ListEdit::Entries {
-        parent: path,
-        from: items.len() - 1,
-        edit: IndexEdit::Insert,
-    })
-}
-
 fn updated_array(node: &Value, key: &str, append: Option<&str>) -> Result<Value> {
     Ok(match node {
         Value::ByteArray(a) => Value::ByteArray(fastnbt::ByteArray::new(resize_array(
@@ -635,9 +623,8 @@ impl Document {
                         .add_field(layer, parent, name, || parse(text))
                         .map(|_| ());
                 }
-                self.modify(layer, |root| {
-                    append_list(container_mut(root, parent)?, parent, parse(text)?)
-                })
+                self.edit_list(layer, parent, None, ListPatch::Insert(parse(text)?, None))
+                    .map(|_| ())
             }
             Mutation::Rename(_) | Mutation::Remove | Mutation::Shift(_) => match node.as_ref() {
                 Value::Compound(map) => {
@@ -658,32 +645,51 @@ impl Document {
                 }
                 Value::List(items) => {
                     let i = at(key, items.len())?;
-                    let swap = match mutation {
-                        Mutation::Shift(by) => Some(shifted(i, by, items.len())?),
-                        Mutation::Remove => None,
+                    let patch = match mutation {
+                        Mutation::Shift(by) => ListPatch::Swap(shifted(i, by, items.len())?),
+                        Mutation::Remove => ListPatch::Remove,
                         _ => bail!("list entries cannot be renamed"),
                     };
-                    self.modify(layer, |root| {
-                        let Value::List(items) = container_mut(root, parent)? else {
-                            bail!("select a list")
-                        };
-                        let edit = if let Some(j) = swap {
-                            items.swap(i, j);
-                            IndexEdit::Swap(j)
-                        } else {
-                            items.remove(i);
-                            IndexEdit::Remove
-                        };
-                        Ok(ListEdit::Entries {
-                            parent,
-                            from: i,
-                            edit,
-                        })
-                    })
+                    self.edit_list(layer, parent, Some(i), patch).map(|_| ())
                 }
                 _ => bail!("this tag cannot hold child entries"),
             },
         }
+    }
+
+    /// Apply the same checked edit to the serialized record and the visible
+    /// rows. An absent insertion index means append. Keep history shared
+    /// until the path, type, size and both indices have been checked.
+    fn edit_list(
+        &mut self,
+        layer: &str,
+        path: &[String],
+        index: Option<usize>,
+        patch: ListPatch<'_>,
+    ) -> Result<usize> {
+        let len = match self.get(layer, path)?.as_ref() {
+            Value::List(items) => items.len(),
+            _ => bail!("select a list"),
+        };
+        let index = index.unwrap_or(len);
+        if let ListPatch::Insert(value, _) = &patch {
+            validate(value, path.len() + 1)?;
+        }
+        let layer = self.layer_mut(layer)?;
+        let bytes = crate::nbt_wire::edit_list(layer.bytes(), path, len, index, &patch)?;
+        let Value::List(items) = container_mut(Arc::make_mut(&mut layer.value), path)? else {
+            bail!("select a list")
+        };
+        match patch {
+            ListPatch::Insert(value, _) => items.insert(index, value),
+            ListPatch::Remove => {
+                items.remove(index);
+            }
+            ListPatch::Swap(to) => items.swap(index, to),
+            ListPatch::Move(to) => movement::reorder(items, index, to)?,
+        }
+        layer.bytes = history_bytes(bytes);
+        Ok(index)
     }
 
     fn edit_field(

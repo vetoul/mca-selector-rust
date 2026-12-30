@@ -1,7 +1,7 @@
 //! A private clipboard for one open NBT editor. Keep a child in a one-key
 //! compound to retain declared types of empty lists. A whole record already
 //! owns its encoded bytes and can share them with the clipboard and history.
-use super::{Document, IndexEdit, Layer, ListEdit, array_len, child, container_mut, tag_type};
+use super::{Document, Layer, ListEdit, ListPatch, array_len, child, container_mut, tag_type};
 use crate::nbt_wire;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
@@ -162,10 +162,16 @@ impl Document {
         item: Value,
         graft_from: Option<(&[u8], &[String])>,
     ) -> Result<usize> {
+        if matches!(self.get(layer, parent)?.as_ref(), Value::List(_)) {
+            let index = after
+                .map(|i| i.checked_add(1).context("choose an existing row"))
+                .transpose()?;
+            return self.edit_list(layer, parent, index, ListPatch::Insert(item, graft_from));
+        }
         let layer = self.layer_mut(layer)?;
+        layer.require_complete()?;
         let mut root = layer.value.as_ref().clone();
         let target = container_mut(&mut root, parent)?;
-        let mut change = ListEdit::Unchanged;
         let (key, row) = if let Value::Compound(map) = target {
             ensure!(after.is_none(), "named tags are sorted by key");
             let key = unique_name(map, name);
@@ -180,14 +186,6 @@ impl Document {
                 None => len,
             };
             match (target, item) {
-                (Value::List(items), value) => {
-                    items.insert(index, value);
-                    change = ListEdit::Entries {
-                        parent,
-                        from: index,
-                        edit: IndexEdit::Insert,
-                    };
-                }
                 (Value::ByteArray(a), Value::Byte(n)) => {
                     *a = fastnbt::ByteArray::new(inserted(a, index, n));
                 }
@@ -205,9 +203,9 @@ impl Document {
             let mut path = parent.to_vec();
             path.push(key);
             let graft = ListEdit::graft(source, &root, &path)?;
-            layer.commit(root, &change, Some((bytes, &graft)))?;
+            layer.commit(root, &ListEdit::Unchanged, Some((bytes, &graft)))?;
         } else {
-            layer.commit(root, &change, None)?;
+            layer.commit(root, &ListEdit::Unchanged, None)?;
         }
         Ok(row)
     }

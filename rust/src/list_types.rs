@@ -19,21 +19,9 @@ impl Destination {
     }
 }
 
-pub(crate) enum IndexEdit {
-    Insert,
-    Remove,
-    Swap(usize),
-    Move(usize),
-}
-
 pub(crate) enum ListEdit<'p> {
     Unchanged,
     Records(&'p super::Records, bool),
-    Entries {
-        parent: &'p [String],
-        from: usize,
-        edit: IndexEdit,
-    },
     Graft {
         source: &'p [String],
         target: Vec<Destination>,
@@ -94,8 +82,7 @@ impl<'p> ListEdit<'p> {
             return matches!(target.split_last(), Some((Destination::Index(_), parent))
                 if path.iter().copied().eq(parent.iter().map(Destination::step)));
         }
-        matches!(self, Self::Entries{parent,edit:IndexEdit::Insert,..}
-            if parent.len()==path.len() && matches(path,parent))
+        false
     }
 
     pub(super) fn empties(&self, path: &[Step<'_>]) -> bool {
@@ -105,8 +92,7 @@ impl<'p> ListEdit<'p> {
         if let Self::Records(records, _) = self {
             return records.list_root(path);
         }
-        matches!(self, Self::Entries{parent,edit:IndexEdit::Remove,..}
-            if parent.len()==path.len() && matches(path,parent))
+        false
     }
 
     /// Return false for metadata below a removed element. New key bytes
@@ -130,23 +116,6 @@ impl<'p> ListEdit<'p> {
                 }
             }
             Self::Records(records, incoming) => return records.remap(path, *incoming),
-            Self::Entries { parent, from, edit } if matches(path, parent) => {
-                let Some(Step::Index(index)) = path.get_mut(parent.len()) else {
-                    return true;
-                };
-                let from = *from;
-                *index = match *edit {
-                    IndexEdit::Insert if *index >= from => *index + 1,
-                    IndexEdit::Remove if *index == from => return false,
-                    IndexEdit::Remove if *index > from => *index - 1,
-                    IndexEdit::Move(to) | IndexEdit::Swap(to) if *index == from => to,
-                    IndexEdit::Swap(to) if *index == to => from,
-                    IndexEdit::Move(to) if from < *index && *index <= to => *index - 1,
-                    IndexEdit::Move(to) if to <= *index && *index < from => *index + 1,
-                    _ => *index,
-                };
-            }
-            _ => {}
         }
         true
     }

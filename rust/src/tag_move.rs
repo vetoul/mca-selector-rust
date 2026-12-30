@@ -1,12 +1,12 @@
 //! Atomic drops in the NBT editor. Both ends of a move share one layer snapshot.
 use super::{
-    Document, IndexEdit, ListEdit, TagMoveError, clipboard::unique_name, container_mut, keys,
+    Document, ListEdit, ListPatch, TagMoveError, clipboard::unique_name, container_mut, keys,
 };
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 
 /// Move the item to its new index, preserving the order of all other items.
-fn reorder<T>(values: &mut [T], from: usize, to: usize) -> Result<()> {
+pub(super) fn reorder<T>(values: &mut [T], from: usize, to: usize) -> Result<()> {
     ensure!(
         from < values.len() && to < values.len(),
         "Index out of range"
@@ -37,17 +37,9 @@ impl Document {
         match source.as_ref() {
             Value::Compound(_) => return self.move_into(layer, path, from, to).map(|_| ()),
             Value::List(_) => {
-                return self.modify(layer, |root| {
-                    let Value::List(items) = container_mut(root, path)? else {
-                        bail!(TagMoveError::Destination)
-                    };
-                    reorder(items, from, index)?;
-                    Ok(ListEdit::Entries {
-                        parent: path,
-                        from,
-                        edit: IndexEdit::Move(index),
-                    })
-                });
+                return self
+                    .edit_list(layer, path, Some(from), ListPatch::Move(index))
+                    .map(|_| ());
             }
             Value::ByteArray(_) | Value::IntArray(_) | Value::LongArray(_) => {}
             _ => bail!(TagMoveError::Destination),
