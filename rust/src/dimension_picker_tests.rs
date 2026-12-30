@@ -141,11 +141,15 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                 "--nocapture",
             ])
             .env("LOCALAPPDATA", local.path())
-            .env("MCA_SELECTOR_DIMENSION_TEST_CHILD", "1")
+            .env("MCA_SELECTOR_DIMENSION_TEST_CHILD", local.path())
             .status()?;
         ensure!(status.success() && local.path().join("MCA Selector/recent.sqlite").is_file());
         return Ok(());
     }
+    // Only the child with its own empty profile may exercise Clear.
+    let profile = std::env::var_os("MCA_SELECTOR_DIMENSION_TEST_CHILD").unwrap();
+    ensure!(std::env::var_os("LOCALAPPDATA").as_ref() == Some(&profile));
+    ensure!(fs::read_dir(&profile)?.next().is_none());
     compact_layout::compact_async(
         "MCA_SELECTOR_DIMENSION_FRAMES",
         async |cx, handle, output| {
@@ -227,7 +231,23 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                         window.dispatch_keystroke(Keystroke::parse(key)?, cx);
                     }
                     if i == 0 {
-                        studio.update(cx, |s, cx| s.act(Action::OpenDimension, window, cx));
+                        // The summary has one less line for custom dimensions.
+                        // Find the bottom of the rendered Open dimension button.
+                        window.draw(cx).clear(cx);
+                        let frame = window.render_to_image()?;
+                        let scale = window.scale_factor();
+                        let viewport = window.viewport_size();
+                        let x = (f32::from(viewport.width) + panel_width()) / 2.;
+                        let y = (0..f32::from(viewport.height) as u32)
+                            .rev()
+                            .find(|y| {
+                                let pixel =
+                                    frame.get_pixel((x * scale) as u32, (*y as f32 * scale) as u32);
+                                pixel.0[..3] == ACCENT.to_be_bytes()[1..]
+                            })
+                            .ok_or_else(|| anyhow::anyhow!("Missing Open dimension button"))?;
+                        click(window, cx, x, y as f32 - 15.);
+                        println!("Clicked Open dimension for {id}");
                     } else {
                         window.dispatch_keystroke(Keystroke::parse("enter")?, cx);
                     }
@@ -258,8 +278,140 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                 let recent = crate::recent::list()?;
                 ensure!(recent.len() == i + 1 && recent[0].dimension == id);
             }
+            check_history(cx, handle, &path).await?;
             ensure!(fs::read(path.join("region/r.0.0.mca"))? == b"corrupt");
+            ensure!(fs::read(path.join("DIM-42/region/r.0.0.mca"))? == [0; 8192]);
             Ok(())
         },
     )
+}
+
+// The compact toolbar uses a dropdown next to Open world. Locate its
+// rendered fill below the rounded corner and above the label, so font
+// metrics and DPI do not determine the click position.
+#[cfg(windows)]
+fn open_history(view: &Entity<Studio>, window: &mut Window, cx: &mut App) -> Result<()> {
+    window.draw(cx).clear(cx);
+    let frame = window.render_to_image()?;
+    let scale = window.scale_factor();
+    let button = (55..300).find(|x| {
+        let col = (*x as f32 * scale) as u32;
+        frame.get_pixel(col, (20. * scale) as u32).0[..3] == [0x27, 0x34, 0x43]
+    });
+    let x = button.ok_or_else(|| anyhow::anyhow!("Missing recent worlds dropdown"))?;
+    click(window, cx, x as f32 + 12., 31.);
+    ensure!(view.read(cx).sidebar == Sidebar::Recent);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn click(window: &mut Window, cx: &mut App, x: f32, y: f32) {
+    let position = point(px(x), px(y));
+    let button = MouseButton::Left;
+    let down = MouseDownEvent {
+        position,
+        button,
+        click_count: 1,
+        ..Default::default()
+    };
+    let up = MouseUpEvent {
+        position,
+        button,
+        click_count: 1,
+        ..Default::default()
+    };
+    window.dispatch_event(down.to_platform_input(), cx);
+    window.draw(cx).clear(cx);
+    window.dispatch_event(up.to_platform_input(), cx);
+    window.draw(cx).clear(cx);
+}
+
+#[cfg(windows)]
+async fn wait_history(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    entries: &[crate::recent::Recent],
+    failed: bool,
+) -> Result<Arc<World>> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+        let done = cx.update_window(handle, |root, window, cx| -> Result<_> {
+            window.draw(cx).clear(cx);
+            let view = root.downcast::<Studio>().unwrap();
+            let s = view.read(cx);
+            if s.busy {
+                return Ok(None);
+            }
+            ensure!(s.error == failed, "{}", s.status);
+            ensure!(
+                s.sidebar
+                    == if failed {
+                        Sidebar::Recent
+                    } else {
+                        Sidebar::Main
+                    }
+            );
+            ensure!(s.recent == entries);
+            Ok(s.world.clone())
+        })??;
+        if let Some(world) = done {
+            ensure!(crate::recent::list()? == entries);
+            return Ok(world);
+        }
+        ensure!(start.elapsed().as_secs() < 10, "History action timed out");
+    }
+}
+
+#[cfg(windows)]
+async fn check_history(cx: &mut AsyncApp, handle: AnyWindowHandle, root: &Path) -> Result<()> {
+    let mut entries = crate::recent::list()?;
+    ensure!(entries.len() == 4);
+    let current = cx.update_window(handle, |root, window, cx| -> Result<_> {
+        let view = root.downcast::<Studio>().unwrap();
+        ensure!(view.read(cx).recent == entries);
+        open_history(&view, window, cx)?;
+        click(window, cx, panel_width() - 48., 94.);
+        ensure!(view.read(cx).sidebar == Sidebar::Main);
+        ensure!(view.read(cx).recent == entries);
+        open_history(&view, window, cx)?;
+        Ok(view.read(cx).world.clone().unwrap())
+    })??;
+
+    // Both layouts represent the Nether. A missing folder must not
+    // redirect a click to the other entry.
+    let nether = root.join("DIM-1");
+    let moved = root.join("retired");
+    ensure!(
+        current.root
+            == root
+                .join("dimensions/minecraft/the_nether")
+                .canonicalize()?
+    );
+    fs::rename(&nether, &moved)?;
+    cx.update_window(handle, |_, window, cx| click(window, cx, 80., 250.))?;
+    let unchanged = wait_history(cx, handle, &entries, true).await?;
+    ensure!(Arc::ptr_eq(&current, &unchanged));
+
+    fs::rename(&moved, &nether)?;
+    cx.update_window(handle, |_, window, cx| click(window, cx, 80., 250.))?;
+    entries.swap(0, 1);
+    let opened = wait_history(cx, handle, &entries, false).await?;
+    ensure!(opened.root == nether.canonicalize()?);
+    cx.update_window(handle, |root, window, cx| -> Result<()> {
+        let view = root.downcast::<Studio>().unwrap();
+        open_history(&view, window, cx)?;
+        let bottom = f32::from(window.viewport_size().height);
+        click(window, cx, 88., bottom - 66.);
+        Ok(())
+    })??;
+    let after = wait_history(cx, handle, &[], false).await?;
+    ensure!(Arc::ptr_eq(&opened, &after));
+    println!(
+        "Clicked Back, rejected a stale row, reopened DIM-1 and cleared only the temporary history"
+    );
+    Ok(())
 }

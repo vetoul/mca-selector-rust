@@ -104,7 +104,9 @@ To time the check, set `MCA_SELECTOR_SCALE_FIXTURE` to a generated `--side 64` w
 
 Run `cargo test --release --locked --bin mca-selector compact_script_editor -- --ignored --nocapture` on Windows to check the filter, change and overlay editors in all 19 languages. Set `MCA_SELECTOR_SCRIPT_FRAMES` to a new folder to inspect the first and last visible lines of each script. The test checks caret visibility, manual scrolling, the filter controls, Windows newlines and cancellation. The standard tests also exercise script shortcuts, Unicode selection and syntax color boundaries.
 
-On Windows, run `cargo test --release --locked --bin mca-selector compact_dimensions_in_every_language -- --ignored --nocapture` to check the dimension list. The hidden GPUI window scrolls to the first and last of 44 dimensions in every language. It opens a custom dimension and then the Nether beside a broken Overworld, verifying both choices in an isolated recent-worlds database. Set `MCA_SELECTOR_DIMENSION_FRAMES` to a new folder to keep the 38 frames.
+On Windows, run `cargo test --release --locked --bin mca-selector compact_dimensions_in_every_language -- --ignored --nocapture` to check the dimension list. The hidden GPUI window checks three positions in a list of 46 dimensions in each of the 19 languages. It clicks **Open dimension** for a custom dimension, then uses Enter to open a numbered folder and both Nether layouts beside a broken Overworld. Set `MCA_SELECTOR_DIMENSION_FRAMES` to a new folder to keep all 57 frames.
+
+The same test clicks **Open recent** and **Back**. It temporarily moves the generated `DIM-1` folder and checks that choosing its stale entry leaves the open world and history unchanged. Once the folder is restored, the same click must open it and move its entry to the top. **Clear** must empty only the isolated history database and keep the active world open.
 
 Run `cargo test --release --locked --bin mca-selector placement_takes_over` to paste during a rectangle or brush stroke. Releasing the mouse must leave the selection and undo history unchanged. Arrow-key adjustments must survive further dragging.
 
