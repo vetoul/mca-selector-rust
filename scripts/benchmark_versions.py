@@ -2,6 +2,8 @@
 
 Generate temporary terrain, then mark one quarter of its chunks with an
 older DataVersion. With --legacy-region the other chunks have no version.
+With --legacy-palette, compare an exact 48-state numeric palette filter
+and single-name membership on generated 1.12 sections.
 Check both results against the layout before reporting.
 """
 import argparse
@@ -96,8 +98,56 @@ def legacy_fixture(source, root, side):
     return world, [("InhabitedTime > 0", active), ("DataVersion != 0", tagged)]
 
 
+def palette_fixture(root, side):
+    """A 1.12 section with 48 states sharing three IDs, plus extra and missing controls."""
+    import nbtlib as nbt
+    import numpy as np
+
+    colors = "white orange magenta light_blue yellow lime pink gray light_gray cyan purple blue brown green red black"
+    materials = ("wool", "stained_glass", "concrete")
+    names = ",".join(f"{color}_{kind}" for kind in materials for color in colors.split())
+    world = root / "colors"
+    region = world / "region"
+    region.mkdir(parents=True)
+    exact, contains = set(), set()
+    # Each row has all sixteen colors. Some chunks have one extra state,
+    # some lack black concrete and some have both differences.
+    ids = bytes([35] * 16 + [95] * 16 + [251] * 16) * 85 + bytes([35] * 16)
+    meta = bytes(lo | (lo + 1) << 4 for lo in range(0, 16, 2)) * 256
+    for rx in range(-side // 2, side // 2):
+        for rz in range(-side // 2, side // 2):
+            data = bytearray(8192)
+            for i in range(1024):
+                x, z = 32 * rx + i % 32, 32 * rz + i // 32
+                blocks = bytearray(ids)
+                if x % 2:
+                    blocks[0] = 1
+                if z % 2:
+                    blocks[47::48] = bytes([35] * 85)
+                else:
+                    contains.add((x, z))
+                    if x % 2 == 0:
+                        exact.add((x, z))
+                section = nbt.Compound(Y=nbt.Byte(3),
+                                       Blocks=nbt.ByteArray(np.frombuffer(blocks, dtype=np.int8)),
+                                       Data=nbt.ByteArray(np.frombuffer(meta, dtype=np.int8)))
+                level = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(z),
+                                     Sections=nbt.List[nbt.Compound]([section]))
+                chunk = nbt.File({"DataVersion": nbt.Int(1343), "Level": level})
+                buf = io.BytesIO()
+                chunk.write(buf)
+                record = single_chunk(buf.getvalue(), i % 32, i // 32)[8192:]
+                assert len(record) == 4096
+                struct.pack_into(">I", data, 4 * i, ((i + 2) << 8) | 1)
+                data.extend(record)
+            (region / f"r.{rx}.{rz}.mca").write_bytes(data)
+    return world, [(f'Palette = "{names}"', exact), ('Palette contains "black_concrete"', contains)]
+
+
 def benchmark(args, root, writer):
-    if args.legacy_region:
+    if args.legacy_palette:
+        world, queries = palette_fixture(root, args.side)
+    elif args.legacy_region:
         world, queries = legacy_fixture(args.legacy_region, root, args.side)
     else:
         world, queries = fixture(args.cli, root, args.side)
@@ -146,7 +196,9 @@ def main():
     parser.add_argument("jar", type=Path)
     parser.add_argument("csv", type=Path)
     parser.add_argument("--side", type=int, choices=(2, 4, 8, 16), default=8)
-    parser.add_argument("--legacy-region", type=Path, help="PrismarineJS test/fixtures/1.8.9/r.-1.0.mca")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--legacy-region", type=Path, help="PrismarineJS test/fixtures/1.8.9/r.-1.0.mca")
+    mode.add_argument("--legacy-palette", action="store_true", help="1.12 numeric block palette filters")
     args = parser.parse_args()
     for key in ("cli", "previous", "jar"):
         setattr(args, key, getattr(args, key).resolve(strict=True))
@@ -154,8 +206,9 @@ def main():
         parser.error("Expected the original MCA Selector 2.9 release JAR")
     with TemporaryDirectory(prefix="MCA versions ") as tmp, args.csv.open("x", encoding="utf8", newline="") as out:
         writer = csv.writer(out)
-        writer.writerow(["run", "order", "program", "activity_ms", "version_ms", "total_ms",
-                         "activity_peak_mib", "version_peak_mib"])
+        a, b = ("exact", "contains") if args.legacy_palette else ("activity", "version")
+        writer.writerow(["run", "order", "program", f"{a}_ms", f"{b}_ms", "total_ms",
+                         f"{a}_peak_mib", f"{b}_peak_mib"])
         benchmark(args, Path(tmp), writer)
 
 

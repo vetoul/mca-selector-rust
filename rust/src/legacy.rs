@@ -429,6 +429,34 @@ impl<'a> Section<'a> {
                 .map(|(&[a, b], &meta)| ([a as u8, b as u8], meta as u8)),
         )
     }
+    // The first occurrence had the wrong variant. Search only this ID
+    // instead of building the entire palette for a single membership test.
+    fn find_metadata(&self, start: usize, id: u8, wanted: u16) -> Option<u16> {
+        let groups = self.blocks.as_chunks::<8>().0;
+        let metadata = self.data.as_chunks::<4>().0;
+        let mut previous = None;
+        for (&ids, &meta) in groups.iter().zip(metadata).skip(start / 8) {
+            if previous == Some((ids, meta)) {
+                continue;
+            }
+            previous = Some((ids, meta));
+            if !ids.contains(&(id as i8)) {
+                continue;
+            }
+            for (pair, bits) in ids.as_chunks::<2>().0.iter().zip(meta) {
+                let even = 1 << (bits as u8 & 15);
+                let odd = 1 << (bits as u8 >> 4);
+                if pair[0] == id as i8 && wanted & even != 0 {
+                    return Some(even);
+                }
+                if pair[1] == id as i8 && wanted & odd != 0 {
+                    return Some(odd);
+                }
+            }
+        }
+        None
+    }
+
     /// The low nibble stores metadata. The optional high four ID bits are
     /// significant, so modded block 257 can never be mistaken for stone.
     pub fn state(&self, i: usize) -> u16 {
@@ -512,19 +540,41 @@ pub struct Palette {
     tile_names: HashSet<&'static str>,
 }
 
+/// Union of the metadata permitted by an exact numeric palette filter.
+/// A name may span several IDs and several names may share one state.
+pub(crate) struct AllowedStates([u16; 256]);
+
+impl AllowedStates {
+    pub(crate) fn new(names: &[String]) -> Box<Self> {
+        let mut masks = Box::new(Self([0; 256]));
+        for name in names {
+            for &state in variants(name) {
+                masks.0[usize::from(state >> 4)] |= 1 << (state & 15);
+            }
+        }
+        masks
+    }
+}
+
 impl Palette {
     pub fn contains_name(&self, name: &str) -> bool {
         self.tile_names.iter().any(|&n| tiles::matches(n, name))
             || variants(name).iter().any(|&state| self.contains(state))
     }
 
-    pub fn only_names(&self, wanted: &[String]) -> bool {
-        self.tile_names
+    pub(crate) fn covered_by(&self, allowed: &AllowedStates, names: &[String]) -> bool {
+        // Extended IDs are outside the registry. Reject a nonempty high
+        // mask even if the low byte happens to match an allowed block.
+        let (vanilla, extended) = self.by_id.split_at(self.by_id.len().min(allowed.0.len()));
+        vanilla
             .iter()
-            .all(|name| wanted.iter().any(|w| tiles::matches(name, w)))
+            .zip(&allowed.0)
+            .all(|(&bits, &mask)| bits & !mask == 0)
+            && extended.iter().all(|&bits| bits == 0)
             && self
+                .tile_names
                 .iter()
-                .all(|v| wanted.iter().any(|w| variants(w).contains(&v)))
+                .all(|name| names.iter().any(|w| tiles::matches(name, w)))
     }
 
     pub fn contains(&self, state: u16) -> bool {
@@ -533,6 +583,7 @@ impl Palette {
             .is_some_and(|bits| bits & (1 << (state & 15)) != 0)
     }
 
+    #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = u16> + '_ {
         self.by_id.iter().enumerate().flat_map(|(id, &bits)| {
             let mut remaining = bits;
@@ -555,22 +606,28 @@ impl Palette {
         y: Option<i32>,
         edges: &PlantEdges,
         id: u8,
-        name: &str,
+        metadata: u16,
     ) -> bool {
         let Some(i) = memchr::memchr(id, bytemuck::cast_slice(data.blocks)) else {
             return false;
         };
         let state = edges.resolve(data, y, i, data.state(i));
-        if variants(name).contains(&state) {
-            self.by_id.resize(usize::from(id) + 1, 0);
-            self.by_id[usize::from(id)] = 1 << (state & 15);
-            return true;
-        }
-        // A modded ID can share the low byte, and several materials can
-        // share an ID. Scan the remaining possibilities in groups, even
-        // if other blocks in this section have associated records.
-        self.extend(data, y, edges, &Tiles::default());
-        self.contains_name(name)
+        let bit = 1 << (state & 15);
+        let hit = if state >> 4 == u16::from(id) && metadata & bit != 0 {
+            bit
+        } else if data.add.is_some() || id == PLANT_ID {
+            // High bits and plant neighbors can distinguish identical groups.
+            self.extend(data, y, edges, &Tiles::default());
+            return self.by_id[usize::from(id)] & metadata != 0;
+        } else {
+            let Some(bit) = data.find_metadata(i, id, metadata) else {
+                return false;
+            };
+            bit
+        };
+        self.by_id.resize(usize::from(id) + 1, 0);
+        self.by_id[usize::from(id)] = hit;
+        true
     }
 
     pub fn extend(
@@ -877,6 +934,56 @@ pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_palette_masks_cover_each_variant_but_never_extended_ids() {
+        for (&name, states) in &REGISTRY.blocks {
+            let names = [format!("minecraft:{name}")];
+            let allowed = AllowedStates::new(&names);
+            let mut found = Palette {
+                by_id: vec![0; 256],
+                ..Default::default()
+            };
+            for &state in states {
+                found.by_id[usize::from(state >> 4)] |= 1 << (state & 15);
+            }
+            assert!(found.covered_by(&allowed, &names), "{name}");
+            for &state in states {
+                let id = usize::from(state >> 4);
+                let original = found.by_id[id];
+                found.by_id[id] = u16::MAX;
+                assert_eq!(
+                    found.covered_by(&allowed, &names),
+                    original == u16::MAX,
+                    "{name}"
+                );
+                found.by_id[id] = original;
+            }
+            let low = usize::from(states[0] >> 4);
+            found.by_id.resize(4096, 0);
+            assert!(found.covered_by(&allowed, &names), "{name}");
+            found.by_id[256 + low] = found.by_id[low];
+            assert!(!found.covered_by(&allowed, &names), "{name}");
+        }
+    }
+
+    #[test]
+    fn exact_palette_keeps_block_entity_variants_and_aliases_distinct() {
+        let names =
+            ["minecraft:bed", "minecraft:red_wool", "minecraft:blue_wool"].map(String::from);
+        let allowed = AllowedStates::new(&names);
+        let mut found = Palette {
+            by_id: vec![0; 256],
+            tile_names: ["red_bed", "white_bed"].into(),
+        };
+        found.by_id[35] = (1 << 14) | (1 << 11);
+        assert!(found.covered_by(&allowed, &names));
+        found.by_id[35] |= 1;
+        assert!(!found.covered_by(&allowed, &names));
+        found.by_id[35] &= !1;
+        found.tile_names.insert("white_banner");
+        assert!(!found.covered_by(&allowed, &names));
+    }
 
     #[test]
     fn numeric_torches_keep_wall_faces_and_respect_explicit_mount_changes() {

@@ -68,15 +68,15 @@ struct Storage<'a> {
 /// Membership tests can stop at the first hit. Equality, multiple names,
 /// compound expressions and tile-dependent names still need the full set.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Projection<'a> {
+pub(super) enum Projection {
     Biomes,
     Blocks,
     Full,
-    Single { id: u8, name: &'a str },
+    Single { id: u8, metadata: u16 },
 }
 
-impl<'a> Projection<'a> {
-    pub fn for_query(query: &'a super::Query) -> Self {
+impl Projection {
+    pub fn for_query(query: &super::Query) -> Self {
         use super::{Op, Test};
         if !query.needs.palette {
             return Self::Biomes;
@@ -94,7 +94,10 @@ impl<'a> Projection<'a> {
             && !legacy::tiles::relevant(first >> 4)
             && rest.iter().all(|state| state >> 4 == first >> 4)
         {
-            Self::Single { id, name }
+            let metadata = rest
+                .iter()
+                .fold(1 << (first & 15), |bits, state| bits | (1 << (state & 15)));
+            Self::Single { id, metadata }
         } else {
             Self::Blocks
         }
@@ -136,7 +139,7 @@ pub(super) struct Palettes<'a> {
 impl<'a> Palettes<'a> {
     // An unsupported or malformed projection falls back to the full
     // decoder so invalid arrays still report the original chunk error.
-    pub fn read(bytes: &'a [u8], projection: Projection<'_>, lists: Lists) -> Option<Self> {
+    pub fn read(bytes: &'a [u8], projection: Projection, lists: Lists) -> Option<Self> {
         use crate::nbt_wire::SectionNames;
         let names = lists == Lists::Names;
         if let Some(raw) = match projection {
@@ -156,7 +159,7 @@ impl<'a> Palettes<'a> {
         Self::decode_palettes(bytes, projection, lists)
     }
 
-    fn decode_palettes(bytes: &'a [u8], projection: Projection<'_>, lists: Lists) -> Option<Self> {
+    fn decode_palettes(bytes: &'a [u8], projection: Projection, lists: Lists) -> Option<Self> {
         let mut out = Self::default();
         if projection == Projection::Biomes {
             for section in out.sections::<BiomeSection>(bytes, lists)? {
@@ -198,8 +201,8 @@ impl<'a> Palettes<'a> {
             for (y, data) in numeric {
                 // Validate every section and the tile index above, even
                 // if the requested block occurs in the first section.
-                if let Projection::Single { id, name } = projection {
-                    if palette.find_state(&data, y, &edges, id, name) {
+                if let Projection::Single { id, metadata } = projection {
+                    if palette.find_state(&data, y, &edges, id, metadata) {
                         break;
                     }
                 } else {
@@ -512,20 +515,32 @@ mod tests {
 
     #[test]
     fn standalone_membership_checks_high_bits_and_late_metadata_matches() -> anyhow::Result<()> {
-        for (name, id, hit, miss) in [("granite", 1, 1, 0), ("gold_block", 41, 0, 3)] {
+        for (name, id, hit, miss) in [
+            ("granite", 1, 1, 0),
+            ("gold_block", 41, 0, 3),
+            ("dark_oak_log", 162u8 as i8, 9, 0),
+            ("black_concrete", 251u8 as i8, 15, 1),
+            ("rose_bush", 175u8 as i8, 4, 1),
+        ] {
             let query = Query::parse(&format!("Palette contains {name}"))?;
             let projection = Projection::for_query(&query);
             assert!(matches!(projection, Projection::Single { .. }));
-            for n in [1, 2, 7, 8, 9, 10, 4096] {
-                for wanted in [false, true] {
+            for n in [1, 2, 7, 8, 9, 10, 4095, 4096] {
+                for (wanted, extended) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
                     let mut ids = vec![0; 4096];
                     ids[..n].fill(id);
                     let mut metadata = vec![miss * 17; 2048];
                     let mut high = vec![0; 2048];
-                    if n > 1 {
+                    if extended && n > 1 {
                         // A modded low-byte match must not end the search.
                         high[0] = 1;
                         metadata[0] = (miss << 4) | hit;
+                    }
+                    if n < 4096 {
+                        // A matching nibble on the adjacent air block is not a hit.
+                        legacy::put_nibble(&mut metadata, n, hit as u16);
                     }
                     if wanted {
                         let i = n - 1;
@@ -541,7 +556,7 @@ mod tests {
                         assert_eq!(
                             p.numeric.unwrap().contains_name(name),
                             wanted,
-                            "{name} {n} {mode:?}"
+                            "{name} {n} {mode:?} extended={extended}"
                         );
                     }
                 }

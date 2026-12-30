@@ -3,18 +3,22 @@
 use super::{Op, Record, get, list};
 use crate::legacy;
 use hashbrown::HashMap;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::OnceLock};
 
 pub(super) struct Blocks {
     // Numeric chunks need the original names for metadata and tile lookups.
     pub(super) names: Vec<String>,
     named: PaletteSet,
+    // Only exact numeric matches that contain every requested name need
+    // the reverse check. Share its masks across chunks and Rayon workers.
+    allowed: OnceLock<Box<legacy::AllowedStates>>,
 }
 
 impl Blocks {
     pub(super) fn new(op: Op, names: Vec<String>) -> Self {
         Self {
             named: PaletteSet::identifiers(op, &names),
+            allowed: OnceLock::new(),
             names,
         }
     }
@@ -26,7 +30,12 @@ impl Blocks {
                 // Numeric IDs represent registered blocks. A literal such as
                 // 'stone' can only occur in a palette with stored names.
                 |s| s.starts_with("minecraft:") && found.contains_name(s),
-                || found.only_names(&self.names),
+                || {
+                    let allowed = self
+                        .allowed
+                        .get_or_init(|| legacy::AllowedStates::new(&self.names));
+                    found.covered_by(allowed, &self.names)
+                },
             );
         }
         if let Some(p) = r.palettes {
