@@ -362,6 +362,7 @@ pub struct Scene {
     pub highlights: Highlights,
     pub background: Backdrop,
     pub smooth: bool,
+    /// Straight RGBA. Even transparent headers keep the map in header-only mode.
     pub header_color: Option<u32>,
     pub mask_cache: std::rc::Rc<std::cell::RefCell<MaskCache>>,
     pub camera: Camera,
@@ -480,12 +481,14 @@ impl Scene {
                 });
             };
             if let Some(color) = self.header_color {
-                if tile.present == Mask::FULL {
-                    win.paint_quad(fill(bounds, rgba((color << 8) | 255)));
-                } else if s >= 2. {
-                    runs(win, tile.present, (color << 8) | 255, false);
-                } else if !tile.present.is_empty() {
-                    masks.paint(win, bounds, tile.present, Layer::Presence(color), s);
+                if color & 255 != 0 {
+                    if tile.present == Mask::FULL {
+                        win.paint_quad(fill(bounds, rgba(color)));
+                    } else if s >= 2. {
+                        runs(win, tile.present, color, false);
+                    } else if !tile.present.is_empty() {
+                        masks.paint(win, bounds, tile.present, Layer::Presence(color), s);
+                    }
                 }
             } else if let Some(image) = tile.image {
                 let _ = win.paint_image_with_options(

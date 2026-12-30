@@ -5,6 +5,9 @@ use anyhow::{Result, ensure};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle, Win32WindowHandle};
 use std::time::{Duration, Instant};
 
+#[path = "low_detail_tests.rs"]
+mod low_detail;
+
 fn key(text: &'static str) -> KeyDownEvent {
     KeyDownEvent {
         keystroke: Keystroke::parse(text).unwrap(),

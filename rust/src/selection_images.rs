@@ -7,16 +7,36 @@ use std::{collections::HashMap, sync::Arc};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone)]
 pub(super) enum Layer {
     Highlight(u32),
     Presence(u32),
 }
 
+impl Layer {
+    fn rgba(self) -> u32 {
+        match self {
+            Self::Highlight(color) | Self::Presence(color) => color,
+        }
+    }
+
+    // If no texture fits, spread the tint over the region in proportion to
+    // coverage. Preserve the existing lighter fallback for occupied chunks.
+    fn fallback(self, occupied: u32) -> u32 {
+        let color = self.rgba();
+        let opacity = color & 255;
+        let alpha = match self {
+            Self::Highlight(_) => opacity,
+            Self::Presence(_) => (opacity * 160 + 127) / 255,
+        };
+        (color & !255) | (occupied * alpha / 1024).max(alpha.min(3))
+    }
+}
+
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
 struct Key {
     mask: Mask,
-    layer: Layer,
+    rgba: u32,
     shift: u32,
 }
 
@@ -29,22 +49,11 @@ impl Key {
         let side = self.size();
         // GPUI uses BGRA. Keep the hue even on transparent texels so
         // linear filtering does not darken the edge of a selection.
-        let mut bgra = match self.layer {
-            Layer::Highlight(color) => (color >> 8).to_le_bytes(),
-            Layer::Presence(rgb) => rgb.to_le_bytes(),
-        };
-        let alpha = match self.layer {
-            Layer::Highlight(color) => color as u8,
-            Layer::Presence(_) => 255,
-        };
+        let mut bgra = (self.rgba >> 8).to_le_bytes();
+        let alpha = self.rgba as u8;
         let mut data = image::RgbaImage::from_pixel(side as u32, side as u32, image::Rgba(bgra));
         if self.shift != 0 {
-            // Below one pixel per chunk, retain coverage without aliasing
-            // out isolated chunks. Aggregate a 2x2 or 4x4 cell of chunks.
-            for i in self.mask.indices() {
-                let pixel = ((i >> (5 + self.shift)) * side) + ((i % 32) >> self.shift);
-                data.as_mut()[4 * pixel + 3] += alpha >> (2 * self.shift);
-            }
+            downsample(self.mask, self.shift, alpha, data.as_mut());
         } else {
             bgra[3] = alpha;
             for i in self.mask.indices() {
@@ -52,6 +61,57 @@ impl Key {
             }
         }
         RenderImage::new([image::Frame::new(data)])
+    }
+}
+
+fn downsample(mask: Mask, shift: u32, alpha: u8, pixels: &mut [u8]) {
+    // Each word holds two rows of 32 chunks. Count adjacent columns in
+    // parallel, then scale once per texel so low opacities survive rounding.
+    let pairs = |bits: u64| {
+        const EVEN: u64 = 0x5555_5555_5555_5555;
+        (bits & EVEN) + ((bits >> 1) & EVEN)
+    };
+    let alpha = u32::from(alpha);
+    if shift == 1 {
+        let (rows, _) = pixels.as_chunks_mut::<{ 16 * 4 }>();
+        for (row, bits) in rows.iter_mut().zip(mask.0) {
+            if bits == 0 {
+                continue;
+            }
+            if bits.is_power_of_two() {
+                let x = (bits.trailing_zeros() as usize % 32) / 2;
+                row[4 * x + 3] = ((alpha + 2) / 4) as u8;
+                continue;
+            }
+            let mut counts = pairs(bits);
+            for texel in row.as_chunks_mut::<4>().0 {
+                let n = (counts as u32 & 3) + ((counts >> 32) as u32 & 3);
+                texel[3] = ((n * alpha + 2) / 4) as u8;
+                counts >>= 2;
+            }
+        }
+    } else {
+        debug_assert_eq!(shift, 2);
+        // Up to eight chunks fit in a 4x2 rectangle, so adding the two
+        // rows cannot carry into the next four-bit count. Combine the
+        // top and bottom counts separately below, where 16 is possible.
+        let rectangles = |bits| {
+            const HALF: u64 = 0x3333_3333_3333_3333;
+            let p = pairs(bits);
+            let quads = (p & HALF) + ((p >> 2) & HALF);
+            quads as u32 + (quads >> 32) as u32
+        };
+        let (rows, _) = pixels.as_chunks_mut::<{ 8 * 4 }>();
+        for (row, &[a, b]) in rows.iter_mut().zip(mask.0.as_chunks::<2>().0) {
+            let mut top = rectangles(a);
+            let mut bottom = rectangles(b);
+            for texel in row.as_chunks_mut::<4>().0 {
+                let n = (top & 15) + (bottom & 15);
+                texel[3] = ((n * alpha + 8) / 16) as u8;
+                top >>= 4;
+                bottom >>= 4;
+            }
+        }
     }
 }
 
@@ -99,9 +159,12 @@ impl MaskCache {
         layer: Layer,
         scale: f32,
     ) {
+        if layer.rgba() & 255 == 0 {
+            return;
+        }
         let key = Key {
             mask,
-            layer,
+            rgba: layer.rgba(),
             shift: if scale < 0.375 {
                 2
             } else if scale < 0.75 {
@@ -134,14 +197,7 @@ impl MaskCache {
         }
         // On an exceptionally wide viewport, preserve relative coverage
         // even when the texture budget is exhausted.
-        let (color, alpha) = match layer {
-            Layer::Highlight(color) => (color & !255, color & 255),
-            Layer::Presence(rgb) => (rgb << 8, 160),
-        };
-        win.paint_quad(gpui::fill(
-            bounds,
-            gpui::rgba(color | (mask.len() * alpha / 1024).max(alpha.min(3))),
-        ));
+        win.paint_quad(gpui::fill(bounds, gpui::rgba(layer.fallback(mask.len()))));
     }
 
     pub(super) fn finish(&mut self) {
@@ -170,7 +226,7 @@ mod tests {
         ] {
             let key = Key {
                 mask,
-                layer,
+                rgba: layer.rgba(),
                 shift: 0,
             };
             let full = key.render();
@@ -186,8 +242,8 @@ mod tests {
                 assert_eq!(
                     pixels[4 * i + 3],
                     match i {
-                        0 => 4 * (alpha / 16),
-                        7 | 63 => alpha / 16,
+                        0 => alpha / 4,
+                        7 | 63 => (alpha + 8) / 16,
                         _ => 0,
                     }
                 );
@@ -209,13 +265,92 @@ mod tests {
     }
 
     #[test]
+    fn low_detail_opacity_tracks_occupied_area_at_every_resolution() {
+        let mut cache = MaskCache::default();
+        for shift in [0, 1, 2] {
+            let side = 1 << shift;
+            let area = side * side;
+            let mut mask = Mask::default();
+            for i in 0..area {
+                mask.set(32 * (i / side) + i % side, true);
+                for alpha in [0, 1, 15, 64, 127, 128, 254, 255] {
+                    let image = cache
+                        .texture(Key {
+                            mask,
+                            shift,
+                            rgba: Layer::Presence(0x12345600 | alpha).rgba(),
+                        })
+                        .unwrap();
+                    let pixels = image.as_bytes(0).unwrap();
+                    let scaled = ((i + 1) * alpha as usize + area / 2) / area;
+                    assert_eq!(&pixels[..4], &[0x56, 0x34, 0x12, scaled as u8]);
+                    assert_eq!(pixels[7], 0, "empty neighbor");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_masks_match_per_chunk_coverage() {
+        let mut seed = 0x91d7_89eb_a026_7ff5u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for alpha in 0..=255u8 {
+            let mask = Mask(std::array::from_fn(|i| match i % 6 {
+                0 => 0,
+                1 => 1 << (next() % 64),
+                2 => next() & next() & next(),
+                3 => next(),
+                4 => next() | next() | next(),
+                _ => u64::MAX,
+            }));
+            for shift in [1, 2] {
+                let side = 32 >> shift;
+                let area = 1u16 << (2 * shift);
+                let mut counts = vec![0u16; side * side];
+                for i in mask.indices() {
+                    counts[((i / 32) >> shift) * side + ((i % 32) >> shift)] += 1;
+                }
+                let image = Key {
+                    mask,
+                    shift,
+                    rgba: 0x12345600 | u32::from(alpha),
+                }
+                .render();
+                let pixels = image.as_bytes(0).unwrap();
+                for (i, n) in counts.into_iter().enumerate() {
+                    let expected = (n * u16::from(alpha) + area / 2) / area;
+                    assert_eq!(
+                        pixels[4 * i + 3],
+                        expected as u8,
+                        "alpha {alpha}, shift {shift}, pixel {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn low_detail_budget_fallback_respects_opacity() {
+        for (alpha, expected) in [(0, 0), (128, 80), (255, 160)] {
+            let layer = Layer::Presence(0x12345600 | alpha);
+            assert_eq!(layer.fallback(1024), 0x12345600 | expected);
+            assert_eq!(layer.fallback(512), 0x12345600 | (expected / 2));
+        }
+    }
+
+    #[test]
     fn header_mask_uses_the_selected_color_and_preserves_holes() {
         let mut mask = Mask::default();
         mask.set(31, true);
         mask.set(1023, true);
         let key = Key {
             mask,
-            layer: Layer::Presence(0x123456),
+            rgba: Layer::Presence(0x123456ff).rgba(),
             shift: 0,
         };
         let full = key.render();
@@ -253,7 +388,7 @@ mod tests {
         let mut cache = MaskCache::default();
         let mut key = Key {
             mask: Mask::FULL,
-            layer: Layer::Highlight(0x12345600),
+            rgba: 0x12345600,
             shift: 0,
         };
         let clear = cache.texture(key).unwrap();
@@ -267,7 +402,7 @@ mod tests {
                 .copied()
                 .all(|p| p == [0x56, 0x34, 0x12, 0])
         );
-        key.layer = Layer::Highlight(0x123456ff);
+        key.rgba = 0x123456ff;
         let opaque = cache.texture(key).unwrap();
         assert!(!Arc::ptr_eq(&clear, &opaque));
         assert!(
@@ -287,13 +422,14 @@ mod tests {
         let mut cache = MaskCache::default();
         let mut key = Key {
             mask: Mask::FULL,
-            layer: Layer::Highlight(0x27f8d594),
+            rgba: Layer::Highlight(0x27f8d594).rgba(),
             shift: 0,
         };
         let a = cache.texture(key).unwrap();
+        key.rgba = Layer::Presence(0x27f8d594).rgba();
         assert!(Arc::ptr_eq(&a, &cache.texture(key).unwrap()));
         assert_eq!(cache.bytes, 4096);
-        key.layer = Layer::Highlight(0xffb537ac);
+        key.rgba = 0xffb537ac;
         assert!(!Arc::ptr_eq(&a, &cache.texture(key).unwrap()));
         cache.bytes = MAX_BYTES;
         key.mask.set(3, false);

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use viewport::{Backdrop, Highlights};
 
 const LEVELS: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 0];
-const DEFAULT_COLOR: u32 = 0x367287;
+const DEFAULT_COLOR: u32 = 0x367287ff;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Style {
@@ -37,7 +37,7 @@ fn default_highlights() -> [String; 3] {
     values(Highlights::default()).map(|v| format!("#{v:08X}"))
 }
 
-fn highlight(input: &str, default: u32) -> Option<u32> {
+fn parse_color(input: &str, default: u32) -> Option<u32> {
     let input = input.trim();
     let hex = input.strip_prefix('#').unwrap_or(input);
     if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -56,7 +56,7 @@ impl Default for Style {
         Self {
             level: 16,
             budget: Default::default(),
-            color: format!("#{DEFAULT_COLOR:06X}"),
+            color: format!("#{:06X}", DEFAULT_COLOR >> 8),
             background: Backdrop::Slate,
             show_missing: true,
             smooth: false,
@@ -95,7 +95,7 @@ impl Settings {
                 Backdrop::Purple => "PURPLE_CHECKERBOARD",
                 Backdrop::Blue => "BLUE_CHECKERBOARD",
             },
-            detail_rgba: style.rgb().unwrap_or(DEFAULT_COLOR) << 8 | 0xff,
+            detail_rgba: style.detail_rgba().unwrap_or(DEFAULT_COLOR),
         }
     }
 
@@ -147,9 +147,12 @@ impl Style {
             LEVELS.contains(&self.level),
             "Unknown low detail zoom level"
         );
-        anyhow::ensure!(self.rgb().is_some(), "Enter a color such as #00A300");
         anyhow::ensure!(
-            self.tints.iter().all(|t| highlight(t, 0).is_some()),
+            self.detail_rgba().is_some(),
+            "Enter a color such as #00A300"
+        );
+        anyhow::ensure!(
+            self.tints.iter().all(|t| parse_color(t, 0).is_some()),
             "Enter a selection color as #RRGGBB or #RRGGBBAA"
         );
         Ok(())
@@ -163,7 +166,7 @@ impl Style {
     pub fn highlights(&self) -> Highlights {
         let mut slots = values(Highlights::default());
         for (slot, input) in slots.iter_mut().zip(&self.tints) {
-            *slot = highlight(input, *slot).unwrap_or(*slot);
+            *slot = parse_color(input, *slot).unwrap_or(*slot);
         }
         let [chunk, region, paste] = slots;
         Highlights {
@@ -173,13 +176,8 @@ impl Style {
         }
     }
 
-    fn rgb(&self) -> Option<u32> {
-        let value = self.color.trim();
-        let value = value.strip_prefix('#').unwrap_or(value);
-        if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        u32::from_str_radix(value, 16).ok()
+    fn detail_rgba(&self) -> Option<u32> {
+        parse_color(&self.color, DEFAULT_COLOR)
     }
 
     pub fn header_color(&self, scale: f64, overlay: bool) -> Option<u32> {
@@ -188,7 +186,7 @@ impl Style {
         if overlay || self.level == 0 || (self.level != 1 && scale * f64::from(self.level) > 16.) {
             return None;
         }
-        Some(self.rgb().unwrap_or(DEFAULT_COLOR))
+        Some(self.detail_rgba().unwrap_or(DEFAULT_COLOR))
     }
 }
 
@@ -223,6 +221,7 @@ fn option(
 impl Studio {
     pub(super) fn style_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let style = &self.map.style;
+        let detail = style.detail_rgba();
         let mut levels = row().gap(px(2.));
         for n in LEVELS {
             let active = style.level == n;
@@ -282,10 +281,10 @@ impl Studio {
             .child(label("LOW DETAIL COLOR"))
             .child(row()
                 .child(div().flex_1().min_w_0().child(self.entry(cx,Field::MapColor)))
-                .child(div().size(px(30.)).rounded(px(6.)).border_1().border_color(rgb(EDGE))
-                    .bg(rgb(style.rgb().unwrap_or(DEFAULT_COLOR))))
+                .child(color_preview(detail, DEFAULT_COLOR))
                 .child(button(cx,"Reset",Action::Map(Control::ColorReset),false)))
-            .when(style.rgb().is_none(), |d| d.child(div().text_size(px(12.)).text_color(rgb(0xff998c)).child("#RRGGBB")))
+            .child(div().text_size(px(12.)).text_color(rgb(if detail.is_some() { MUTED } else { 0xff998c }))
+                .child("#RRGGBB  /  #RRGGBBAA"))
             .child(label("BACKGROUND PATTERN"))
             .child(patterns)
             .child(setting(cx,"Show nonexistent regions",Action::Map(Control::Missing),style.show_missing))
@@ -302,15 +301,8 @@ impl Studio {
 
     fn tint_control(&self, cx: &mut Context<Self>, index: usize, title: &'static str) -> Div {
         let style = &self.map.style;
-        let valid = highlight(&style.tints[index], 0).is_some();
-        let color = values(style.highlights())[index];
-        let swatch = |bg| {
-            div()
-                .flex_1()
-                .h_full()
-                .bg(rgb(bg))
-                .child(div().size_full().bg(rgba(color)))
-        };
+        let default = values(Highlights::default())[index];
+        let color = parse_color(&style.tints[index], default);
         let palette = [
             0x27f8d5, 0x69baff, 0xc49bff, 0xf87daf, 0xff805c, 0xffb537, 0xc5ea64, 0xffffff,
         ];
@@ -328,24 +320,13 @@ impl Studio {
                             .min_w_0()
                             .child(self.entry(cx, Field::Highlight(index))),
                     )
-                    .child(
-                        div()
-                            .w(px(48.))
-                            .h(px(30.))
-                            .flex()
-                            .overflow_hidden()
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(rgb(if valid { EDGE } else { 0xff998c }))
-                            .child(swatch(0x192431))
-                            .child(swatch(0xd2dbe1)),
-                    ),
+                    .child(color_preview(color, default)),
             )
             .child(
                 row()
                     .gap_1()
                     .children(palette.into_iter().enumerate().map(|(n, tint)| {
-                        let active = valid && color >> 8 == tint;
+                        let active = color.is_some_and(|c| c >> 8 == tint);
                         div()
                             .id(("selection-tint", index * palette.len() + n))
                             .flex_1()
@@ -363,6 +344,26 @@ impl Studio {
                     })),
             )
     }
+}
+
+fn color_preview(value: Option<u32>, default: u32) -> Div {
+    let swatch = |bg| {
+        div()
+            .flex_1()
+            .h_full()
+            .bg(rgb(bg))
+            .child(div().size_full().bg(rgba(value.unwrap_or(default))))
+    };
+    div()
+        .w(px(48.))
+        .h(px(30.))
+        .flex()
+        .overflow_hidden()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(if value.is_some() { EDGE } else { 0xff998c }))
+        .child(swatch(0x192431))
+        .child(swatch(0xd2dbe1))
 }
 
 #[cfg(test)]
@@ -520,14 +521,35 @@ mod tests {
     }
 
     #[test]
-    fn color_accepts_only_rgb_hex() {
+    fn low_detail_opacity_reaches_the_map_and_script_settings() {
+        let mut map = Settings::default();
+        for opacity in 0..=255 {
+            map.style.color = format!(" #Ad50Fa{opacity:02x} ");
+            map.style.validate().unwrap();
+            let expected = 0xad50fa00 | opacity;
+            assert_eq!(map.style.header_color(1., false), Some(expected));
+            assert_eq!(map.script_style().detail_rgba, expected);
+            assert!(map.style.header_color(1., true).is_none());
+        }
+    }
+
+    #[test]
+    fn color_accepts_only_rgb_or_rgba_hex() {
         let mut style = Style::default();
         for color in ["#AD50fa", "ad50FA", "  #ad50fa "] {
             style.color = color.into();
-            assert_eq!(style.header_color(0.5, false), Some(0xad50fa));
+            assert_eq!(style.header_color(0.5, false), Some(0xad50faff));
         }
         for color in [
-            "", " +12345", "###aaa", "abc", "#zzzzzz", "ff123456", "é1234",
+            "",
+            " +12345",
+            "###aaa",
+            "abc",
+            "#zzzzzz",
+            "ff12345",
+            "#ff1234567",
+            "#123456zz",
+            "é1234",
         ] {
             style.color = color.into();
             assert!(style.validate().is_err());

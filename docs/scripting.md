@@ -214,6 +214,8 @@ For JavaFX objects, Java translations, statically compiled color calls and scrip
 
 The native Slate background maps to Java’s `BLACK`. Turning off low-detail terrain sets the Java threshold to 64, beyond Java 2.9’s largest tile zoom of 32.
 
+The low-detail color retains the opacity entered in **View → Style**. With `#12345680`, `WORLD.getZoomLevelLODColor().toInt()` returns the ARGB bit pattern `0x80123456`. The saved color is available through `DEFAULT_WORLD` when view defaults exist.
+
 CLI scripts see `--debug`, `--process-threads` and `--write-threads` through `GLOBAL` before the script initializes. Omitted thread counts keep the JAR’s defaults. The debug flag reports whether native timing is enabled and leaves Java’s logger unchanged. CLI filters and edits keep the JAR’s render defaults. For image exports, cave and layer views disable slope and water shading in the script configuration, matching Java 2.9.
 
 ### Live map sessions

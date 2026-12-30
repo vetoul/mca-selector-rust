@@ -400,6 +400,7 @@ mod tests {
             assert!(s.world_defaults.is_none());
             let mut map = Settings::default();
             map.style.level = 8;
+            map.style.color = "#34567881".into();
             let terrain = Display {
                 view: VerticalView::Caves(-21),
                 ..Display::default()
@@ -407,6 +408,7 @@ mod tests {
             let captured = Defaults::capture(&map, terrain, -21, s.grid).unwrap();
             let saved = captured.write(&db).unwrap();
             assert_eq!(saved, map.script_defaults(terrain));
+            assert_eq!(saved.style.detail_rgba, 0x34567881);
 
             // A different view is active when the write completes.
             s.display.view = VerticalView::Layer(100);

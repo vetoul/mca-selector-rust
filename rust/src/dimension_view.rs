@@ -203,9 +203,13 @@ mod tests {
         layer(30)?.write(&db)?;
         DimensionView::write(&db, &a, layer(-37)?)?;
         DimensionView::write(&db, &b, layer(43)?)?;
-        DimensionView::write(&db, &a, layer(16)?)?;
+        let mut translucent = layer(16)?;
+        translucent.style.color = "#12345680".into();
+        DimensionView::write(&db, &a, translucent)?;
         let saved = DimensionView::read(&db, &a)?.unwrap();
         assert_eq!(saved.display.view, VerticalView::Layer(16));
+        assert_eq!(saved.map.style.header_color(1., false), Some(0x12345680));
+        assert!(saved.map.style.header_color(1., saved.map.active).is_none());
         assert!(saved.map.active && saved.map.data == "stone");
         assert!(!saved.map.java_keys && saved.map.style.budget == Budget::default());
         assert_eq!(DimensionView::read(&db, &b)?.unwrap().height, 43);

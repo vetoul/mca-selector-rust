@@ -597,8 +597,8 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         assert !icons.containsKey('minecraft:shipwreck_beached')
         assert !global.showChunkGrid() && global.showRegionGrid()
         assert global.showCoordinates() && global.getCoordinateStyle() == 'EDGE'
-        assert saved.zoomLevelLODColor.toInt() == (int)0xff123456L
-        assert view.zoomLevelLODColor.toInt() == (int)0xff010203L
+        assert saved.zoomLevelLODColor.toInt() == (int)0x80123456L
+        assert view.zoomLevelLODColor.toInt() == 0x00010203
         assert global.chunkSelectionColor.toInt() == 0x04112233
         assert global.regionSelectionColor.toInt() == 0x55010203
         assert global.pasteChunksColor.toInt() == (int)0x88112233L
@@ -634,7 +634,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         smooth: true,
         show_missing: false,
         level: 0,
-        color: "#010203".into(),
+        color: "#01020300".into(),
         background: viewport::Backdrop::Blue,
         tints: ["#11223304".into(), "#01020355".into(), "#11223388".into()],
         marker: markers::MarkerStyle {
@@ -707,7 +707,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         border: 2,
     };
     defaults.style.background = viewport::Backdrop::Purple;
-    defaults.style.color = "#123456".into();
+    defaults.style.color = "#12345680".into();
     defaults.overlay.smooth = true;
     view.desktop.as_mut().unwrap().defaults = Some(defaults.script_defaults(Display {
         view: VerticalView::Caves(91),
