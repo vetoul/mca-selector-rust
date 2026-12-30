@@ -900,7 +900,7 @@ fn compact_dimension_view_in_every_language() -> Result<()> {
 
 // Saving a view and rendering terrain finish independently. Read the
 // one-region fixture only after both the status bar and the map settle.
-async fn wait_for_single_tile(cx: &mut AsyncApp, handle: AnyWindowHandle) -> Result<()> {
+pub(super) async fn wait_for_single_tile(cx: &mut AsyncApp, handle: AnyWindowHandle) -> Result<()> {
     let start = Instant::now();
     loop {
         let (busy, ready, pending, failed) = cx.update_window(handle, |root, win, cx| {

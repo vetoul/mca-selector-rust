@@ -1,13 +1,13 @@
 """Exercise Java file shortcuts and cancel native dialogs on a private Windows desktop.
 
-Invoked by the ignored java_file_dialogs_cancel_without_losing_selection test.
+Invoked by the optional GPUI file and screenshot tests.
 The child runs the same test with its own profile and generated world.
 """
+import argparse
 import ctypes as ct
 from ctypes import wintypes as win
 import os
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 import time
 
@@ -16,7 +16,8 @@ from verify_packaged_desktop import (
     api, callback, caption, checked, enumerate_windows, exit_code, launch, user, wait,
 )
 
-TEST = "desktop::shortcuts::tests::java_file_dialogs_cancel_without_losing_selection"
+SCREENSHOT = "desktop::screenshot::tests::java_nbt_and_screenshot_shortcuts"
+FILES = "desktop::shortcuts::tests::java_file_dialogs_cancel_without_losing_selection"
 TITLES = (
     "Open a Java world or region directory",
     "Choose a source world or dimension",
@@ -57,14 +58,16 @@ def cancel(editor, title):
     raise RuntimeError(f"Expected {title!r}, found {list(found.values())!r}")
 
 
-def check(binary):
+def check(binary, screenshot):
+    test = SCREENSHOT if screenshot else FILES
+    titles = ("Save screenshot",) if screenshot else TITLES
     with TemporaryDirectory(prefix="MCA dialogs ") as temp:
         root = Path(temp)
         env = dict(os.environ, APPDATA=temp, LOCALAPPDATA=temp, TEMP=temp, TMP=temp,
                    MCA_SELECTOR_DIALOG_DESKTOP=temp)
-        args = [binary, "--ignored", "--exact", TEST, "--test-threads=1", "--nocapture"]
+        args = [binary, "--ignored", "--exact", test, "--test-threads=1", "--nocapture"]
         with launch(args, root, env) as editor:
-            for title in TITLES:
+            for title in titles:
                 cancel(editor, title)
             require(wait(editor.child.process, 15000) == 0, "Test did not exit")
             result = win.DWORD()
@@ -75,4 +78,8 @@ def check(binary):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve(strict=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--screenshot", action="store_true")
+    args = parser.parse_args()
+    check(args.binary.resolve(strict=True), args.screenshot)
