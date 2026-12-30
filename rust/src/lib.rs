@@ -26,6 +26,7 @@ pub use publish::publish_directory;
 pub mod query;
 pub mod region;
 pub mod relocate;
+mod resource_id;
 pub mod script;
 pub mod sections;
 pub mod selection;

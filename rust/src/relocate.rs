@@ -353,12 +353,19 @@ fn vec3(tag: &mut Value, delta: Coord, dy: i32) -> Result<()> {
     }
     Ok(())
 }
-fn each(
-    tags: &mut Tags,
+fn each(tags: &mut Tags, name: &str, update: impl FnMut(&mut Tags) -> Result<()>) -> Result<()> {
+    if let Some(value) = tags.get_mut(name) {
+        each_entry(name, value, update)?;
+    }
+    Ok(())
+}
+
+fn each_entry(
     name: &str,
+    value: &mut Value,
     mut update: impl FnMut(&mut Tags) -> Result<()>,
 ) -> Result<()> {
-    if let Some(Value::List(list)) = tags.get_mut(name) {
+    if let Value::List(list) = value {
         for item in list {
             let Value::Compound(t) = item else {
                 bail!("invalid {name} entry")

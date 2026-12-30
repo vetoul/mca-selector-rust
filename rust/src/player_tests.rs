@@ -15,6 +15,42 @@ fn save(path: &Path, tag: Value) -> Result<()> {
 }
 
 #[test]
+fn short_dimensions_match_player_locations_and_beds_only_in_the_default_namespace() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    save(
+        &dir.path().join(ID),
+        nbt!({"Dimension": "overworld", "Pos": [-0.5, 65., 16.],
+              "respawn": {"dimension": ":the_nether", "pos": [I;50, 65, -32]}}),
+    )?;
+    save(
+        &dir.path().join(OTHER),
+        nbt!({"Dimension": "mod:overworld", "Pos": [32., 65., 16.],
+              "SpawnDimension": "overworld", "SpawnX": 32, "SpawnZ": 0}),
+    )?;
+    let at = |dim| -> Result<Positions> {
+        let mut positions = Positions::default();
+        positions.scan(dir.path(), dim, None, None)?;
+        Ok(positions)
+    };
+    for name in ["minecraft:overworld", "overworld", ":overworld"] {
+        let positions = at(name)?;
+        assert!(positions.locations.contains(-1, 1));
+        assert!(!positions.locations.contains(2, 1));
+        assert!(positions.spawns.contains(2, 0));
+        assert!(!positions.spawns.contains(3, -2));
+    }
+    assert!(at("minecraft:the_nether")?.spawns.contains(3, -2));
+    let custom = at("mod:overworld")?;
+    assert!(!custom.locations.contains(-1, 1));
+    assert!(custom.locations.contains(2, 1));
+    assert!(custom.spawns.regions.is_empty());
+    assert!(!matches_dimension(&nbt!("minecraft:0"), "0"));
+    assert!(!matches_dimension(&nbt!("minecraft:DIM7"), "DIM7"));
+    assert!(matches_dimension(&Value::Int(-1), "the_nether"));
+    Ok(())
+}
+
+#[test]
 fn upgraded_positions_are_scoped_to_the_open_dimension() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();

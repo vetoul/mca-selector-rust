@@ -1071,6 +1071,15 @@ class VanillaCheck {
         verifyMemory(actors.getCompound(6).orElseThrow(), MemoryModuleType.BREEZE_JUMP_TARGET,
                 BlockPos.containing(expected));
 
+        verifyMemory(actors.getCompound(8).orElseThrow(), MemoryModuleType.ANGRY_AT, copy);
+        var villager = actors.getCompound(7).orElseThrow();
+        var village = GlobalPos.of(Level.OVERWORLD, BlockPos.containing(expected));
+        verifyMemory(villager, MemoryModuleType.HOME, village);
+        verifyMemory(villager, MemoryModuleType.JOB_SITE, village);
+        verifyMemory(villager, MemoryModuleType.MEETING_POINT, village);
+        verifyMemory(villager, MemoryModuleType.POTENTIAL_JOB_SITE,
+                GlobalPos.of(Level.END, new BlockPos(61, 93, 122)));
+
         for (var listener : List.of(warden, tiles.getCompound(0).orElseThrow())) {
             var data = listener.read("listener", VibrationSystem.Data.CODEC, ops).orElseThrow();
             var active = data.getCurrentVibration();
@@ -1082,16 +1091,19 @@ class VanillaCheck {
         }
 
         var trader = actors.getCompound(2).orElseThrow();
-        var offer = trader.read("Offers", MerchantOffers.CODEC, ops).orElseThrow().getFirst();
-        var local = offer.getBaseCostA().get(DataComponents.LODESTONE_TRACKER).target().orElseThrow();
-        var remote = offer.getCostB().get(DataComponents.LODESTONE_TRACKER).target().orElseThrow();
-        var crossbow = offer.getResult().get(DataComponents.BUNDLE_CONTENTS).items().getFirst();
-        var arrow = crossbow.get(DataComponents.CHARGED_PROJECTILES).items().getFirst();
-        var compass = arrow.get(DataComponents.USE_REMAINDER).convertInto();
-        var nested = compass.get(DataComponents.LODESTONE_TRACKER).target().orElseThrow();
-        check(local.dimension().equals(Level.OVERWORLD) && local.pos().equals(BlockPos.containing(expected)), local);
-        check(remote.dimension().equals(Level.END) && remote.pos().equals(new BlockPos(61, 93, 122)), remote);
-        check(nested.equals(local), nested);
+        var offers = trader.read("Offers", MerchantOffers.CODEC, ops).orElseThrow();
+        check(offers.size() == 3, trader);
+        for (var offer : offers) {
+            var local = offer.getBaseCostA().get(DataComponents.LODESTONE_TRACKER).target().orElseThrow();
+            var remote = offer.getCostB().get(DataComponents.LODESTONE_TRACKER).target().orElseThrow();
+            var crossbow = offer.getResult().get(DataComponents.BUNDLE_CONTENTS).items().getFirst();
+            var arrow = crossbow.get(DataComponents.CHARGED_PROJECTILES).items().getFirst();
+            var compass = arrow.get(DataComponents.USE_REMAINDER).convertInto();
+            var nested = compass.get(DataComponents.LODESTONE_TRACKER).target().orElseThrow();
+            check(local.dimension().equals(Level.OVERWORLD) && local.pos().equals(BlockPos.containing(expected)), local);
+            check(remote.dimension().equals(Level.END) && remote.pos().equals(new BlockPos(61, 93, 122)), remote);
+            check(nested.equals(local), nested);
+        }
 
         var spawner = tiles.getCompound(1).orElseThrow();
         var state = spawner.read(TrialSpawnerStateData.Packed.MAP_CODEC, ops).orElseThrow();
@@ -1185,6 +1197,9 @@ class VanillaCheck {
                 return;
             }
             test.verifyTargets();
+            test.verifyListeners(Path.of("copy"), new Vec3(61.5, 93.25, 122.75));
+            test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
+            System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             if (args.length == 1 && args[0].equals("--entity-links")) return;
             String player = "00000000-0000-0002-0000-000000000003.dat";
             upgrade(DataFixTypes.PLAYER, Path.of("old/playerdata").resolve(player),
@@ -1202,9 +1217,6 @@ class VanillaCheck {
             test.verifyStatuses(Path.of("statuses"));
             test.verifyRetrogen();
             test.verifyCompasses();
-            test.verifyListeners(Path.of("copy"), new Vec3(61.5, 93.25, 122.75));
-            test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
-            System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
                 check(sample.matches("(shulkers|chests|devices|storage|machines|chestwater|chestturn|furnishings|commands|diodes|mounted|signs|hanging|materials|doors|buildings|mechanisms|attachments|notes|rails|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);

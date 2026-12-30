@@ -286,11 +286,15 @@ impl Remap<'_> {
         if !entities::id(t).contains(':') {
             self.saved_target(t, "last_hurt_by_mob");
         }
-        if let Some(target) = entities::brain_memories(t)
-            .and_then(|m| entities::child(m, "minecraft:angry_at"))
-            .and_then(|memory| memory.get_mut("value"))
-        {
-            self.replace(target);
+        if let Some(memories) = entities::brain_memories(t) {
+            for (key, memory) in memories {
+                if crate::resource_id::vanilla_path(key) == "angry_at"
+                    && let Value::Compound(memory) = memory
+                    && let Some(target) = memory.get_mut("value")
+                {
+                    self.replace(target);
+                }
+            }
         }
         if entities::id(t) == "warden"
             && let Some(Value::List(suspects)) =
@@ -398,7 +402,13 @@ mod tests {
         let mut plan = Plan::default();
         plan.replacements
             .insert(uuid(&old).unwrap(), uuid(&new).unwrap());
-        for kind in ["", "minecraft:drowned", "creaking", "mod:creaking"] {
+        for kind in [
+            "",
+            "minecraft:drowned",
+            "creaking",
+            ":creaking",
+            "mod:creaking",
+        ] {
             let mut actor = nbt!({
                 "id": kind,
                 "last_hurt_by_mob": old.clone(),
@@ -418,6 +428,7 @@ mod tests {
             }
             let blocks = nbt!([
                 {"id":"minecraft:conduit","Target":old.clone()},
+                {"id":":conduit","Target":old.clone()},
                 {"id":"creaking_heart","creaking":old.clone()},
                 {"id":"mod:conduit","Target":old.clone()},
                 {"id":"other","creaking":old.clone()},

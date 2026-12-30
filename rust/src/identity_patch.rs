@@ -99,7 +99,11 @@ impl Patches<'_> {
                         return Ok(false);
                     }
                     let name = input.string()?;
-                    id = Some(name.strip_prefix(b"minecraft:").unwrap_or(name));
+                    id = Some(
+                        name.strip_prefix(b"minecraft:")
+                            .or_else(|| name.strip_prefix(b":"))
+                            .unwrap_or(name),
+                    );
                     continue;
                 }
                 b"listener" => return Ok(false),

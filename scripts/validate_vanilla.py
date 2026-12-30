@@ -404,40 +404,41 @@ def generate_compasses(root, exe, release):
 
 
 def trader(pos):
-    def stack(name, component, data):
-        return nbt.Compound({"id": nbt.String("minecraft:" + name), "count": nbt.Int(1),
-                             "components": nbt.Compound({"minecraft:" + component: data})})
+    def offer(prefix):
+        def stack(name, component, data):
+            return nbt.Compound(id=nbt.String("minecraft:" + name), count=nbt.Int(1),
+                                components=nbt.Compound({prefix + component: data}))
 
-    def compass(dimension):
-        target = nbt.Compound({"dimension": nbt.String("minecraft:" + dimension),
-                               "pos": nbt.IntArray([61, 93, 122])})
-        return stack("compass", "lodestone_tracker", nbt.Compound({"target": target}))
+        def compass(dimension):
+            target = nbt.Compound(dimension=nbt.String(prefix + dimension), pos=nbt.IntArray([61, 93, 122]))
+            return stack("compass", "lodestone_tracker", nbt.Compound(target=target))
 
-    arrow = stack("arrow", "use_remainder", compass("overworld"))
-    crossbow = stack("crossbow", "charged_projectiles", nbt.List([arrow]))
-    bundle = stack("bundle", "bundle_contents", nbt.List([crossbow]))
-    offer = nbt.Compound({"buy": compass("overworld"), "buyB": compass("the_end"), "sell": bundle})
-    return nbt.Compound({"id": nbt.String("minecraft:wandering_trader"), "Pos": pos,
-                         "Offers": nbt.Compound({"Recipes": nbt.List([offer])})})
+        arrow = stack("arrow", "use_remainder", compass("overworld"))
+        crossbow = stack("crossbow", "charged_projectiles", nbt.List([arrow]))
+        bundle = stack("bundle", "bundle_contents", nbt.List([crossbow]))
+        return nbt.Compound(buy=compass("overworld"), buyB=compass("the_end"), sell=bundle)
+
+    recipes = nbt.List([offer(prefix) for prefix in ("minecraft:", "", ":")])
+    return nbt.Compound(id=nbt.String("minecraft:wandering_trader"), Pos=pos, Offers=nbt.Compound(Recipes=recipes))
 
 
 def saved_memories(pos, actor, outside):
-    def mob(name, **memories):
-        saved = nbt.Compound({"minecraft:" + key: nbt.Compound({"value": value, "ttl": nbt.Long(55)})
-                              for key, value in memories.items()})
-        return nbt.Compound({"id": nbt.String("minecraft:" + name), "Pos": pos,
-                             "Brain": nbt.Compound({"memories": saved})})
+    def mob(name, memories):
+        saved = nbt.Compound({key: nbt.Compound(value=value, ttl=nbt.Long(55)) for key, value in memories.items()})
+        return nbt.Compound(id=nbt.String("minecraft:" + name), Pos=pos, Brain=nbt.Compound(memories=saved))
 
     def location(dimension):
-        return nbt.Compound({"dimension": nbt.String("minecraft:" + dimension),
-                             "pos": nbt.IntArray([61, 93, 122])})
+        return nbt.Compound(dimension=nbt.String(dimension), pos=nbt.IntArray([61, 93, 122]))
 
-    sites = nbt.List([location("overworld"), location("the_end")])
+    sites = nbt.List([location("minecraft:overworld"), location("minecraft:the_end")])
     return [
-        mob("piglin", angry_at=actor),
-        mob("allay", liked_player=outside),
-        mob("copper_golem", visited_block_positions=sites, unreachable_transport_block_positions=sites),
-        mob("breeze", breeze_jump_target=nbt.IntArray([61, 93, 122])),
+        mob("piglin", {"minecraft:angry_at": actor}),
+        mob("allay", {"minecraft:liked_player": outside}),
+        mob("copper_golem", {"visited_block_positions": sites, "minecraft:unreachable_transport_block_positions": sites}),
+        mob("breeze", {"minecraft:breeze_jump_target": nbt.IntArray([61, 93, 122])}),
+        mob("villager", {"home": location("minecraft:overworld"), "meeting_point": location("overworld"),
+                         "minecraft:job_site": location(":overworld"), ":potential_job_site": location("the_end")}),
+        mob("piglin", {"angry_at": actor}),
     ]
 
 
@@ -1098,6 +1099,7 @@ def verify(args):
             return run_client(root, [*command, "--compasses"])
         if args.entity_links:
             generate_targets(root, args.exe.resolve(), args.version)
+            generate_listeners(root, args.exe.resolve())
             return run_client(root, [*command, "--entity-links"])
         if args.biome_upgrades:
             cases = generate_biome_upgrades(root, args.exe.resolve(), args.version, args.biome_upgrades)

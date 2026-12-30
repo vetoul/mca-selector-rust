@@ -5,6 +5,7 @@
 use super::{
     Coord, Mapping, Offset, Tags, block_delta, chunk_delta, each, height, pair, swapped, vec3,
 };
+use crate::resource_id::{same_dimension, vanilla_path};
 use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 
@@ -27,7 +28,7 @@ pub(super) fn brain_memories(tags: &mut Tags) -> Option<&mut Tags> {
 
 pub(super) fn id(tags: &Tags) -> &str {
     let name = tags.get("id").and_then(Value::as_str).unwrap_or_default();
-    name.strip_prefix("minecraft:").unwrap_or(name)
+    vanilla_path(name)
 }
 
 /// A listener can retain both an in-flight vibration and a candidate
@@ -129,7 +130,7 @@ impl Offset<'_> {
             };
             // A numeric folder name cannot identify a modern registry key.
             // Leave a qualified target at its original address in that case.
-            if name != from || crate::world::legacy_number(to).is_some() {
+            if !same_dimension(name, from) || crate::world::legacy_number(to).is_some() {
                 return Ok(());
             }
             if from != to {
@@ -143,23 +144,26 @@ impl Offset<'_> {
         let Some(memories) = brain_memories(tags) else {
             return Ok(());
         };
-        if let Some(jump) = child(memories, "minecraft:breeze_jump_target") {
-            self.positions_at(jump, &["value"])?;
-        }
-        for key in [
-            "minecraft:home",
-            "minecraft:job_site",
-            "minecraft:potential_job_site",
-            "minecraft:meeting_point",
-            "minecraft:liked_noteblock",
-            "minecraft:secondary_job_site",
-            "minecraft:sniffer_explored_positions",
-            "minecraft:visited_block_positions",
-            "minecraft:unreachable_transport_block_positions",
-        ] {
-            let Some(memory) = child(memories, key) else {
+        for (key, entry) in memories {
+            let Value::Compound(memory) = entry else {
                 continue;
             };
+            match vanilla_path(key) {
+                "breeze_jump_target" => {
+                    self.positions_at(memory, &["value"])?;
+                    continue;
+                }
+                "home"
+                | "job_site"
+                | "potential_job_site"
+                | "meeting_point"
+                | "liked_noteblock"
+                | "secondary_job_site"
+                | "sniffer_explored_positions"
+                | "visited_block_positions"
+                | "unreachable_transport_block_positions" => {}
+                _ => continue,
+            }
             match memory.get_mut("value") {
                 Some(Value::Compound(target)) => self.global(target, "pos", "dimension")?,
                 Some(Value::List(targets)) => {
@@ -367,7 +371,7 @@ impl Offset<'_> {
         if let [Some(Value::String(name)), Some(Value::Compound(data))] =
             parent.get_disjoint_mut(keys)
         {
-            let name = name.strip_prefix("minecraft:").unwrap_or(name);
+            let name = vanilla_path(name);
             self.entity_data(data, depth, Some(name))?;
         }
         Ok(())
@@ -474,28 +478,33 @@ impl Offset<'_> {
             }
         }
         if let Some(parts) = child(item, "components") {
-            if compass {
-                // 24w09a stored the global position directly. From 24w10a
-                // onward an unbound tracker can omit its target entirely.
-                if let Some(target) = child(parts, "minecraft:lodestone_target") {
-                    self.global(target, "pos", "dimension")?;
+            for (key, value) in parts {
+                match (vanilla_path(key), value) {
+                    // 24w09a stored the position directly. Later versions
+                    // can also have an unbound tracker without a target.
+                    ("lodestone_target", Value::Compound(target)) if compass => {
+                        self.global(target, "pos", "dimension")?;
+                    }
+                    ("lodestone_tracker", Value::Compound(tracker)) if compass => {
+                        if let Some(target) = child(tracker, "target") {
+                            self.global(target, "pos", "dimension")?;
+                        }
+                    }
+                    ("container", entries) => {
+                        super::each_entry(key, entries, |slot| {
+                            self.item_at(slot, "item", depth + 1)
+                        })?;
+                    }
+                    ("bundle_contents" | "charged_projectiles", entries) => {
+                        super::each_entry(key, entries, |stack| self.item(stack, depth + 1))?;
+                    }
+                    ("food", Value::Compound(food)) => {
+                        self.item_at(food, "using_converts_to", depth + 1)?;
+                    }
+                    ("use_remainder", Value::Compound(stack)) => self.item(stack, depth + 1)?,
+                    _ => {}
                 }
-                if let Some(target) = child(parts, "minecraft:lodestone_tracker")
-                    .and_then(|tracker| child(tracker, "target"))
-                {
-                    self.global(target, "pos", "dimension")?;
-                }
             }
-            each(parts, "minecraft:container", |slot| {
-                self.item_at(slot, "item", depth + 1)
-            })?;
-            for key in ["minecraft:bundle_contents", "minecraft:charged_projectiles"] {
-                each(parts, key, |stack| self.item(stack, depth + 1))?;
-            }
-            if let Some(food) = child(parts, "minecraft:food") {
-                self.item_at(food, "using_converts_to", depth + 1)?;
-            }
-            self.item_at(parts, "minecraft:use_remainder", depth + 1)?;
         }
         Ok(())
     }

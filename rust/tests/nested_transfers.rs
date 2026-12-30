@@ -255,6 +255,67 @@ fn overflow_in_a_nested_target_rolls_back_the_whole_paste() -> Result<()> {
 }
 
 #[test]
+fn short_registry_names_follow_their_targets_without_renaming_keys() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let base = temp.path().join("destination");
+    let entities = |cx: i32, cz: i32, to: Option<&str>| {
+        let (x, z) = (cx * 16 + 3, cz * 16 + 8);
+        let target =
+            |original: &'static str| nbt!({"pos":[I;x,74,z],"dimension":to.unwrap_or(original)});
+        let other = nbt!({"pos":[I;3,74,8],"dimension":"mod:overworld"});
+        let outside = nbt!({"pos":[I;3,74,8],"dimension":"overworld"});
+        nbt!({"DataVersion":5141,"Position":[I;cx,cz],"Entities":[{
+            "id":"minecraft:villager","Pos":[x as f64,74.,z as f64],
+            "Brain":{"memories":{
+                "home":{"value":target("minecraft:overworld"),"ttl":55i64},
+                ":meeting_point":{"value":target("overworld")},
+                "minecraft:job_site":{"value":target(":overworld")},
+                "secondary_job_site":{"value":[target("overworld"),other.clone()]},
+                "potential_job_site":{"value":other},
+                "mod:home":{"value":outside.clone()}
+            }},
+            "Inventory":[{"id":"bundle","components":{
+                "bundle_contents":[{"id":":compass","components":{
+                    ":lodestone_tracker":{"target":target("overworld")},
+                    "mod:lodestone_tracker":{"target":outside.clone()},
+                    "custom_data":{"lodestone_tracker":{"target":outside.clone()}}
+                }}],
+                "mod:bundle_contents":[{"id":"compass","components":{"lodestone_tracker":{"target":outside}}}]
+            }}]
+        }]})
+    };
+    write(&src, "region", nbt!({"DataVersion":5141,"xPos":0,"zPos":0}))?;
+    write(&src, "entities", entities(0, 0, None))?;
+    let source = World::open(&src)?;
+    fs::create_dir_all(base.join("region"))?;
+    fs::create_dir_all(base.join("DIM-1/region"))?;
+    for (folder, to) in [("", None), ("DIM-1", Some("minecraft:the_nether"))] {
+        let out = temp.path().join(format!("copy{folder}"));
+        let world = World::open_dimension(&base, to)?;
+        apply(
+            &world,
+            &one(),
+            Edit::Paste {
+                structure_links: None,
+                source: &source,
+                overwrite: false,
+                offset: (2, -3),
+                destination: None,
+                sections: None,
+            },
+            &out,
+        )?;
+        assert_eq!(
+            read(&out.join(folder), "entities", 2, -3)?,
+            entities(2, -3, to)
+        );
+    }
+    assert_eq!(read(&src, "entities", 0, 0)?, entities(0, 0, None));
+    Ok(())
+}
+
+#[test]
 fn standalone_dimension_inputs_translate_only_matching_references() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let base = temp.path().join("world");

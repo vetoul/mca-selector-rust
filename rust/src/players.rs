@@ -52,7 +52,7 @@ struct Respawn {
 
 fn matches_dimension(tag: &Value, dimension: &str) -> bool {
     match tag {
-        Value::String(s) => s == dimension,
+        Value::String(s) => crate::resource_id::same_dimension(s, dimension),
         Value::Int(i) => {
             if let Some(number) = crate::world::legacy_number(dimension) {
                 // Reserve vanilla IDs and avoid matching a second folder
@@ -63,10 +63,8 @@ fn matches_dimension(tag: &Value, dimension: &str) -> bool {
             }
             dimension.parse::<i32>().ok() == Some(*i)
                 || matches!(
-                    (*i, dimension),
-                    (0, "minecraft:overworld")
-                        | (-1, "minecraft:the_nether")
-                        | (1, "minecraft:the_end")
+                    (*i, crate::resource_id::vanilla_path(dimension)),
+                    (0, "overworld") | (-1, "the_nether") | (1, "the_end")
                 )
         }
         _ => false,
@@ -91,7 +89,7 @@ impl Player {
         // Before dimension-qualified spawn points, beds implied the Overworld.
         let matches = match &self.SpawnDimension {
             Some(d) => matches_dimension(d, dim),
-            None => matches!(dim, "minecraft:overworld" | "0"),
+            None => dim == "0" || crate::resource_id::same_dimension("minecraft:overworld", dim),
         };
         matches.then_some((self.SpawnX?, self.SpawnZ?))
     }
