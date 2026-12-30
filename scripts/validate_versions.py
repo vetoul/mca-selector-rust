@@ -120,6 +120,35 @@ def verify_tints(src, raw, x, z, scope, rust, java, images):
     print("117 custom-height pixels differ. All three biome controls match all 256 pixels.")
 
 
+def check_missing_biomes(root, raw, damaged, x, z, rust):
+    # Keep WORLD_SURFACE as evidence of the original bottom. The missing
+    # ocean floor must be rebuilt with the same origin and packing width.
+    source = root / "missing-biomes"
+    (source / REGION).parent.mkdir(parents=True)
+    chunk = nbt.File.parse(io.BytesIO(damaged))
+    del chunk["Level"]["Biomes"]
+    buf = io.BytesIO()
+    chunk.write(buf)
+    before = fixture(buf.getvalue(), x, z)
+    (source / REGION).write_bytes(before)
+    expected = nbt.File.parse(io.BytesIO(raw))
+    level = expected["Level"]
+    size = len(level.pop("Biomes"))
+    assert "yPos" not in level and size == 64 * len(level["PostProcessing"])
+    for force in (False, True):
+        dest = root / ("created-grid" if force else "kept-absent")
+        args = [*rust, "-m", "change", "-w", source, "-o", dest, "--fields", "Biome=desert,FixHeightmaps=true"]
+        if force:
+            args.append("--force")
+            level["Biomes"] = nbt.IntArray(np.full(size, 2, dtype=np.int32))
+        run(*args)
+        (slot, stamp, saved), = records(dest / REGION)
+        assert slot == x + 32 * z and int.from_bytes(stamp, "big") == 1700000000
+        assert canonical(parse(saved)) == canonical(expected), (size, force)
+        assert (source / REGION).read_bytes() == before
+    print(f"Restored heightmaps with {size} biome cells missing and with forced creation")
+
+
 def check_heightmaps(src, raw, x, z, rust, *, shifted=False):
     expected = nbt.File.parse(io.BytesIO(raw))
     level = expected.get("Level", expected)
@@ -146,6 +175,8 @@ def check_heightmaps(src, raw, x, z, rust, *, shifted=False):
     assert slot == x + 32 * z and int.from_bytes(timestamp, "big") == 1700000000
     assert canonical(parse(payload)) == canonical(expected), "height repair changed unrelated tags"
     print("Verified pristine chunk record and restored a damaged heightmap")
+    if expected["DataVersion"] in (2724, 2730):
+        check_missing_biomes(root, raw, buf.getvalue(), x, z, rust)
     if not shifted and len(level.get("Biomes", [])) != 2560:
         return
     # One conflicting column must prevent guessing a grid offset, even
