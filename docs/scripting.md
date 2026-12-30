@@ -94,6 +94,25 @@ Preview 20 preserves these bits. In Preview 19 and earlier, a Groovy edit can al
 
 For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. For scripts using Groovy libraries, shared state or nonempty lifecycle hooks, see [Trusted Groovy scripts](#trusted-groovy-scripts). Native scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per script invocation across all layers of a chunk.
 
+### Chunk coordinates
+
+A native script can use `Point2i` to select chunks by their centers in block coordinates. This example selects a rectangle around block (−40, 24).
+
+```groovy
+import net.querz.mcaselector.io.mca.ChunkData;
+import net.querz.mcaselector.util.point.Point2i;
+
+boolean filter(ChunkData data) {
+    def center = data.location().chunkToBlock().add(8);
+    def distance = center.sub(new Point2i(-40, 24)).abs();
+    return distance.getX() <= 64 && distance.getZ() <= 72;
+}
+```
+
+Use `new Point2i()` for the origin or `new Point2i(x, z)` for a pair of signed 32-bit integers. The methods `add`, `sub`, `mul`, `div` and `mod` accept a point, one integer for both axes or two integers. They return a new point. Integer division rounds toward zero. For negative coordinates, use `blockToChunk()` or `chunkToRegion()` to round down. The native engine also supports `and`, `shiftLeft`, `shiftRight`, `abs` and point equality. Use trusted Groovy for mutable points, single-argument constructors and floating-point arithmetic.
+
+### Region callbacks
+
 The standalone filter and change templates support the [region callback](https://github.com/Querz/mcaselector/wiki/Chunk-Filter#boolean-matchesregionint-x-int-z) documented after Java 2.9. The callback receives signed **region** coordinates. Each region spans 32 × 32 chunks. In this example it runs the chunk filter only west of region X zero.
 
 ```groovy

@@ -85,7 +85,9 @@ pub(super) fn parse(text: &str, purpose: Option<Purpose>) -> Result<Template<'_>
         ensure!(
             matches!(
                 line.trim(),
-                "import net.querz.nbt.*" | "import net.querz.mcaselector.io.mca.ChunkData"
+                "import net.querz.nbt.*"
+                    | "import net.querz.mcaselector.io.mca.ChunkData"
+                    | "import net.querz.mcaselector.util.point.Point2i"
             ),
             "Unsupported script import"
         );
@@ -187,6 +189,17 @@ fn scalar_word(name: &str) -> bool {
             | "regionToChunk"
             | "blockToRegion"
             | "regionToBlock"
+            | "Point2i"
+            | "add"
+            | "sub"
+            | "mul"
+            | "div"
+            | "mod"
+            | "and"
+            | "abs"
+            | "shiftLeft"
+            | "shiftRight"
+            | "equals"
     ) || super::access::scalar_getter(name)
         || name.bytes().all(|b| b.is_ascii_digit() || b == b'_')
 }
@@ -260,13 +273,15 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
             )
         };
         match name {
-            "var" | "def"
+            "var" | "def" | "Point2i"
                 if !after.is_empty() && next[after.len()..].trim_start().starts_with('=') =>
             {
                 output.push_str("let")
             }
             "null" => output.push_str("()"),
-            "new" if class(after) && next[after.len()..].trim_start().starts_with('(') => (),
+            "new"
+                if (class(after) || after == "Point2i")
+                    && next[after.len()..].trim_start().starts_with('(') => {}
             t if class(t)
                 && rest
                     .strip_prefix(".valueOf")
@@ -297,6 +312,7 @@ mod tests {
             r#"region.getLongOrDefault("sections", -1) == -1"#,
             r#"x + z - entities.getInt("offset") + poi.getByte("count")"#,
             r#"region.getString("getList") == "region""#,
+            "data.location().chunkToBlock().add(8).sub(32, 16).abs().getX() <= 64",
         ] {
             assert!(native_body(body)?.scalar_reads, "{body}");
         }

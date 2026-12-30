@@ -23,6 +23,9 @@ pub use replace::{replace_file, script_path};
 mod access;
 #[path = "script_arrays.rs"]
 mod arrays;
+#[path = "script_location.rs"]
+mod location;
+use location::Location;
 #[path = "script_template.rs"]
 mod template;
 pub(crate) use template::Purpose;
@@ -274,42 +277,6 @@ struct Chunk {
     layers: [Dynamic; 3],
     location: Location,
     selected: bool,
-}
-
-/// Java Point2i coordinates are signed 32-bit values. Division by a
-/// power of two rounds toward negative infinity, including west of zero.
-#[derive(Clone, Copy)]
-struct Location(i32, i32);
-
-impl Location {
-    fn relative(self) -> Self {
-        Self(self.0 & 31, self.1 & 31)
-    }
-    fn register(engine: &mut Engine) {
-        engine
-            .register_type_with_name::<Self>("Point2i")
-            .register_fn("location", |data: &mut Chunk| data.location)
-            .register_fn("getX", |p: &mut Self| i64::from(p.0))
-            .register_fn("getZ", |p: &mut Self| i64::from(p.1))
-            .register_fn("asLong", |p: &mut Self| {
-                (i64::from(p.0) << 32) | i64::from(p.1 as u32)
-            })
-            .register_fn("asRelativeChunk", |p: &mut Self| p.relative())
-            .register_fn("asChunkIndex", |p: &mut Self| {
-                let Self(x, z) = p.relative();
-                i64::from(z * 32 + x)
-            });
-        for (smaller, larger, shift) in [
-            ("chunkToBlock", "blockToChunk", 4),
-            ("regionToChunk", "chunkToRegion", 5),
-            ("regionToBlock", "blockToRegion", 9),
-        ] {
-            engine.register_fn(smaller, move |p: &mut Self| {
-                Self(p.0 << shift, p.1 << shift)
-            });
-            engine.register_fn(larger, move |p: &mut Self| Self(p.0 >> shift, p.1 >> shift));
-        }
-    }
 }
 
 #[derive(Debug)]

@@ -65,6 +65,7 @@ fn script_filters_visit_empty_slots_without_expanding_edits() -> Result<()> {
         r#"Custom != "return region.getInt(\"old\") == 42""#,
         "Script: data.region() == null",
         "Script: data.location().getX() == 27 && data.location().getZ() == 19",
+        "Script: data.location().chunkToBlock().add(8).equals(Point2i(440, 312))",
         "Script: x == 27 && z == 19",
     ] {
         let q = Query::parse(filter)?;
@@ -358,6 +359,70 @@ fn script_changes_are_typed_isolated_and_verified() -> Result<()> {
         r#"poi.getCompound("Sections").getCompound("2").getBoolean("Valid")"#
     )?);
     assert_eq!(get(&load(&w.root, "region")?, "old"), Some(&Value::Int(42)));
+    Ok(())
+}
+
+#[test]
+fn native_point_operations_match_signed_java_coordinates() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = create(tmp.path())?;
+    let q = Query::parse(
+        r#"Script:
+        import net.querz.mcaselector.util.point.Point2i;
+        import net.querz.mcaselector.io.mca.ChunkData;
+        boolean matchesRegion(int x, int z) {
+            return new Point2i(x, z).equals(new Point2i());
+        }
+        boolean filter(ChunkData data) {
+            Point2i a = data.location().sub(9, 17);
+            def b = new Point2i(2, -3);
+            return a.div(b) == new Point2i(-4, 5)
+                && a.mod(4, -3) == new Point2i(-1, -2)
+                && a.shiftRight(33).equals(new Point2i(-5, -9))
+                && a.shiftLeft(-31) == a.mul(2)
+                && a.and(31) == a.asRelativeChunk()
+                && a.abs().x == 9 && a.clone().z == -17
+                && a.add(b).sub(b) == a && a != b
+                && a.hashCode() == 665 && a.toString() == "<-9, -17>"
+                && data.location() == new Point2i();
+        }"#,
+    )?;
+    assert!(q.run(&world, None)?.contains(0, 0));
+    for expression in [
+        "Point2i(2147483647, -2147483648).add(1, -1) == Point2i(-2147483648, 2147483647)",
+        "Point2i(-2147483648, 9).div(-1) == Point2i(-2147483648, -9)",
+        "Point2i(-2147483648, -5).abs().x == -2147483648",
+        "Point2i(-2147483648, -5).mod(-1) == Point2i()",
+    ] {
+        assert!(filter(&world, expression)?, "{expression}");
+    }
+    Ok(())
+}
+
+#[test]
+fn point_errors_abort_staged_edits_without_touching_the_source() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let w = create(&src)?;
+    let path = src.join("region/r.0.0.mca");
+    let original = fs::read(&path)?;
+    let out = tmp.path().join("copy");
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    for (expr, message) in [
+        ("data.location().div(2, 0)", "division by zero"),
+        ("data.location().mod(Point2i(0, 1))", "remainder by zero"),
+        ("Point2i(2147483648, 0)", "outside signed 32-bit range"),
+    ] {
+        let changes = Changes::parse(
+            &format!(r#"Script: region.remove("old"); region.putInt("answer", {expr}.getX());"#),
+            false,
+        )?;
+        let err = apply(&w, &selected, Edit::Change(&changes), &out).unwrap_err();
+        assert!(format!("{err:#}").contains(message), "{err:#}");
+        assert!(!out.exists());
+        assert_eq!(fs::read(&path)?, original);
+    }
     Ok(())
 }
 

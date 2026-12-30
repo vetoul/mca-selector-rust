@@ -47,13 +47,40 @@ def rows(path):
     return result
 
 
-def check_region_hook(rust, root, imports):
+def check_locations(tools, root, imports, src):
+    script = root / "chunk centers.groovy"
+    script.write_text(imports + """import net.querz.mcaselector.util.point.Point2i;
+boolean filter(ChunkData data) {
+    Point2i chunk = data.location();
+    def center = chunk.chunkToBlock().add(8);
+    def delta = center.sub(new Point2i(-40, 24)).abs();
+    return center.shiftRight(4).equals(chunk) && chunk.shiftLeft(4).add(8, 8) == center &&
+        delta.getX() <= 64 && delta.getZ() <= 72 &&
+        chunk.mul(3).div(3).mod(5).getX() < 0 &&
+        chunk.and(31).equals(chunk.asRelativeChunk());
+}
+""", encoding="utf-8")
+    # Java remainder keeps the dividend's sign. Only negative nonmultiples
+    # of five match the last X condition.
+    expected = {f"{x // 32};{z // 32};{x};{z}" for x in range(-32, 0) for z in range(-32, 32)
+                if abs(16 * x + 48) <= 64 and abs(16 * z - 16) <= 72 and x % 5 != 0}
+    for index, cmd in enumerate(tools):
+        output = root / f"centers-{index}.csv"
+        run(*cmd, "-m", "select", "-w", src, "--script", script, "-o", output, "--process-threads", "1")
+        lines = output.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == len(expected) and set(lines) == expected, (cmd[0], lines[:4])
+    print(f"Chunk centers selected {len(expected)} expected positions across the Z boundary")
+
+
+def check_region_hook(tools, root, imports):
+    rust = tools[0]
     # matchesRegion is documented by upstream after 2.9. Use nbtlib to
     # check this case separately from that release's script comparisons.
     src, dst = root / "four", root / "gated"
     run(*rust, "-m", "fixture", "--side", "2", "-o", src)
     originals = {p.relative_to(src): p.read_bytes() for p in (src / "region").glob("*.mca")}
     assert len(originals) == 4
+    check_locations(tools, root, imports, src)
     chosen = Path("region/r.-1.0.mca")
     hook = """
 void before() {}
@@ -123,7 +150,7 @@ def main():
             ('region.getList("sections").get(0).getCompound("biomes").getList("palette").size() > 0', all_),
         ]
         imports = "import net.querz.mcaselector.io.mca.ChunkData;\nimport net.querz.nbt.*;\n"
-        check_region_hook(rust, root, imports)
+        check_region_hook(tools, root, imports)
         script = root / "short visits.groovy"
         script.write_text(imports + """void before() {}
 boolean filter(ChunkData data) {
@@ -136,6 +163,7 @@ void after() {}
 void apply(ChunkData data) {
     if (data.selected() && data.location().getZ() == data.region().getData().getInt("zPos")) {
         data.region().getData().putLong("InhabitedTime", 12345);
+        data.region().getData().putLong("Center", data.location().chunkToBlock().add(8).asLong());
     }
 }
 void after() {}
@@ -179,6 +207,8 @@ void after() {}
                 assert type(new["InhabitedTime"]) is nbtlib.Long
                 assert new.pop("InhabitedTime") == 12345
                 old.pop("InhabitedTime")
+                assert type(new["Center"]) is nbtlib.Long
+                assert new.pop("Center") == ((16 * (i % 32) + 8) << 32) | (16 * (i // 32) + 8)
                 assert canonical(old) == canonical(new), (label, i)
             assert seen == all_
             print(f"{label} typed changes verified for {len(seen)} chunks, {reencoded} unselected payloads re-encoded", flush=True)
