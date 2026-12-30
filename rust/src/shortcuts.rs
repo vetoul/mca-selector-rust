@@ -118,6 +118,141 @@ pub(super) fn shortcut(key: &str, shift: bool, java: bool, mode: Combine) -> Opt
 mod tests {
     use super::*;
 
+    fn java_map(
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, Entity<Studio>, &mut VisualTestContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("world");
+        mca_selector::fixture::generate(&path, 1, false).unwrap();
+        let world = Arc::new(World::open(&path).unwrap());
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut s = Studio::empty(None, win, cx);
+            s.world = Some(world);
+            s.pending.insert((s.epoch, Region(0, 0)));
+            s.map.java_keys = true;
+            let mut selection = Selection::default();
+            selection.set(1, 2, true);
+            s.change(selection);
+            s
+        });
+        (temp, view, cx)
+    }
+
+    #[gpui::test]
+    fn java_navigation_keeps_the_selection_and_each_grid_independent(cx: &mut TestAppContext) {
+        use map_controls::Section;
+        let (_temp, view, cx) = java_map(cx);
+        let state = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.count, 1);
+                assert!(s.selected.contains(1, 2));
+                (s.grid.chunks, s.grid.regions, s.map.structures)
+            })
+        };
+        let (chunks, regions, markers) = state(cx);
+        cx.simulate_keystrokes("ctrl-t");
+        assert_eq!(state(cx), (!chunks, regions, markers));
+        cx.simulate_keystrokes("ctrl-r");
+        assert_eq!(state(cx), (!chunks, !regions, markers));
+        cx.simulate_keystrokes("ctrl-y");
+        assert_eq!(state(cx), (!chunks, !regions, !markers));
+        cx.simulate_keystrokes("ctrl-,");
+        view.read_with(cx, |s, _| {
+            assert!(s.map.open && s.map.section == Section::World)
+        });
+        cx.simulate_keystrokes("e");
+        view.read_with(cx, |s, _| {
+            assert!(s.map.open && s.map.section == Section::Style)
+        });
+        cx.simulate_keystrokes("ctrl-g");
+        cx.simulate_input("c -1 3");
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |s, _| {
+            assert!(s.map.open && s.map.section == Section::Map);
+            assert_eq!((s.camera.x, s.camera.z), (-0.5, 3.5));
+        });
+        cx.simulate_keystrokes("ctrl-=");
+        view.read_with(cx, |s, _| assert!(s.camera.scale > 16.));
+        cx.simulate_keystrokes("ctrl-0");
+        view.read_with(cx, |s, _| assert_eq!(s.camera.scale, 16.));
+        cx.simulate_keystrokes("ctrl-y ctrl-t ctrl-r");
+        assert_eq!(state(cx), (chunks, regions, markers));
+    }
+
+    #[gpui::test]
+    fn java_panel_shortcuts_route_edits_before_selection_commands(cx: &mut TestAppContext) {
+        let (_temp, view, cx) = java_map(cx);
+        for (key, field) in [
+            ("ctrl-f", Field::Query),
+            ("ctrl-n", Field::Changes),
+            ("ctrl-h", Field::Low),
+        ] {
+            cx.simulate_keystrokes(key);
+            view.read_with(cx, |s, _| {
+                assert!(
+                    s.editing.as_ref().is_some_and(|e| e.field == field),
+                    "{key}"
+                );
+            });
+            cx.simulate_keystrokes("ctrl-a escape");
+            view.read_with(cx, |s, _| {
+                assert!(s.editing.is_none());
+                assert_eq!(s.count, 1);
+            });
+        }
+        cx.simulate_keystrokes("ctrl-shift-u");
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, 1023);
+            assert!(!s.selected.inverted && !s.selected.contains(1, 2));
+        });
+        cx.simulate_keystrokes("ctrl-u");
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, 1);
+            assert!(s.selected.inverted && s.selected.contains(1, 2));
+        });
+        cx.simulate_keystrokes("ctrl-l");
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, 0);
+            assert!(!s.selected.inverted && s.selected.regions.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn java_overlay_shortcuts_skip_disabled_ranges_and_return_to_terrain(cx: &mut TestAppContext) {
+        use mca_selector::overlay::{Metric, Overlay};
+        let (_temp, view, cx) = java_map(cx);
+        view.update(cx, |s, _| {
+            // Each preset invalidates the terrain. Stay in the overview so
+            // Rayon workers cannot race GPUI's single-threaded test clock.
+            s.camera.scale = viewport::TERRAIN_SCALE / 2.;
+            for high in ["1 hour", "2 hours", "3 hours"] {
+                s.map.high = high.into();
+                s.map.remember().unwrap();
+            }
+            s.map.presets.toggle(1);
+            s.map
+                .install(Overlay::preset(Metric::Blocks), "stone".into());
+            s.map.remember().unwrap();
+            s.map.active = false;
+        });
+        cx.simulate_keystrokes("n");
+        view.read_with(cx, |s, _| {
+            assert!(s.map.active && s.map.overlay.high == 72000)
+        });
+        cx.simulate_keystrokes("o");
+        view.read_with(cx, |s, _| assert_eq!(s.map.overlay.high, 216000));
+        cx.simulate_keystrokes("n");
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.map.overlay.metric, Metric::Blocks);
+            assert_eq!(s.map.data, "stone");
+        });
+        cx.simulate_keystrokes("n o");
+        view.read_with(cx, |s, _| {
+            assert!(!s.map.active);
+            assert_eq!(s.count, 1);
+        });
+    }
+
     #[gpui::test]
     fn chooser_arrival_releases_hidden_text_input(cx: &mut TestAppContext) {
         use mca_selector::{query::Progress, tiles::PngBounds, world::DimensionList};
