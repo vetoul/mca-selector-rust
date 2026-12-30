@@ -2,12 +2,17 @@
 
 Use a Windows release CLI, its predecessor and the original 2.9 JAR. Requires
 Python 3.10+, nbtlib and NumPy. All decoding and comparisons run outside the timer.
+
+For --mixed use fastanvil/resources/1.12.chunk from the pinned FastNBT checkout
+in validate_versions.py. Compare --regions 16 --process-threads 1 with
+--regions 16 --process-threads 4, using a new CSV for each run.
 """
 import argparse
 from collections import defaultdict
 import csv
+import os
 import struct
-from hashlib import sha256
+from hashlib import sha1, sha256
 from io import BytesIO
 from itertools import permutations
 from pathlib import Path
@@ -19,10 +24,11 @@ import numpy as np
 
 from benchmark_import import java_runtime
 from benchmark_layer_edits import timed
+from legacy_fixture import write_region
 from validate_anvil import parse, records
 from validate_mcworldlib import decode, indices, sample, slots
 from validate_scripts import canonical
-from validate_versions import fixture
+from validate_versions import BLOBS, fixture
 from verify_optional import JAVA_SHA256
 
 
@@ -244,17 +250,98 @@ class NumericEdit:
         assert count == self.count
 
 
-def run_edit(workload, program, *, in_place=False):
+class MixedEdit:
+    """Real 1.12 terrain with a tall plant in just one of its five sections."""
+
+    def __init__(self, path, regions):
+        raw = path.read_bytes()
+        if sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest() != BLOBS["fastanvil/resources/1.12.chunk"]:
+            raise ValueError("Expected the pinned FastAnvil 1.12.chunk")
+        off_x = raw.index(b"\x03\x00\x04xPos") + 7
+        off_z = raw.index(b"\x03\x00\x04zPos") + 7
+        axis = range(-2, 2) if regions == 16 else range(1)
+        self.payloads = {}
+        with TemporaryDirectory() as tmp:
+            for rx in axis:
+                for rz in axis:
+                    name = f"r.{rx}.{rz}.mca"
+                    file = Path(tmp) / name
+                    write_region(file, raw, rx, rz, off_x, off_z)
+                    self.payloads[name] = (rx, rz, file.read_bytes())
+        self.description = f"{regions * 1024:,} mixed 1.12 chunks"
+        self.expected = self.reference(raw)
+
+    @staticmethod
+    def reference(raw):
+        doc = nbt.File.parse(BytesIO(raw))
+        level = doc["Level"]
+        assert (level["xPos"], level["zPos"]) == (0, 7)
+        stone = lilacs = 0
+        for section in level["Sections"]:
+            blocks = section["Blocks"].copy()
+            data = section["Data"].copy()
+            # An even index uses the low nibble. Only plain stone and
+            # lilac bases change. Upper halves keep their original metadata.
+            for i, block in enumerate(blocks.tobytes()):
+                k, half = divmod(i, 2)
+                shift = 4 * half
+                meta = (int(data[k]) >> shift) & 15
+                if block == 1 and meta == 0:
+                    blocks[i] = 3
+                    stone += 1
+                elif block == 175 and meta == 1:
+                    data[k] = int(data[k]) | (4 << shift)
+                    lilacs += 1
+                assert block != 54  # No chests in this sample.
+            section["Blocks"], section["Data"] = blocks, data
+            del section["BlockLight"], section["SkyLight"]
+        assert (stone, lilacs) == (12723, 1)
+        # Both editors invalidate lighting. Only Java writes a zero long.
+        del level["LightPopulated"]
+        rust = canonical(doc)
+        level["LightPopulated"] = nbt.Long(0)
+        return {"rust": rust, "java": canonical(doc)}
+
+    def stage(self, world):
+        folder = world / "region"
+        folder.mkdir(parents=True)
+        for name, (_, _, payload) in self.payloads.items():
+            (folder / name).write_bytes(payload)
+        return ["--fields", 'ReplaceBlocks="stone=dirt,lilac=peony,chest=trapped_chest"']
+
+    def verify(self, world, dest):
+        expected = self.expected["java" if world == dest else "rust"]
+        assert {p.name for p in (dest / "region").glob("*.mca")} == self.payloads.keys()
+        for name, (rx, rz, payload) in self.payloads.items():
+            if world != dest:
+                assert (world / "region" / name).read_bytes() == payload
+            count = 0
+            for slot, timestamp, raw in records(dest / "region" / name):
+                assert slot == count and int.from_bytes(timestamp, "big") == 1700000000
+                doc = parse(raw)
+                level = doc["Level"]
+                assert isinstance(level["xPos"], nbt.Int) and isinstance(level["zPos"], nbt.Int)
+                assert (level["xPos"], level["zPos"]) == (32 * rx + slot % 32, 32 * rz + slot // 32)
+                level["xPos"], level["zPos"] = nbt.Int(0), nbt.Int(7)
+                assert canonical(doc) == expected, (name, slot)
+                count += 1
+            assert count == 1024
+
+
+def run_edit(workload, program, *, in_place=False, workers=1):
     with TemporaryDirectory(prefix="MCA writes ") as tmp:
         root = Path(tmp)
         world = root / "source"
         flags = workload.stage(world)
         dest = world if in_place else root / "output"
         cmd = [*program, "-m", "change", "-w", world, *flags,
-               "--process-threads", "1", "--write-threads", "1"]
+               "--process-threads", str(workers), "--write-threads", "1"]
         if world != dest:
             cmd.extend(["-o", dest])
-        result = timed(cmd, root, timeout=300)
+        env = dict(os.environ, APPDATA=tmp, LOCALAPPDATA=tmp, RAYON_NUM_THREADS=str(workers))
+        options = env.get("JDK_JAVA_OPTIONS", "")
+        env["JDK_JAVA_OPTIONS"] = f'{options} -DlogDir="{tmp}" -Duser.home="{tmp}" -Djava.awt.headless=true'
+        result = timed(cmd, root, timeout=300, env=env)
         workload.verify(world, dest)
         return result
 
@@ -268,6 +355,8 @@ def compare(args):
                 "java": [java_runtime(), "-Xmx2g", "-jar", jar]}
     if args.large_arrays:
         workload = LargeArrays()
+    elif args.mixed:
+        workload = MixedEdit(args.mixed, args.regions)
     elif args.numeric:
         workload = NumericEdit()
         with TemporaryDirectory() as tmp:
@@ -277,7 +366,7 @@ def compare(args):
     elif args.extended_sample:
         workload = OreSwap(args.extended_sample, full=True)
         for name in ("current", "previous"):
-            run_edit(workload, programs[name])
+            run_edit(workload, programs[name], workers=args.process_threads)
             print(f"{name} verified all 964 chunks including dry glow lichen", flush=True)
         print(f"Timing 962 chunks. Java 2.9 changes motion heights in {sorted(DRY_LICHEN)}.")
         workload.restrict_to_matching_heights()
@@ -286,11 +375,12 @@ def compare(args):
     samples = defaultdict(list)
     with args.csv.open("x", encoding="utf8", newline="") as log:
         writer = csv.writer(log)
-        writer.writerow(["trial", "order", "engine", "ms", "peak_MiB", "verified"])
+        writer.writerow(["trial", "order", "engine", "ms", "peak_MiB", "verified", "workers"])
         for trial, order in enumerate([tuple(programs), *permutations(programs)]):
             for i, name in enumerate(order):
-                ms, peak = run_edit(workload, programs[name], in_place=name == "java")
-                writer.writerow([trial, i, name, round(ms, 3), peak, workload.description])
+                ms, peak = run_edit(workload, programs[name], in_place=name == "java",
+                                    workers=args.process_threads)
+                writer.writerow([trial, i, name, round(ms, 3), peak, workload.description, args.process_threads])
                 log.flush()
                 print(f"{trial} {name} {ms:.2f} ms, {workload.description} verified", flush=True)
                 if trial:
@@ -302,7 +392,7 @@ def compare(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cli", type=Path)
     parser.add_argument("previous", type=Path)
     parser.add_argument("jar", type=Path)
@@ -312,7 +402,15 @@ if __name__ == "__main__":
                       help="Verify all 964 ore chunks with Rust, then time 962 with matching heights")
     mode.add_argument("--large-arrays", action="store_true", help="Generate one large chunk")
     mode.add_argument("--numeric", action="store_true", help="Replace repeaters in 512 generated 1.12 chunks")
+    mode.add_argument("--mixed", type=Path, help="Pinned FastAnvil 1.12.chunk for mixed terrain and plant edits")
+    parser.add_argument("--regions", type=int, default=1, choices=(1, 16), help="Region count for --mixed")
+    parser.add_argument("--process-threads", type=int, default=1, help="Processing workers per program (default 1)")
     parser.add_argument("csv", type=Path, help="New CSV file. Trial zero is the warmup")
     if not __debug__:
         parser.error("Keep Python assertions enabled")
-    compare(parser.parse_args())
+    options = parser.parse_args()
+    if options.regions != 1 and not options.mixed:
+        parser.error("--regions requires --mixed")
+    if not 1 <= options.process_threads <= 128:
+        parser.error("--process-threads must be between 1 and 128")
+    compare(options)
