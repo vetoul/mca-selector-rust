@@ -33,24 +33,28 @@ def write_region(path, source, rx, rz, off_x, off_z):
         output.write(header)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("chunk", type=Path, help="FastAnvil resources/1.12.chunk")
-    parser.add_argument("output", type=Path, help="new directory for the generated regions")
-    args = parser.parse_args()
-    source = args.chunk.read_bytes()
+def generate(chunk, output):
+    source = chunk.read_bytes()
     digest = hashlib.sha1(f"blob {len(source)}\0".encode() + source).hexdigest()
     if digest != BLOBS["fastanvil/resources/1.12.chunk"]:
         raise ValueError("Expected the pinned FastAnvil 1.12 sample")
     # The pinned input has exactly one integer tag of each name.
     off_x = source.index(b"\x03\x00\x04xPos") + 7
     off_z = source.index(b"\x03\x00\x04zPos") + 7
-    args.output.mkdir(parents=True)
-    region = args.output / "region"
+    output.mkdir(parents=True)
+    region = output / "region"
     region.mkdir()
     for rx in (-1, 0):
         for rz in (-1, 0):
             write_region(region / f"r.{rx}.{rz}.mca", source, rx, rz, off_x, off_z)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("chunk", type=Path, help="FastAnvil resources/1.12.chunk")
+    parser.add_argument("output", type=Path, help="new directory for the generated regions")
+    args = parser.parse_args()
+    generate(args.chunk, args.output)
 
 
 if __name__ == "__main__":

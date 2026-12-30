@@ -72,6 +72,26 @@ python scripts/benchmark_counts.py $previous $current target/terrain12 --terrain
 python scripts/benchmark_counts.py $previous $current $entities --jar $jar --runs 6
 ```
 
+### Block counts on Minecraft 1.12 terrain
+
+For compatible single-ID counts, the editor skips sections without that ID and checks 32 blocks together. On 4,096 copies of the [FastAnvil 1.12 sample](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.12.chunk), median command time fell by 16.8–25.5% compared with [the previous build](https://github.com/vetoul/mca-selector-rust/commit/76f10f594a81cadbf19dccc739a5f43e367f434d). These results apply to this fixture. Worlds with extended IDs or blocks that need additional records use the general counter where necessary.
+
+| Block | Verified count | Previous Rust | Updated Rust | Java 2.9 |
+| --- | ---: | ---: | ---: | ---: |
+| Stone | 52,113,408 | 102.68 ms | 85.18 ms | 1,448.78 ms |
+| Iron ore | 589,824 | 101.47 ms | 80.59 ms | 1,260.62 ms |
+| Diamond block | 0 | 105.71 ms | 81.63 ms | 1,395.42 ms |
+| Oak leaves | 1,716,224 | 110.16 ms | 91.63 ms | 1,459.64 ms |
+| Lava | 1,556,480 | 109.75 ms | 81.74 ms | 1,367.71 ms |
+
+Each program used one worker, the same four regions and a fresh profile on Windows. Times include startup. After one warmup, the six measured runs covered all launch orders. Java used the desktop sum API on JDK 24 with a 512 MiB heap limit. Median peak working sets ranged from 13.03 to 13.04 MiB for the updated Rust build and from 338 to 372 MiB for Java.
+
+The script builds temporary regions from the pinned chunk, checks every block ID and metadata nibble with NumPy, and verifies the input hashes after timing.
+
+```powershell
+python scripts/benchmark_counts.py $previous $current path/to/1.12.chunk --legacy --jar $jar --runs 6
+```
+
 ## Verifying edited chunks
 
 The [current writer](https://github.com/vetoul/mca-selector-rust/commit/b7ad79ed11826e328ce2505f4232a0f24c87dd60) reads editable NBT directly into fastnbt values and unpacks aligned block indices a word at a time. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/86305e5090b25216b2fdbf27430fadc312109c51) already updates existing numeric fields in place. Both check the result before saving.

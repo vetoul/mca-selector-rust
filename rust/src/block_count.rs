@@ -3,8 +3,73 @@ use crate::{block_sections, legacy};
 use anyhow::{Result, ensure};
 use std::collections::HashSet;
 
+/// A single block ID with fixed metadata bits. For example, oak leaves
+/// match all four decay flag combinations but only one wood species.
+struct SingleId {
+    id: u8,
+    value: u8,
+    mask: u8,
+}
+
+impl SingleId {
+    fn compile(selected: &[u16; 256]) -> Option<Self> {
+        let mut ids = selected.iter().enumerate().filter(|&(_, &bits)| bits != 0);
+        let (id, &bits) = ids.next()?;
+        if ids.next().is_some() {
+            return None;
+        }
+        let first = bits.trailing_zeros() as u8;
+        let mut varying = 0u8;
+        for meta in 0..16 {
+            if bits & (1 << meta) != 0 {
+                varying |= first ^ meta;
+            }
+        }
+        // Every selected state passes the fixed-bit test. Require the
+        // reverse too: oak logs, for instance, exclude the all-bark axis.
+        if bits.count_ones() != 1 << varying.count_ones() {
+            return None;
+        }
+        // Repeat the value and mask for the even and odd nibbles.
+        Some(Self {
+            id: id as u8,
+            value: first * 0x11,
+            mask: (15 ^ varying) * 0x11,
+        })
+    }
+
+    /// Called only for validated 4096-block sections with local 8-bit IDs.
+    fn count(&self, section: &legacy::Section<'_>) -> i64 {
+        let ids: &[u8] = bytemuck::cast_slice(section.blocks);
+        if self.mask == 0 {
+            return memchr::memchr_iter(self.id, ids).count() as i64;
+        }
+        if memchr::memchr(self.id, ids).is_none() {
+            return 0;
+        }
+        // Keep the metadata in block order so the compiler can compare
+        // 32 IDs at a time. Each byte accumulates at most 4096 / 32 hits.
+        let mut hits = [0u8; 32];
+        let batches = ids.as_chunks::<32>().0;
+        let metadata = section.data.as_chunks::<16>().0;
+        for (blocks, packed) in batches.iter().zip(metadata) {
+            let mut diff = [0u8; 32];
+            for (i, &pair) in packed.iter().enumerate() {
+                let mismatch = (pair as u8 ^ self.value) & self.mask;
+                diff[2 * i] = mismatch & 15;
+                diff[2 * i + 1] = mismatch >> 4;
+            }
+            for i in 0..32 {
+                hits[i] += u8::from(((blocks[i] ^ self.id) | diff[i]) == 0);
+            }
+        }
+        hits.into_iter().map(i64::from).sum()
+    }
+}
+
 struct Numeric {
     selected: [u16; 256],
+    single: Option<SingleId>,
     tall_plants: bool,
     tiles: bool,
 }
@@ -19,6 +84,7 @@ impl Numeric {
         }
         let tiles = ids.iter().any(|n| legacy::tiles::needs_record(n));
         Self {
+            single: SingleId::compile(&selected),
             selected,
             tall_plants,
             tiles,
@@ -84,6 +150,10 @@ impl<'a> Counter<'a> {
                 if !tiles.in_section(ids)
                     && let Some(pairs) = data.local_pairs(rules.tall_plants)
                 {
+                    if let Some(single) = &rules.single {
+                        count += single.count(&data);
+                        continue;
+                    }
                     for ([lo, hi], meta) in pairs {
                         count += i64::from((selected[usize::from(lo)] >> (meta & 15)) & 1);
                         count += i64::from((selected[usize::from(hi)] >> (meta >> 4)) & 1);
@@ -126,6 +196,58 @@ impl<'a> Counter<'a> {
 mod tests {
     use super::*;
     use fastnbt::{ByteArray, LongArray, nbt};
+
+    #[test]
+    fn single_id_requires_every_combination_of_the_varying_bits() {
+        let mut selected = [0; 256];
+        let mut compiled = 0;
+        for mask in 0..=u16::MAX {
+            selected[255] = mask;
+            if let Some(rule) = SingleId::compile(&selected) {
+                compiled += 1;
+                assert_eq!(rule.id, 255);
+                for meta in 0..16u8 {
+                    let matches = ((meta * 0x11) ^ rule.value) & rule.mask == 0;
+                    assert_eq!(matches, mask & (1 << meta) != 0, "{mask:04x} {meta}");
+                }
+            }
+        }
+        // Each of four bits may be fixed to zero, fixed to one or ignored.
+        assert_eq!(compiled, 3usize.pow(4));
+        selected[0] = 1;
+        assert!(SingleId::compile(&selected).is_none());
+    }
+
+    #[test]
+    fn single_id_counts_every_lane_and_both_metadata_nibbles() -> Result<()> {
+        let mut selected = [0; 256];
+        let mut ids = [0xfeu8 as i8; 4096];
+        let mut meta = [0x99u8 as i8; 2048];
+        let mut count = |ids: &[i8], meta: &[i8], mask| -> Result<i64> {
+            selected[254] = mask;
+            let section = legacy::Section::from_arrays(ids, Some(meta), None)?;
+            Ok(SingleId::compile(&selected).unwrap().count(&section))
+        };
+        assert_eq!(count(&ids, &meta, 1 << 9)?, 4096);
+        assert_eq!(count(&ids, &meta, u16::MAX)?, 4096);
+        for (i, id) in ids.iter_mut().enumerate() {
+            if i % 7 == 0 {
+                *id = 2;
+            }
+            legacy::put_nibble(&mut meta, i, ((i + i / 32) % 16) as u16);
+        }
+        let section = legacy::Section::from_arrays(&ids, Some(&meta), None)?;
+        for mask in [1, 0x1111, 0xaaaa, 0x8000, 0x00ff, 0xffff] {
+            let expected = (0..4096)
+                .filter(|&i| {
+                    let state = section.state(i);
+                    state >> 4 == 254 && mask & (1 << (state & 15)) != 0
+                })
+                .count();
+            assert_eq!(count(&ids, &meta, mask)?, expected as i64);
+        }
+        Ok(())
+    }
 
     #[test]
     fn counts_both_nibbles_and_rejects_invalid_last_index() -> Result<()> {

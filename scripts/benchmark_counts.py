@@ -67,6 +67,28 @@ def terrain_counts(world, side):
     return {"stone": stone, "region/InhabitedTime": ticks}
 
 
+def legacy_counts(world):
+    """Read all generated 1.12 chunks independently, including both metadata nibbles."""
+    totals = np.zeros(4096, dtype=np.int64)
+    chunks = 0
+    for path in sorted((world / "region").glob("*.mca")):
+        rx, rz = map(int, path.stem.split(".")[1:])
+        for slot, _, raw in records(path):
+            level = parse(raw)["Level"]
+            assert (level["xPos"], level["zPos"]) == (32 * rx + slot % 32, 32 * rz + slot // 32)
+            for section in level["Sections"]:
+                assert "Add" not in section
+                ids = section["Blocks"].view(np.uint8).astype(np.int32)
+                meta = section["Data"].view(np.uint8)
+                totals += np.bincount(ids[::2] * 16 + (meta & 15), minlength=4096)
+                totals += np.bincount(ids[1::2] * 16 + (meta >> 4), minlength=4096)
+            chunks += 1
+    states = totals.reshape(256, 16)
+    assert chunks == 4096 and totals.sum() == 4096 * 5 * 4096 and states[1, 0] == 52_113_408
+    return {"stone": states[1, 0], "iron_ore": states[15, 0], "diamond_block": states[57, 0],
+            "oak_leaves": states[18, ::4].sum(), "lava": states[11].sum()}
+
+
 def average_height(chunk):
     """Compute 256 independent surface heights on the padded Minestom chunks."""
     empty = {"minecraft:air", "minecraft:void_air", "minecraft:cave_air",
@@ -127,7 +149,10 @@ def compare(args, world, terrain=None):
         with path.open("rb") as source:
             print(path, file_digest(source, "sha256").hexdigest())
 
-    if args.average_height:
+    if args.legacy:
+        counts = legacy_counts(world)
+        names = list(counts)
+    elif args.average_height:
         counts = {metric: height_total(world)}
         names = [metric]
     elif terrain is not None:
@@ -176,6 +201,7 @@ def main():
     parser.add_argument("sample", type=Path)
     parser.add_argument("--terrain-side", type=int, help="Use a generated --terrain fixture of this even side length")
     metrics = parser.add_mutually_exclusive_group()
+    metrics.add_argument("--legacy", action="store_true", help="Build four regions from a FastAnvil 1.12.chunk")
     metrics.add_argument("--paths", action="store_true", help="Measure numeric, list length and nested paths")
     metrics.add_argument("--average-height", action="store_true", help="Use Minestom's vanilla sample region folder")
     parser.add_argument("--jar", type=Path, help="Also run MCA Selector 2.9 via its desktop sum API (requires a JDK)")
@@ -185,7 +211,18 @@ def main():
         parser.error("--runs must be positive")
     with TemporaryDirectory() as tmp:
         world = Path(tmp) / "sample"
-        if args.average_height:
+        if args.legacy:
+            from legacy_fixture import generate
+
+            if args.terrain_side is not None:
+                parser.error("--legacy requires the pinned FastAnvil 1.12.chunk")
+            original = digest(args.sample)
+            generate(args.sample, world)
+            before = {p: digest(p) for p in (world / "region").glob("*.mca")}
+            compare(args, world)
+            assert digest(args.sample) == original and all(digest(p) == h for p, h in before.items())
+            print("Verified original and generated region hashes")
+        elif args.average_height:
             from validate_minestom import BLOBS, read_pinned
 
             if args.terrain_side is not None:
