@@ -200,6 +200,7 @@ struct Needs {
     starts: bool,
     script: bool,
     counts: bool,
+    terrain_counts: bool,
     entities: bool,
     entity_names: bool,
     poi: bool,
@@ -922,7 +923,11 @@ impl Expr {
             }
             Self::Test(Phase::Counts, t) => {
                 n.counts = true;
-                n.entities |= matches!(t, Test::Number(k,..) if k=="#entities");
+                if matches!(t, Test::Number(k, ..) if k == "#entities") {
+                    n.entities = true;
+                } else {
+                    n.terrain_counts = true;
+                }
             }
             Self::Test(Phase::Full, t) => {
                 if let Test::Custom { program, .. } = t {
@@ -1102,6 +1107,16 @@ impl Query {
         let payload = self.needs.payload();
         let n = &self.needs;
         let metadata = n.scalar_metadata();
+        // A live entity filter may still need physical positions and the
+        // terrain timestamp. Block and proto counts require the terrain list
+        // values at evaluation time, so keep them on the mixed reader.
+        let live_lists_only = payload == Payload::Lists
+            && n.entities
+            && !n.terrain_counts
+            && !n.method
+            && !n.fields
+            && !n.references
+            && !n.starts;
         let world = input.view();
         let projection = palettes::Projection::for_query(self);
         let extra = if all_slots
@@ -1259,6 +1274,29 @@ impl Query {
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut entity_nbt = Vec::new();
                 let mut values = capture.map(|index| index.rows(pos, mask, pending, cached));
+                if live_lists_only {
+                    let mut rec = Record::empty(world, 0, 0);
+                    sidecar.scan_live(file, &pending, n.entity_names, check, |i, stamp, lists| {
+                        (rec.x, rec.z) = pos.chunk(i);
+                        rec.stamp = stamp;
+                        rec.lists = Some(lists);
+                        if let Some(rows) = &mut values {
+                            rows.record(i, &rec);
+                        } else {
+                            selected.set(
+                                i,
+                                self.expr
+                                    .evaluate(&rec, Phase::Full)?
+                                    .context("incomplete entity filter")?,
+                            );
+                        }
+                        Ok(())
+                    })?;
+                    if let (Some(index), Some(rows)) = (capture, values) {
+                        selected = index.add(pos, mask, rows, false);
+                    }
+                    return Ok(selected);
+                }
                 // A complete in-memory column can also use the layout on
                 // filesystems where persistent checks are unavailable.
                 let mut exceptions = Mask::default();

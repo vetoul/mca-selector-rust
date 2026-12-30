@@ -153,7 +153,7 @@ fn malformed_entity_arrays_cannot_be_used_as_lists() -> Result<()> {
 }
 
 #[test]
-fn entity_order_follows_filtered_terrain_after_reading_an_orphan() -> Result<()> {
+fn filtered_live_lists_preserve_terrain_slots_after_reading_an_orphan() -> Result<()> {
     use fastnbt::nbt;
     use mca_selector::region::{Writer, encode};
 
@@ -207,6 +207,26 @@ fn entity_order_follows_filtered_terrain_after_reading_an_orphan() -> Result<()>
             expected,
             "{expr}"
         );
+    }
+    // Build each desktop column independently. A timestamp-filtered read
+    // alone can legitimately skip records and cannot populate a full column.
+    let world = Arc::new(world);
+    let index = FilterIndex::default();
+    for predicate in ["#Entities > 0", "Timestamp = 3"] {
+        let query = Query::parse(predicate)?;
+        let hits = index.select(&query, &world, None, &Progress::default())?;
+        assert_eq!(hits, query.run(&world, None)?);
+    }
+    for (value, slots) in [(3, &[0, 3, 63][..]), (9, &[1][..])] {
+        let query = Query::parse(&format!("Timestamp = {value} AND #Entities > 0"))?;
+        let progress = Progress::default();
+        let hits = index.select(&query, &world, None, &progress)?;
+        assert!(progress.used_index());
+        assert_eq!(world.count_selected(&hits), slots.len() as u64);
+        for &slot in slots {
+            let (x, z) = pos.chunk(slot);
+            assert!(hits.contains(x, z));
+        }
     }
     Ok(())
 }

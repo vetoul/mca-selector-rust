@@ -1,6 +1,6 @@
 //! A Java selection CSV can include coordinates without terrain. Load the
 //! other Anvil layers lazily and share each reader with the terrain scan.
-use super::{Mask, Op, Phase, Reader, Record, Region, ScanWorld, Test};
+use super::{EntityLists, Mask, Op, Phase, Reader, Record, Region, ScanWorld, Test};
 use anyhow::{Context, Result};
 use std::{collections::BTreeSet, fmt, path::PathBuf};
 
@@ -65,9 +65,20 @@ impl Reader {
         buf: &mut Vec<u8>,
         out: &mut Vec<u8>,
     ) -> Result<(u8, super::Fields)> {
+        self.project(slot, buf, out, super::Fields::read)
+    }
+
+    #[inline]
+    fn project<T>(
+        &mut self,
+        slot: usize,
+        buf: &mut Vec<u8>,
+        out: &mut Vec<u8>,
+        read: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<(u8, T)> {
         let (method, fields) = self
             .decode_view(slot, buf, out)
-            .map(|(method, data)| (method, super::Fields::read(data)))
+            .map(|(method, data)| (method, read(data)))
             .with_context(|| self.chunk_error(slot, 0))?;
         Ok((
             method,
@@ -85,7 +96,7 @@ pub(super) fn extra_regions(world: ScanWorld<'_>) -> BTreeSet<Region> {
 }
 
 enum Visits<'a> {
-    Vacant(&'a Mask),
+    Slots(&'a Mask),
     Terrain(&'a [u16]),
 }
 
@@ -108,9 +119,53 @@ impl<'a> Sidecar<'a> {
             world,
             region,
             name,
-            visits: Visits::Vacant(within),
+            visits: Visits::Slots(within),
             file: None,
         }
+    }
+
+    /// Keep only the slots that need a separate live list. A region may
+    /// contain both embedded and separate storage, and the two files can
+    /// have unrelated physical orders. No terrain payload survives the pass.
+    pub(super) fn scan_live(
+        mut self,
+        mut terrain: Reader,
+        pending: &'a Mask,
+        names: bool,
+        check: impl Fn() -> Result<()>,
+        mut visit: impl FnMut(usize, i32, EntityLists) -> Result<()>,
+    ) -> Result<()> {
+        let (mut buf, mut nbt) = (Vec::new(), Vec::new());
+        let mut deferred = Mask::default();
+        // Size a newly opened reader for the slots left after header filters.
+        self.visits = Visits::Slots(pending);
+        for i in terrain.scan_order(*pending) {
+            check()?;
+            let (_, lists) = terrain.project(i, &mut buf, &mut nbt, |data| {
+                EntityLists::terrain(data, names)
+            })?;
+            // Unversioned chunks prefer a separate record if present.
+            // Keep the original empty-list and placeholder rules otherwise.
+            if lists.accepts_sidecar() && self.get(i)?.is_some() {
+                deferred.set(i, true);
+            } else {
+                visit(i, terrain.slots[i].epoch_seconds(), lists)?;
+            }
+        }
+        if let Some(Some(mut reader)) = self.file
+            && !deferred.is_empty()
+        {
+            let order = reader.selected_slots(deferred);
+            reader.plan_layer_reads(&order);
+            for i in order.into_iter().map(usize::from) {
+                check()?;
+                let (_, lists) = reader.project(i, &mut buf, &mut nbt, |data| {
+                    EntityLists::sidecar(data, names)
+                })?;
+                visit(i, terrain.slots[i].epoch_seconds(), lists)?;
+            }
+        }
+        Ok(())
     }
 
     // Keep the reader lazy. A vacant-slot query may already have opened it
@@ -131,7 +186,7 @@ impl<'a> Sidecar<'a> {
                     false,
                 )?;
                 Some(match self.visits {
-                    Visits::Vacant(within) => file.reader(within),
+                    Visits::Slots(within) => file.reader(within),
                     Visits::Terrain(order) => file.reader_in_order(order),
                 })
             } else {
@@ -344,5 +399,116 @@ impl super::Query {
             );
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::region::{Writer, encode};
+    use crate::world::World;
+    use fastnbt::nbt;
+
+    #[test]
+    fn live_lists_visit_each_layer_in_disk_order_with_terrain_timestamps() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let pos = Region(-1, 0);
+        for dir in ["region", "entities"] {
+            std::fs::create_dir(tmp.path().join(dir))?;
+        }
+        let mut terrain = Writer::create(&tmp.path().join("region").join(pos.name()))?;
+        for (i, version) in [(9, 3465), (7, 2680), (6, 2681), (4, 0), (3, 3465), (1, 0)] {
+            let tag = nbt!({"DataVersion": version, "Entities": [{"id":"pig"}]});
+            terrain.push(
+                i,
+                (i as i32 - 5) as u32,
+                &encode(&fastnbt::to_bytes(&tag)?)?,
+            )?;
+        }
+        terrain.finish()?;
+        let mut side = Writer::create(&tmp.path().join("entities").join(pos.name()))?;
+        // Slot 7 still uses the embedded list. Its stale sidecar and the
+        // orphan in slot 5 must never reach the occupied record decoder.
+        for i in [4, 5, 6, 7, 9] {
+            let record = if i == 5 || i == 7 {
+                encode(b"invalid NBT")?
+            } else {
+                encode(&fastnbt::to_bytes(&nbt!({"Entities":[{"id":"cow"}]}))?)?
+            };
+            side.push(i, 999, &record)?;
+        }
+        side.finish()?;
+        let world = World::open(tmp.path())?;
+        let view = super::super::ScanInput::Indexed(&world).view();
+        let file = Reader::open(&view.layers.region, pos)?;
+        let pending = file.mask;
+        let mut seen = Vec::new();
+        Sidecar::new(view, pos, "entities", &pending).scan_live(
+            file,
+            &pending,
+            true,
+            || Ok(()),
+            |i, stamp, lists| {
+                assert_eq!(stamp, i as i32 - 5);
+                assert_eq!(lists.entities, Some(i64::from(i != 3)));
+                assert_eq!(lists.names.contains("cow"), matches!(i, 4 | 6 | 9));
+                assert_eq!(lists.names.contains("pig"), matches!(i, 7 | 1));
+                seen.push(i);
+                Ok(())
+            },
+        )?;
+        assert_eq!(seen, [7, 3, 1, 4, 6, 9]);
+        Ok(())
+    }
+
+    #[test]
+    fn live_scan_checks_cancellation_before_decoding_each_deferred_record() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let pos = Region(1, -2);
+        let tag = encode(&fastnbt::to_bytes(&nbt!({"DataVersion":3465}))?)?;
+        for dir in ["region", "entities"] {
+            let path = tmp.path().join(dir);
+            std::fs::create_dir(&path)?;
+            let mut file = Writer::create(&path.join(pos.name()))?;
+            if dir == "region" {
+                file.push(0, 0, &tag)?;
+                file.push(1, 0, &tag)?;
+            } else {
+                file.push(1, 0, &tag)?;
+                file.push(0, 0, &encode(b"invalid NBT")?)?;
+            }
+            file.finish()?;
+        }
+        let world = World::open(tmp.path())?;
+        let view = super::super::ScanInput::Indexed(&world).view();
+        for cancel in [true, false] {
+            let file = Reader::open(&view.layers.region, pos)?;
+            let pending = file.mask;
+            let visited = std::cell::Cell::new(None);
+            let err = Sidecar::new(view, pos, "entities", &pending)
+                .scan_live(
+                    file,
+                    &pending,
+                    false,
+                    || {
+                        anyhow::ensure!(!cancel || visited.get().is_none(), "cancelled");
+                        Ok(())
+                    },
+                    |i, _, _| {
+                        assert!(visited.replace(Some(i)).is_none());
+                        Ok(())
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(visited.get(), Some(1));
+            if cancel {
+                assert_eq!(err.to_string(), "cancelled");
+            } else {
+                let failed = err.downcast_ref::<ChunkReadError>().unwrap();
+                assert_eq!(failed.chunk, pos.chunk(0));
+                assert_eq!(failed.region, view.layers.dir("entities").join(pos.name()));
+            }
+        }
+        Ok(())
     }
 }
