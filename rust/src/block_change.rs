@@ -71,7 +71,7 @@ pub(super) enum BlockChange {
 
 // Only vanilla blocks whose sole state property is the X, Y or Z axis.
 // A stem suffix alone also matches crops, and smooth basalt has no axis.
-fn pillar(id: &str) -> bool {
+pub(super) fn pillar(id: &str) -> bool {
     let Some(name) = id.strip_prefix("minecraft:") else {
         return false;
     };
@@ -107,7 +107,7 @@ fn pillar(id: &str) -> bool {
 
 // These plant states carry only their half. Pitcher crops and small
 // dripleaves have other properties that must not transfer to a flower.
-fn double_plant(id: &str) -> bool {
+pub(super) fn double_plant(id: &str) -> bool {
     matches!(
         id,
         "minecraft:sunflower"
@@ -124,13 +124,13 @@ fn double_plant(id: &str) -> bool {
 // Only these plants share a complete state layout. A beetroot stops at
 // age 3, bamboo saplings have no stage, and propagules can hang in water.
 #[derive(PartialEq)]
-enum PlantState {
+pub(super) enum PlantState {
     Age0To7,
     SaplingStage,
     AttachedFacing,
 }
 
-fn plant_state(id: &str) -> Option<PlantState> {
+pub(super) fn plant_state(id: &str) -> Option<PlantState> {
     match id.strip_prefix("minecraft:")? {
         "wheat" | "carrots" | "potatoes" | "melon_stem" | "pumpkin_stem" => {
             Some(PlantState::Age0To7)

@@ -40,6 +40,7 @@ pub(super) enum PropertyEdit {
     // matching scheduled updates, but recompute light and heights as needed.
     Vanilla,
     CreakingHeart,
+    Jigsaw,
     JukeboxPlaylist,
     Door(doors::Patch),
     Note(notes::Patch),
@@ -87,6 +88,7 @@ impl PropertyEdit {
             Self::validate(to, edits, schema)?;
             return Ok(match to {
                 "minecraft:creaking_heart" => Self::CreakingHeart,
+                "minecraft:jigsaw" => Self::Jigsaw,
                 "minecraft:jukebox" if edits.contains_key("playlist_mode") => Self::JukeboxPlaylist,
                 _ => Self::Vanilla,
             });
@@ -652,6 +654,16 @@ impl PropertyEdit {
     pub(super) fn merge(self, original: &mut Tags, edits: &Tags) -> Result<()> {
         if matches!(self, Self::CreakingHeart) {
             placement::check_heart(original, edits)?;
+        }
+        // Early jigsaws stored only a facing. A partial update cannot
+        // convert between that layout and the later composite orientation.
+        if matches!(self, Self::Jigsaw) {
+            for key in ["facing", "orientation"] {
+                ensure!(
+                    !original.contains_key(key) || edits.contains_key(key),
+                    "jigsaw stores {key}, cannot mix facing and orientation"
+                );
+            }
         }
         if matches!(self, Self::Chest)
             && !edits.contains_key("type")

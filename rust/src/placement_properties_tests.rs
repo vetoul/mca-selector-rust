@@ -23,6 +23,19 @@ fn invalid_placement_edits_report_the_exact_field_or_value() {
         ("trial_spawner", "trial_spawner_state", "ejecting", false),
         ("vault", "vault_state", "cooldown", false),
         ("jukebox", "playlist_mode", "yes", false),
+        ("oak_log", "axis", "north", false),
+        ("infested_deepslate", "axis", "yx", false),
+        ("water", "level", "16", false),
+        ("snow", "layers", "0", false),
+        ("wheat", "age", "8", false),
+        ("beetroots", "age", "4", false),
+        ("sunflower", "half", "top", false),
+        ("red_banner", "rotation", "-1", false),
+        ("blue_wall_banner", "rotation", "1", true),
+        ("nether_portal", "axis", "y", false),
+        ("shulker_box", "facing", "north_up", false),
+        ("heavy_core", "waterloged", "true", true),
+        ("jigsaw", "orientation", "east_west", false),
     ] {
         let text = format!("stone=dirt,{id}={{id:{id},properties:{{{key}:'{value}'}}}}");
         let Err(error) = Replacements::parse(&text) else {
@@ -100,11 +113,49 @@ fn playlist_mode_is_unavailable_on_older_jukeboxes() -> Result<()> {
 }
 
 #[test]
+fn single_fields_keep_extensions_and_respect_saved_jigsaw_layouts() -> Result<()> {
+    for (id, key, before, after) in [
+        ("infested_deepslate", "axis", "x", "y"),
+        ("red_banner", "rotation", "0", "15"),
+        ("oak_sapling", "stage", "0", "1"),
+        ("wheat", "age", "3", "7"),
+        ("jigsaw", "facing", "north", "down"),
+        ("jigsaw", "orientation", "north_up", "down_east"),
+    ] {
+        let name = format!("minecraft:{id}");
+        let rule = format!("{id}={{Name:{id},Properties:{{{key}:'{after}'}}}}");
+        let rules = Replacements::parse(&rule)?;
+        let target = &rules.named[&name];
+        let input = nbt!({"Name":&name, "Properties":{key:before, "extra":"kept"}});
+        let changed = target.value(Format::Classic, &input)?;
+        assert_eq!(
+            properties(&changed),
+            Some(&nbt!({key:after, "extra":"kept"}))
+        );
+        assert!(!target.changes_properties(properties(&changed)));
+        if id == "jigsaw" {
+            let other = if key == "facing" {
+                "orientation"
+            } else {
+                "facing"
+            };
+            let wrong = nbt!({"Name":&name, "Properties":{other:"north"}});
+            assert!(target.value(Format::Classic, &wrong).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn literal_and_modded_placements_keep_arbitrary_properties() -> Result<()> {
     for (from, to) in [
         ("mod:lectern", "mod:lectern"),
         ("mod:tube_coral_wall_fan", "mod:tube_coral_wall_fan"),
         ("minecraft:custom_head", "minecraft:custom_head"),
+        ("minecraft:custom_log", "minecraft:custom_log"),
+        ("minecraft:custom_coral_fan", "minecraft:custom_coral_fan"),
+        ("mod:oak_log", "mod:oak_log"),
+        ("minecraft:dirt", "minecraft:wheat"),
         ("minecraft:stone", "minecraft:lectern"),
     ] {
         let rule = format!("'{from}'={{Name:'{to}',Properties:{{extra:yes}}}}");

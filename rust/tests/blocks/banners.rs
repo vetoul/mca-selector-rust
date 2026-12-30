@@ -222,12 +222,24 @@ fn invalid_orientations_abort_before_publishing() -> Result<()> {
         let rule =
             format!(r#"ReplaceBlocks="red_banner={{Name:{target},Properties:{{{props}}}}}""#);
         let err = edit(&src, &dst, &rule).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("numeric blocks cannot store"),
-            "{err:#}"
-        );
+        if target == "red_banner" {
+            let issue = err
+                .downcast_ref::<mca_selector::changes::BlockPropertyError>()
+                .expect("the same-block rule should fail before reading metadata");
+            assert_eq!(issue.block, "minecraft:red_banner");
+            assert_eq!(issue.key, "rotation");
+            assert!(matches!(
+                issue.problem,
+                mca_selector::changes::PropertyProblem::Value(_)
+            ));
+        } else {
+            assert!(
+                format!("{err:#}").contains("numeric blocks cannot store"),
+                "{err:#}"
+            );
+        }
         assert!(!dst.exists());
+        assert_eq!(read(&src, "region")?, original);
     }
-    assert_eq!(read(&src, "region")?, original);
     Ok(())
 }

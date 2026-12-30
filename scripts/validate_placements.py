@@ -28,6 +28,10 @@ def cases(heights, version):
     states = {}
     for line in (heights / "expected.tsv").read_text(encoding="utf-8").splitlines():
         name, props = parse_state(line.split("\t")[1])
+        # Structure mode also changes block entity data. It needs the
+        # separate structure-block fixture rather than a bare palette.
+        if len(props) == 1 and name != "structure_block":
+            names.add(name)
         if name not in names and not name.endswith(("_coral_wall_fan", "_head", "_skull")):
             continue
         if name == "piston_head":
@@ -131,15 +135,25 @@ def generate_placements(root, exe, version, write_states):
 
     case = root / "placements" / "0"
     original = (case / "input" / REGION).read_bytes()
-    for name, key, value in [
+    invalid = [
         ("sea_pickle", "pickles", "5"),
         ("crafter", "orientation", "up_up"),
         ("player_head", "rotation", "16"),
         ("cave_vines", "age", "26"),
         ("lectern", "powerd", "true"),
         ("chiseled_bookshelf", "slot_6_occupied", "true"),
-    ]:
+        ("infested_deepslate", "axis", "n"),
+        ("sunflower", "half", "top"),
+        ("beetroots", "age", "4"),
+        ("water", "level", "16"),
+        ("snow", "layers", "0"),
+        ("nether_portal", "axis", "y"),
+        ("red_wall_banner", "rotation", "5"),
+        ("oak_sapling", "stage", "2"),
+        ("jigsaw", "orientation", "up_down"),
+    ]
+    for name, key, value in invalid:
         rule = f"{name}={{Name:{name},Properties:{{{key}:'{value}'}}}}"
         check_rejected_edit(exe, case, original, rule, key)
-    print(f"Verified {total} placement values across {len(names)} block types and rejected six invalid edits with and without force")
+    print(f"Verified {total} placement values across {len(names)} block types and rejected {len(invalid)} invalid edits with and without force")
     return batches, total

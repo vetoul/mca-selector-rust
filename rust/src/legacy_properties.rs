@@ -485,9 +485,23 @@ mod tests {
     #[test]
     fn partial_properties_cannot_publish_reserved_metadata() -> Result<()> {
         // Invalid in every format, so reject this before building numeric rules.
-        assert!(
-            Replacements::parse("piston_head={Name:piston_head,Properties:{type:double}}").is_err()
-        );
+        for rule in [
+            "piston_head={Name:piston_head,Properties:{type:double}}",
+            "cake={Name:cake,Properties:{bites:'07'}}",
+            "wheat={Name:wheat,Properties:{age:'+2'}}",
+        ] {
+            assert!(Replacements::parse(rule).is_err(), "{rule}");
+        }
+        // Literal changes between unrelated blocks still reach the legacy
+        // encoder. Check that it rejects the same invalid numbers on its own.
+        for target in [
+            "cake,Properties:{bites:'07'}",
+            "wheat,Properties:{age:'+2'}",
+        ] {
+            let parsed = Replacements::parse(&format!("stone={{Name:{target}}}"))?;
+            let table = parsed.numeric_rules()?;
+            assert_eq!(table.states[16].as_ref().unwrap().state, None, "{target}");
+        }
         for (name, prop, state) in [
             ("oak_stairs", "facing:east", 53 * 16 + 9),
             ("sticky_piston", "extended:'true'", 29 * 16 + 6),
@@ -499,8 +513,6 @@ mod tests {
             ("hopper", "enabled:'true'", 154 * 16 + 1),
             ("end_portal_frame", "eye:'true'", 120 * 16 + 8),
             ("tripwire", "attached:'true'", 132 * 16 + 2),
-            ("cake", "bites:'07'", 92 * 16),
-            ("wheat", "age:'+2'", 59 * 16),
         ] {
             let rule = format!("{name}={{Name:{name},Properties:{{{prop}}}}}");
             let parsed = Replacements::parse(&rule)?;

@@ -860,6 +860,22 @@ mod tests {
                     "'0'",
                     "Choose a property value.",
                 ),
+                (
+                    "infested_deepslate",
+                    "axis: ",
+                    "'north'",
+                    "",
+                    "'z'",
+                    "Choose a property value.",
+                ),
+                (
+                    "snow",
+                    "layers: ",
+                    "'0'",
+                    "",
+                    "'8'",
+                    "Choose a property value.",
+                ),
             ] {
                 let extra = if block == "oak_stairs" {
                     "half:top, "
@@ -913,6 +929,9 @@ mod tests {
                         }
                         if block == "player_head" {
                             assert!(hint.ends_with("rotation   ·   '0'–'15'"), "{hint}");
+                        }
+                        if block == "snow" {
+                            assert!(hint.ends_with("layers   ·   '1'–'8'"), "{hint}");
                         }
                         assert!(details.contains("Field 2"));
                     });
