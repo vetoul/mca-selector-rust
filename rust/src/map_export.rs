@@ -554,7 +554,9 @@ mod tests {
         for width in [16, 512, 2048] {
             for horizontal in [true, false] {
                 let mut pixels = solid.repeat(width * 16);
-                for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                let (rgba, remainder) = pixels.as_chunks_mut::<4>();
+                assert!(remainder.is_empty());
+                for (i, pixel) in rgba.iter_mut().enumerate() {
                     let axis = if horizontal { i / width } else { i % width };
                     if axis % 2 == 0 {
                         pixel.fill(0);
