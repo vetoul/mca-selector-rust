@@ -399,6 +399,65 @@ fn trusted_path_presets_match_the_map() -> Result<()> {
             def changing = presets[0]
             def paths = presets.collect { it.getRawMultiValues() }
             def names = presets.collect { it.multiValues().toList() }
+            def restored = presets.last()
+            def snapshots = presets.collect { preset ->
+                def json = new com.google.gson.JsonObject()
+                preset.writeCustomJSON(json)
+                return json
+            }
+            presets.eachWithIndex { preset, i ->
+                def copy = preset.clone()
+                assert !copy.is(preset) && copy.same(preset) && preset.same(copy)
+                assert copy == preset
+                assert copy.toString() == preset.toString()
+                assert copy.getRawMin() == preset.getRawMin()
+                assert copy.getRawMax() == preset.getRawMax()
+                assert copy.getRawMultiValues() == paths[i]
+                assert copy.getMultiValuesID() == preset.getMultiValuesID()
+                assert copy.parseValue(data) == actual[i]
+                assert copy.clone().parseValue(data) == actual[i]
+                copy.multiValues()[0] = 'changed'
+                copy.setActive(!preset.isActive())
+                assert copy.setMultiValuesString('region/coords/[0]')
+                assert copy.parseValue(data) == 6
+                assert !copy.equals(preset) && copy.same(preset)
+                assert preset.multiValues().toList() == names[i]
+                assert preset.parseValue(data) == actual[i]
+            }
+            snapshots.eachWithIndex { json, i ->
+                def before = json.deepCopy()
+                restored.readCustomJSON(json)
+                restored.readCustomJSON(json)
+                assert restored.parseValue(data) == actual[i]
+                assert restored.clone().parseValue(data) == actual[i]
+                assert restored.multiValues().toList() == names[i]
+                assert restored.getRawMultiValues() == paths[i]
+                assert json == before
+                // Java 2.9's bare path array cannot distinguish a name
+                // like '[1]' from an index. Every other path is lossless.
+                def bare = json.deepCopy()
+                bare.remove('rawMultiValues')
+                restored.readCustomJSON(bare)
+                assert restored.parseValue(data) == (paths[i] == 'region/\\[1]' ? 0 : actual[i])
+            }
+            assert !changing.same(restored)
+            def edited = snapshots[4].deepCopy()
+            edited.getAsJsonArray('path').set(1, new com.google.gson.JsonPrimitive('[2]'))
+            restored.readCustomJSON(edited)
+            assert restored.getRawMultiValues() == 'region/coords/[2]'
+            assert restored.parseValue(data) == 8
+            for (def invalid : [null, new com.google.gson.JsonObject(), new com.google.gson.JsonArray(),
+                                '', '[2147483648]', 'x' * 65536]) {
+                def bad = snapshots[4].deepCopy()
+                bad.getAsJsonArray('path').set(1, invalid instanceof String ?
+                    new com.google.gson.JsonPrimitive(invalid) : invalid)
+                restored.readCustomJSON(snapshots[4])
+                assert restored.parseValue(data) == 7
+                restored.readCustomJSON(bad)
+                assert restored.multiValues().length == 0
+                assert restored.parseValue(data) == 0
+                assert restored.clone().parseValue(data) == 0
+            }
             paths.eachWithIndex { path, i ->
                 assert changing.setMultiValuesString(path)
                 assert changing.getRawMultiValues() == path

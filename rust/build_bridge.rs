@@ -11,6 +11,7 @@ pub fn prepare() {
     println!("cargo:rustc-check-cfg=cfg(precompiled_groovy)");
     println!("cargo:rerun-if-changed=build_bridge.rs");
     println!("cargo:rerun-if-changed=src/bridge.groovy");
+    println!("cargo:rerun-if-changed=src/bridge_path.groovy");
     println!("cargo:rerun-if-changed=src/bridge_files.rs");
     println!("cargo:rerun-if-changed=src/web_color.groovy");
     println!("cargo:rerun-if-changed=src/bridge_loader.groovy");

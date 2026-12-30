@@ -2,6 +2,8 @@
 pub(super) const SOURCE: &str = concat!(
     include_str!("bridge.groovy"),
     "\n",
+    include_str!("bridge_path.groovy"),
+    "\n",
     include_str!("web_color.groovy"),
 );
 
