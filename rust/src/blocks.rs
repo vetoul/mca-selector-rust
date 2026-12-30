@@ -192,6 +192,12 @@ impl Target {
     fn merges_properties(&self) -> bool {
         match self.edit {
             PropertyEdit::Literal => false,
+            // A fill level belongs to this cauldron. Never merge placement
+            // fields from an unrelated source into a new cauldron.
+            PropertyEdit::Cauldron(_) => {
+                self.change == BlockChange::Same
+                    && matches!(&self.state.props, Some(Value::Compound(p)) if !p.is_empty())
+            }
             PropertyEdit::Note(_) => self.change == BlockChange::Same,
             _ => true,
         }

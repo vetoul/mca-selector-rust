@@ -28,8 +28,9 @@ def write_region(path, rx, rz, sample):
     with path.open("xb") as out:
         out.write(header)
         for i, stamp, root in sample:
-            root["xPos"] = nbt.Int(rx * 32 + i % 32)
-            root["zPos"] = nbt.Int(rz * 32 + i // 32)
+            body = root.get("Level", root)
+            body["xPos"] = nbt.Int(rx * 32 + i % 32)
+            body["zPos"] = nbt.Int(rz * 32 + i // 32)
             buf = io.BytesIO()
             root.write(buf)
             payload = b"\x02" + zlib.compress(buf.getvalue(), 1)

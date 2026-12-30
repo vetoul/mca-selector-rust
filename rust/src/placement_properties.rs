@@ -206,7 +206,6 @@ fn single(id: &str, name: &str, edits: &Tags) -> Option<Schema<'static>> {
     match surface(id) {
         Some(Surface::Snowy) => return Some(&[("snowy", FLAG)]),
         Some(Surface::Grate) => return Some(&[("waterlogged", FLAG)]),
-        Some(Surface::FilledCauldron) => return Some(&[("level", &["1", "2", "3"])]),
         _ => {}
     }
     Some(match name {

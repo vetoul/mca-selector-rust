@@ -26,6 +26,9 @@ fn invalid_placement_edits_report_the_exact_field_or_value() {
         ("oak_log", "axis", "north", false),
         ("infested_deepslate", "axis", "yx", false),
         ("water", "level", "16", false),
+        ("cauldron", "level", "4", false),
+        ("water_cauldron", "level", "0", false),
+        ("powder_snow_cauldron", "levels", "1", true),
         ("snow", "layers", "0", false),
         ("wheat", "age", "8", false),
         ("beetroots", "age", "4", false),
@@ -54,6 +57,89 @@ fn invalid_placement_edits_report_the_exact_field_or_value() {
             }
         );
     }
+}
+
+#[test]
+fn cauldron_levels_preserve_extensions_only_on_the_same_block() -> Result<()> {
+    for (id, level, version) in [
+        ("cauldron", "0", 2586),
+        ("water_cauldron", "1", 2681),
+        ("powder_snow_cauldron", "2", 2682),
+    ] {
+        let key = format!("minecraft:{id}");
+        let old = nbt!({"Name":key.as_str(),"Properties":{"level":"3","extra":"keep"}});
+        let rule = format!("{id}={{Name:{id},Properties:{{level:'{level}'}}}}");
+        let rules = Replacements::parse(&rule)?;
+        let target = &rules.named[&key];
+        target.edit.check_version(version)?;
+        let output = target.value(Format::Classic, &old)?;
+        assert_eq!(
+            properties(&output),
+            Some(&nbt!({"level":level,"extra":"keep"}))
+        );
+    }
+    let rules = Replacements::parse("water={Name:water_cauldron,Properties:{level:'2'}}")?;
+    let water = nbt!({"Name":"minecraft:water","Properties":{"level":"9","extra":"drop"}});
+    let filled = rules.named["minecraft:water"].value(Format::Classic, &water)?;
+    assert_eq!(properties(&filled), Some(&nbt!({"level":"2"})));
+    for rule in [
+        "stone={Name:water_cauldron,Properties:{level:'0'}}",
+        "water_cauldron={Name:lava_cauldron,Properties:{level:'2'}}",
+        "powder_snow_cauldron={Name:cauldron,Properties:{level:'4'}}",
+    ] {
+        assert!(Replacements::parse(rule).is_err(), "{rule}");
+    }
+    Ok(())
+}
+
+#[test]
+fn cauldron_version_checks_follow_placed_blocks_only() -> Result<()> {
+    use super::super::Records;
+    use fastnbt::{LongArray, Value};
+
+    for (target, first, last) in [
+        ("cauldron", 0, i64::MAX),
+        ("{Name:cauldron,Properties:{level:'2'}}", 0, 2680),
+        ("water_cauldron", 2681, i64::MAX),
+        (
+            "{Name:water_cauldron,Properties:{level:'1'}}",
+            2681,
+            i64::MAX,
+        ),
+        ("lava_cauldron", 2681, i64::MAX),
+        ("powder_snow_cauldron", 2682, i64::MAX),
+    ] {
+        let rules = Replacements::parse(&format!("stone={target}"))?;
+        for version in [0, 1631, 2586, 2680, 2681, 2682, 5141] {
+            for used in [false, true] {
+                let mut words = vec![0; 256];
+                words[0] = i64::from(used);
+                let Value::Compound(mut body) = nbt!({"Sections":[{"Y":0i8,"Palette":[
+                    {"Name":"minecraft:air"},{"Name":"minecraft:stone"}
+                ],"BlockStates":LongArray::new(words)}]}) else {
+                    unreachable!()
+                };
+                let result = rules.replace(
+                    &mut body,
+                    version,
+                    (0, 0),
+                    true,
+                    &mut Records::default(),
+                    None,
+                );
+                if used && version != 0 && !(first..=last).contains(&version) {
+                    let error = result.unwrap_err().to_string();
+                    assert!(
+                        error.contains("cauldron") && error.contains(&version.to_string()),
+                        "{error}"
+                    );
+                } else {
+                    assert_eq!(result?, used, "{target} at {version}");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -150,6 +236,7 @@ fn single_fields_keep_extensions_and_respect_saved_jigsaw_layouts() -> Result<()
 fn literal_and_modded_placements_keep_arbitrary_properties() -> Result<()> {
     for (from, to) in [
         ("mod:lectern", "mod:lectern"),
+        ("mod:cauldron", "mod:cauldron"),
         ("mod:tube_coral_wall_fan", "mod:tube_coral_wall_fan"),
         ("minecraft:custom_head", "minecraft:custom_head"),
         ("minecraft:custom_log", "minecraft:custom_log"),

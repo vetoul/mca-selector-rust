@@ -33,8 +33,19 @@ const ZERO_TO_FIFTEEN: &[&str] = &[
 #[path = "placement_properties.rs"]
 mod placement;
 
+// Cauldron IDs changed in 20w45a and 20w46a. Even a plain replacement
+// without properties can introduce a block the chunk cannot store.
+#[derive(Clone, Copy)]
+pub(super) enum Cauldron {
+    LegacyLevel,
+    Water,
+    Lava,
+    PowderSnow,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum PropertyEdit {
+    Cauldron(Cauldron),
     Literal,
     // A vanilla state without a special transition. Keep stored fields and
     // matching scheduled updates, but recompute light and heights as needed.
@@ -75,6 +86,31 @@ impl PropertyEdit {
         change: BlockChange,
         props: Option<&Value>,
     ) -> Result<Self> {
+        // Validate the destination for both in-place edits and conversions.
+        // A plain cauldron with no explicit level works in either layout.
+        let cauldron = match to {
+            "minecraft:cauldron" if matches!(props, Some(Value::Compound(p)) if !p.is_empty()) => {
+                Some(Cauldron::LegacyLevel)
+            }
+            "minecraft:water_cauldron" => Some(Cauldron::Water),
+            "minecraft:lava_cauldron" => Some(Cauldron::Lava),
+            "minecraft:powder_snow_cauldron" => Some(Cauldron::PowderSnow),
+            _ => None,
+        };
+        if let Some(kind) = cauldron {
+            if let Some(Value::Compound(edits)) = props {
+                match kind {
+                    Cauldron::Lava => ensure!(edits.is_empty(), "lava_cauldron has no properties"),
+                    Cauldron::LegacyLevel => {
+                        Self::validate(to, edits, &[("level", &["0", "1", "2", "3"])])?
+                    }
+                    Cauldron::Water | Cauldron::PowderSnow => {
+                        Self::validate(to, edits, &[("level", &["1", "2", "3"])])?;
+                    }
+                }
+            }
+            return Ok(Self::Cauldron(kind));
+        }
         let Some(Value::Compound(edits)) = props else {
             return Ok(Self::Literal);
         };
@@ -606,6 +642,24 @@ impl PropertyEdit {
     }
 
     pub(super) fn check_version(self, version: i64) -> Result<()> {
+        if let Self::Cauldron(kind) = self
+            && version != 0
+        {
+            match kind {
+                Cauldron::LegacyLevel => ensure!(
+                    version < 2681,
+                    "cauldron has no level at DataVersion {version}. Use water_cauldron with level 1–3 or plain cauldron to empty it"
+                ),
+                Cauldron::Water | Cauldron::Lava => ensure!(
+                    version >= 2681,
+                    "water_cauldron and lava_cauldron require DataVersion 2681 or later, got {version}"
+                ),
+                Cauldron::PowderSnow => ensure!(
+                    version >= 2682,
+                    "powder_snow_cauldron requires DataVersion 2682 or later, got {version}"
+                ),
+            }
+        }
         if matches!(self, Self::JukeboxPlaylist) {
             ensure!(
                 version == 0 || version > 5023,

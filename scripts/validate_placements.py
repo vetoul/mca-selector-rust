@@ -97,8 +97,74 @@ def mixed_versions(root, exe):
     print("Preserved heart settings in all three chunks on the axis edit and rejected incompatible changes atomically")
 
 
+def cauldron_versions(root, exe):
+    # 1.16.5 stores level on cauldron. 20w45a has separate water
+    # and lava IDs. Powder snow followed one snapshot later.
+    case = root / "cauldrons"
+    src = case / "input" / REGION
+    src.parent.mkdir(parents=True)
+    inputs = []
+    versions = (2586, 2681, 2682, 5141)
+    positions = [(x, 2, 1) for x in range(1, 4)]
+    for slot, version in enumerate(versions):
+        old = {"level": "0", "custom": "retain"} if slot == 0 else {}
+        entries = [(positions[0], "cauldron", old, 0)]
+        if version >= 2681:
+            entries.append((positions[1], "water_cauldron", {"level": "1"}, 0))
+        if version >= 2682:
+            entries.append((positions[2], "powder_snow_cauldron", {"level": "2"}, 0))
+        inputs.append((slot, (1700000000 + slot).to_bytes(4, "big"), material_chunk(version, entries)))
+    write_region(src, 0, 0, inputs)
+    original = src.read_bytes()
+
+    fill = "cauldron={Name:cauldron,Properties:{level:'3'}}"
+    for rule, reason in [
+        (fill, "cauldron has no level"),
+        ("cauldron=water_cauldron", "2586"),
+        ("cauldron=lava_cauldron", "2586"),
+        ("water_cauldron=powder_snow_cauldron", "2681"),
+        ("cauldron={Name:lava_cauldron,Properties:{level:'1'}}", "lava_cauldron"),
+        ("minecraft:.*cauldron={Name:water_cauldron,Properties:{level:'0'}}", "level"),
+    ]:
+        check_rejected_edit(exe, case, original, rule, reason)
+
+    # A selection that excludes incompatible chunks must still work.
+    for label, query, rule in [
+        ("old", "DataVersion < 2681", fill),
+        ("new", "DataVersion >= 2681", "water_cauldron={Name:water_cauldron,Properties:{level:'3'}}"),
+        ("snow", "DataVersion >= 2682", "water_cauldron=powder_snow_cauldron"),
+    ]:
+        run(exe, "-m", "change", "-w", case / "input", "-o", case / label,
+            "--query", query, "--fields", f'ReplaceBlocks="{rule}"')
+        for before, record in zip(records(src), records(case / label / REGION), strict=True):
+            slot = before[0]
+            if not {"old": slot == 0, "new": slot >= 1, "snow": slot >= 2}[label]:
+                assert before == record
+                continue
+            assert before[:2] == record[:2]
+            edited = parse(record[2])
+            version = versions[slot]
+            assert edited["DataVersion"] == version
+            if label == "old":
+                expected = [(positions[0], "cauldron", {"level": "3", "custom": "retain"}, 0)]
+            else:
+                expected = [(positions[0], "cauldron", {}, 0)]
+                if label == "snow":
+                    expected.append((positions[1], "powder_snow_cauldron", {"level": "1"}, 0))
+                else:
+                    expected.append((positions[1], "water_cauldron", {"level": "3"}, 0))
+                if slot >= 2:
+                    expected.append((positions[2], "powder_snow_cauldron", {"level": "2"}, 0))
+            section = edited["Level"]["Sections"][0] if version < 2800 else edited["sections"][0]
+            want = palette_values(make_section(version, 0, {}, expected))
+            assert (palette_values(section) == want).all(), (slot, label)
+        assert src.read_bytes() == original
+    print("Verified cauldron edits at four data versions and rejected six conflicts with and without force")
+
+
 def generate_placements(root, exe, version, write_states):
     mixed_versions(root, exe)
+    cauldron_versions(root, exe)
     tests = cases(root / "heights", version)
     batches = total = 0
     names = sorted(tests, key=lambda name: len(tests[name]), reverse=True)
