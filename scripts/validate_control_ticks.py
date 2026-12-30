@@ -1,4 +1,4 @@
-"""Test scheduled updates, chest edits and imports in temporary Minecraft 26.4.1 test worlds.
+"""Test scheduled updates, chest edits, imports and terrain blending in temporary Minecraft 26.4.1 test worlds.
 
 Requires the same installed client, JDK 25 and Python libraries as validate_vanilla.
 The game test server and editor use only disposable copies. No player saves or credentials are needed.
@@ -9,12 +9,15 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+import zipfile
 
 import nbtlib as n
 
+import validate_biome_grids as grids
 from validate_anvil import REGION, parse, records
 from validate_scripts import canonical, run
-from validate_vanilla import classpath, run_client
+from validate_transfers import put
+from validate_vanilla import DATA_VERSIONS, classpath, run_client
 
 WORLD = Path("simulations/run")
 DIMENSION = WORLD / "dimensions/minecraft/overworld"
@@ -43,11 +46,29 @@ def check_completion(output, mode, delays):
     assert len(completed) == 1, (mode, completed)
     actual, tick = completed[0].split()
     assert actual == mode, (mode, actual)
-    if mode in ("populate", "intact", "trapped", "shifted"):
+    if mode == "blending":
+        assert int(tick) == 0
+    elif mode in ("populate", "intact", "trapped", "shifted"):
         assert 12 <= int(tick) <= 100, (mode, tick)
     else:
         expected = max(delays) + 6 if delays else 12
         assert int(tick) == expected, (mode, tick, expected)
+
+
+def install_test_pack(folder):
+    # The default game test can finish and stop the server while our tick
+    # callback is still waiting. Give it a setup period longer than our
+    # checks. The callback reports completion before the server stops.
+    pack = folder / WORLD / "datapacks/mca"
+    tests = pack / "data/mca/test_instance"
+    tests.mkdir(parents=True)
+    meta = {"description": "MCA Selector control simulation", "min_format": 129, "max_format": 129}
+    (pack / "pack.mcmeta").write_text(json.dumps({"pack": meta}), encoding="utf-8")
+    test = {"type": "minecraft:function", "function": "minecraft:always_pass",
+            "structure": "minecraft:empty", "environment": "minecraft:default",
+            "setup_ticks": 200, "max_ticks": 1}
+    (tests / "controls.json").write_text(json.dumps(test), encoding="utf-8")
+    return pack
 
 
 def simulate(command, folder, mode, fixture=None, delays=()):
@@ -56,19 +77,8 @@ def simulate(command, folder, mode, fixture=None, delays=()):
         shutil.copytree(fixture, folder / WORLD)
     elif fixture is not None:
         shutil.copyfile(fixture, folder / "fixture.mca")
-    # The default game test can finish and stop the server while our tick
-    # callback is still waiting. Give it a setup period longer than our
-    # checks. The callback reports completion before the server stops.
     if fixture is None or not fixture.is_dir():
-        pack = folder / WORLD / "datapacks/mca"
-        tests = pack / "data/mca/test_instance"
-        tests.mkdir(parents=True)
-        meta = {"description": "MCA Selector control simulation", "min_format": 129, "max_format": 129}
-        (pack / "pack.mcmeta").write_text(json.dumps({"pack": meta}), encoding="utf-8")
-        test = {"type": "minecraft:function", "function": "minecraft:always_pass",
-                "structure": "minecraft:empty", "environment": "minecraft:default",
-                "setup_ticks": 200, "max_ticks": 1}
-        (tests / "controls.json").write_text(json.dumps(test), encoding="utf-8")
+        install_test_pack(folder)
     output = run_client(folder, [*command, mode, *map(str, delays)])
     check_completion(output, mode, delays)
     return folder / DIMENSION / REGION
@@ -244,19 +254,101 @@ def check_dimensions(exe, command, root):
     print("Minecraft reopened the original and copied sites in all three dimensions.")
 
 
+def add_plateau(root, exe, java, dimensions, name, settings, end_section, height):
+    # Omit empty sections. The last saved section is solid all the way to its top.
+    sections = n.List[n.Compound]()
+    for y in range(-4, end_section):
+        section = grids.section(16, ["plains"])
+        section["Y"] = n.Byte(y)
+        section["block_states"]["palette"][0] = n.String("minecraft:stone")
+        sections.append(section)
+    plateau = n.File(dict(DataVersion=n.Int(DATA_VERSIONS["26.4.1"]), status=n.String("minecraft:full"),
+                          xPos=n.Int(0), zPos=n.Int(0), yPos=n.Int(-4), sections=sections,
+                          PostProcessing=n.List([n.List() for _ in range(height // 16)])))
+    src, dst = root / (name + "_control"), root / (name + "_blended")
+    file, original = put(src, "region", plateau, (0, 0))
+    in_place = exe.suffix.lower() == ".jar"
+    if in_place:
+        # Java edits in place and may update the timestamp.
+        shutil.copytree(src, dst)
+        run(java, "-Djava.awt.headless=true", "-jar", exe,
+            "-m", "change", "-w", dst, "--fields", "ForceBlend=true")
+    else:
+        run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", "ForceBlend=1")
+    assert file.read_bytes() == original
+    (slot, stamp, raw), = records(dst / REGION)
+    assert slot == 0
+    if not in_place:
+        assert stamp == next(records(file))[1]
+    result = parse(raw)
+    result.pop("blending_data")
+    assert canonical(plateau) == canonical(result)
+
+    # Each level starts with exactly one saved chunk. Generate every neighbor in game.
+    for path in (src, dst):
+        dimensions["mca:" + path.name] = {
+            "type": settings, "generator": {
+                "type": "minecraft:noise", "settings": settings,
+                "biome_source": {"type": "minecraft:fixed", "biome": "minecraft:plains"}}}
+        target = root / "server" / WORLD / "dimensions/mca" / path.name / REGION
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(path / REGION, target)
+
+
+def check_blending(exe, command, root, client):
+    folder = root / "server"
+    pack = install_test_pack(folder)
+    # The game test server selects its own flat preset. Extend it with two pairs
+    # of noise dimensions, keeping all game assets in the temporary directory.
+    preset = "data/minecraft/worldgen/world_preset/flat_all_dimensions.json"
+    tall_height = 480
+    with zipfile.ZipFile(client) as jar:
+        world = json.loads(jar.read(preset))
+        # Ore veins and vegetation can cross chunk boundaries during decoration.
+        # Keep the normal noise generator and isolate the terrain it produces.
+        plains = "data/minecraft/worldgen/biome/plains.json"
+        biome = json.loads(jar.read(plains))
+        biome["features"] = []
+        (pack / plains).parent.mkdir(parents=True)
+        (pack / plains).write_text(json.dumps(biome), encoding="utf-8")
+        for kind in ("dimension_type", "worldgen/noise_settings"):
+            settings = json.loads(jar.read(f"data/minecraft/{kind}/overworld.json"))
+            if kind == "dimension_type":
+                settings.update(height=tall_height, logical_height=tall_height)
+            else:
+                settings["noise"]["height"] = tall_height
+            target = pack / "data/mca" / kind / "tall.json"
+            target.parent.mkdir(parents=True)
+            target.write_text(json.dumps(settings), encoding="utf-8")
+    add_plateau(root, exe, command[0], world["dimensions"], "normal", "minecraft:overworld", 8, 384)
+    add_plateau(root, exe, command[0], world["dimensions"], "tall", "mca:tall", 25, tall_height)
+    (pack / preset).parent.mkdir(parents=True)
+    (pack / preset).write_text(json.dumps(world), encoding="utf-8")
+    output = run_client(folder, [*command, "blending"])
+    check_completion(output, "blending", ())
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run without Python optimization to enable verification")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("exe", type=Path)
+    parser.add_argument("exe", type=Path, help="Rust CLI or, for --blending, a Java MCA Selector JAR")
     parser.add_argument("minecraft", type=Path)
     parser.add_argument("--java", default="java")
-    parser.add_argument("--dimensions", action="store_true",
-                        help="Also test chest edits and shifted imports across three dimensions in a disposable save")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--dimensions", action="store_true",
+                       help="Also test chest edits and shifted imports across three dimensions in a disposable save")
+    group.add_argument("--blending", action="store_true",
+                       help="Only test terrain generation next to ForceBlend edits at two different heights")
     args = parser.parse_args()
+    if args.exe.suffix.lower() == ".jar" and not args.blending:
+        parser.error("Testing a Java editor JAR requires --blending")
     command = [args.java, "-Xmx2g", "-Djava.awt.headless=true", "-cp",
                classpath(args.minecraft, "26.4.1"), Path(__file__).resolve().with_name("ControlTickCheck.java")]
     with tempfile.TemporaryDirectory(prefix="mca-control-ticks-") as directory:
+        if args.blending:
+            client = args.minecraft / "versions/26.4.1/26.4.1.jar"
+            return check_blending(args.exe.resolve(), command, Path(directory), client)
         check(args.exe.resolve(), command, Path(directory))
         if args.dimensions:
             check_dimensions(args.exe.resolve(), command, Path(directory))

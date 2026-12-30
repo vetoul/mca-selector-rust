@@ -5,7 +5,10 @@ import java.util.Optional;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestServer;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -22,6 +25,7 @@ import net.minecraft.world.level.block.ButtonBlock;
 import net.minecraft.world.level.block.SimpleWaterloggedBlock;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.properties.AttachFace;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.storage.LevelStorageSource;
 
@@ -250,6 +254,63 @@ public final class ControlTickCheck {
         server.halt(false);
     }
 
+    private static ServerLevel terrainLevel(GameTestServer server, String name, int top, boolean blended) {
+        var key = ResourceKey.create(Registries.DIMENSION, Identifier.parse("mca:" + name));
+        ServerLevel level = server.getLevel(key);
+        if (level == null || level.getSeed() != 0) throw new AssertionError("Missing fixed-seed level " + name);
+        var plateau = level.getChunk(0, 0);
+        if (plateau.isOldNoiseGeneration() != blended) throw new AssertionError("Wrong blending flag in " + name);
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                var pos = new BlockPos(x, top, z);
+                if (!plateau.getBlockState(pos).is(Blocks.STONE) || !plateau.getBlockState(pos.above()).isAir()) {
+                    throw new AssertionError(name + " plateau changed at " + pos);
+                }
+            }
+        }
+        return level;
+    }
+
+    private static void compareTerrain(GameTestServer server, String prefix, int top) {
+        var control = terrainLevel(server, prefix + "_control", top, false);
+        var edited = terrainLevel(server, prefix + "_blended", top, true);
+        for (var side : Direction.Plane.HORIZONTAL) {
+            int dx = side.getStepX(), dz = side.getStepZ();
+            var original = control.getChunk(dx, dz);
+            var generated = edited.getChunk(dx, dz);
+            for (int i = 0; i < 16; i++) {
+                int x = dx == 0 ? i : dx < 0 ? -1 : 16;
+                int z = dz == 0 ? i : dz < 0 ? -1 : 16;
+                int before = original.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z);
+                int after = generated.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z);
+                if (before < control.getMinY() || before >= top || after != top) {
+                    throw new AssertionError(prefix + " " + side + " at " + i + " control=" + before
+                            + " blended=" + after + " expected=" + top);
+                }
+            }
+        }
+
+        // Outside the blending radius the same seed must generate the same blocks.
+        int distance = 12;
+        var far = control.getChunk(distance, 0);
+        var other = edited.getChunk(distance, 0);
+        int start = distance * 16;
+        for (var pos : BlockPos.betweenClosed(start, control.getMinY(), 0, start + 15, control.getMaxY(), 15)) {
+            if (far.getBlockState(pos) != other.getBlockState(pos)) {
+                throw new AssertionError(prefix + " distant block changed at " + pos + " from "
+                        + far.getBlockState(pos) + " to " + other.getBlockState(pos));
+            }
+        }
+        System.out.println(prefix + " matched all 64 border heights at Y=" + top + " and every distant block");
+    }
+
+    private static void terrain(GameTestServer server) {
+        compareTerrain(server, "normal", 127);
+        compareTerrain(server, "tall", 399);
+        System.out.println("CONTROL_OK blending 0");
+        server.halt(false);
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -268,6 +329,7 @@ public final class ControlTickCheck {
             test.addTickable(() -> {
                 try {
                     switch (mode) {
+                        case "blending" -> terrain(test);
                         case "populate", "intact", "trapped", "shifted" -> check.sites(test, mode);
                         case "capture", "original", "edited" -> check.tick(test, mode, delays);
                         default -> throw new AssertionError("Unknown simulation " + mode);
