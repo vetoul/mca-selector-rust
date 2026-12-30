@@ -1108,7 +1108,7 @@ impl Studio {
         {
             return;
         }
-        if !matches!(action, Action::Navigate(..)) {
+        if !matches!(action, Action::Navigate(..) | Action::Zoom(_)) {
             self.navigation = Default::default();
         }
         if action.replaces_world() {
@@ -1278,7 +1278,12 @@ impl Studio {
             }
             Action::Job(Command::Paste) if !self.can_import() => {}
             Action::Job(cmd) => self.run_job(cmd, self.selected.clone()),
-            Action::Map(control) => self.control(control),
+            Action::Map(control) => {
+                self.control(control);
+                if matches!(control, Control::ResetZoom) {
+                    self.refresh_map_pointer(win);
+                }
+            }
             Action::Navigate(key, fast) => self.begin_pan(key, fast, win, cx),
             Action::Tools => {
                 self.map.open = false;
@@ -1377,13 +1382,13 @@ impl Studio {
             Action::Fit => {
                 if let Some(w) = &self.world {
                     self.camera.fit(w);
-                    self.hover = None;
+                    self.refresh_map_pointer(win);
                 }
             }
             Action::Zoom(f) => {
                 self.camera
                     .zoom((self.camera.width / 2., self.camera.height / 2.), f);
-                self.hover = None;
+                self.refresh_map_pointer(win);
             }
             Action::Undo => {
                 if let Some(mut prev) = self.undo.pop_back() {
@@ -1757,6 +1762,10 @@ impl Studio {
                 "i" if k.modifiers.shift => Some(Action::InvertRegions),
                 "i" => Some(Action::Invert),
                 "c" => Some(Action::Clear),
+                // TileMap uses independent 5% steps. Keep Ctrl and the
+                // toolbar available for larger jumps in either key layout.
+                "+" | "=" if self.map.java_keys => Some(Action::Zoom(1.05)),
+                "-" if self.map.java_keys => Some(Action::Zoom(0.95)),
                 "+" | "=" => Some(Action::Zoom(1.4)),
                 "-" => Some(Action::Zoom(1. / 1.4)),
                 key if !e.is_held => keyboard_pan::PanKey::parse(key)
@@ -1997,6 +2006,9 @@ impl Render for Studio {
         let map = if loaded {
             div()
                 .id("map-viewport")
+                // The pointer still identifies a chunk after keyboard input.
+                // Clear it only when it actually leaves the map.
+                .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                 .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                     if !inside && this.hover.take().is_some() {
                         cx.notify();

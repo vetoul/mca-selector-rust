@@ -141,19 +141,7 @@ impl Studio {
             .navigation
             .update(input, cx.background_executor().now(), &mut self.camera)
         {
-            // A stationary pointer crosses blocks as the keyboard moves the map.
-            let bounds = self.bounds.get();
-            let position = win.mouse_position();
-            let dragging = self.drag.is_some() || self.stroke.is_some() || self.grab.is_some();
-            self.hover = if dragging || (self.hover.is_some() && bounds.contains(&position)) {
-                let hit = self.hit(viewport::local(position, bounds));
-                if dragging {
-                    self.extend_pointer(hit.chunk);
-                }
-                Some(hit)
-            } else {
-                None
-            };
+            self.refresh_map_pointer(win);
         }
     }
 

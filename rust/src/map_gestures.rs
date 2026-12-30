@@ -122,11 +122,41 @@ impl Studio {
         true
     }
 
+    // A stationary pointer crosses blocks as the keyboard moves the map.
+    // Recompute the preview as well as the readout, without moving the
+    // pan anchor. Over a panel, keep the last preview just as mouse-up does.
+    pub(super) fn refresh_map_pointer(&mut self, win: &Window) {
+        self.invalidate_pan_click();
+        let bounds = self.bounds.get();
+        let position = win.mouse_position();
+        let dragging = self.drag.is_some() || self.stroke.is_some() || self.grab.is_some();
+        self.hover = if (dragging || self.hover.is_some()) && bounds.contains(&position) {
+            let hit = self.hit(viewport::local(position, bounds));
+            if dragging {
+                self.extend_pointer(hit.chunk);
+            }
+            Some(hit)
+        } else {
+            None
+        };
+    }
+
+    // A second navigation command can restore the exact camera from
+    // mouse-down. That must not turn a cancelled Ctrl+click back on.
+    fn invalidate_pan_click(&mut self) {
+        if let Some(drag) = &mut self.pan_drag
+            && drag.click_view != Some(self.camera)
+        {
+            drag.click_view = None;
+        }
+    }
+
     fn navigate_map(&mut self, position: Point<Pixels>, gesture: Gesture, cx: &mut Context<Self>) {
         let p = viewport::local(position, self.bounds.get());
         if !p.0.is_finite() || !p.1.is_finite() || !gesture.apply(&mut self.camera, p) {
             return;
         }
+        self.invalidate_pan_click();
         let hit = self.hit(p);
         self.extend_pointer(hit.chunk);
         self.hover = Some(hit);
@@ -469,6 +499,10 @@ mod tests {
         view.read_with(cx, |s, _| close(s.camera.scale, 2.));
         cx.simulate_mouse_down(a, left, ctrl());
         cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(a, left, ctrl());
+        view.read_with(cx, |s, _| close(s.camera.scale, 2.));
+        cx.simulate_mouse_down(a, left, ctrl());
+        cx.simulate_keystrokes("= -");
         cx.simulate_mouse_up(a, left, ctrl());
         view.read_with(cx, |s, _| close(s.camera.scale, 2.));
         cx.simulate_mouse_down(a, left, ctrl());

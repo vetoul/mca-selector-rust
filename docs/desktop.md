@@ -108,6 +108,8 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Select empty chunks | Include positions without terrain in rectangles and brush strokes. This is off when you open a world. |
 | B or Shift + left or right drag | B toggles the brush. Paint or erase a continuous freehand stroke. Esc cancels the stroke. |
 | Mouse wheel | Zoom around the pointer |
+| + or =, − | Zoom in or out around the map center. With **Java shortcuts** enabled, each press changes zoom by 5%. |
+| Ctrl and + or − | Zoom by a factor of 1.4 in either shortcut layout |
 | Middle drag or Ctrl + left drag | Pan without changing the selection, the active tool or the placement of pasted chunks. |
 | Precision touchpad | Pan with two fingers. Pinch or hold Ctrl while scrolling to zoom around the pointer. |
 | Horizontal wheel or Shift+wheel | Pan horizontally |
@@ -145,6 +147,8 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Grow current selection | Expand the selected area by the chosen radius. Works with inverted selections. |
 
 Some touchpad drivers send ordinary wheel events. If scrolling zooms on your device, use middle drag or the arrow keys to pan.
+
+In builds after v0.1.0, keyboard zoom keeps the block and chunk readout under the pointer up to date. You can hold a pan key and zoom at the same time. During a drag, the rectangle, brush or paste preview follows the chunk under the pointer as the scale changes. Press **Ctrl+0** in region mode to center the chunk currently under the pointer at 100%.
 
 With **View → Map → Java shortcuts** enabled, Ctrl+Z hides or restores coordinate labels in the last selected style. Press K to cycle through Dynamic, Edge, Grid and Off. Ctrl+Y toggles structure markers and Ctrl+E exports CSV. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
 

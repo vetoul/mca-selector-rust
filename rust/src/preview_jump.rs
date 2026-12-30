@@ -481,6 +481,55 @@ async fn gesture_views(
         let studio = root.downcast::<Studio>().unwrap();
         check_drag_frames(studio, win, cx, position)
     })??;
+    cx.update_window(handle, |root, win, cx| -> Result<()> {
+        let studio = root.downcast::<Studio>().unwrap();
+        let level = studio.update(cx, |s, _| {
+            s.map.java_keys = true;
+            s.camera.x = 0.5;
+            s.camera.z = 0.5;
+            s.camera.scale = 2.;
+            std::mem::replace(&mut s.map.style.level, 1)
+        });
+        win.draw(cx).clear(cx);
+        win.dispatch_event(
+            MouseMoveEvent {
+                position,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        for key in ["+", "ctrl-0"] {
+            let event = KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            win.dispatch_event(event.to_platform_input(), cx);
+            win.draw(cx).clear(cx);
+            let s = studio.read(cx);
+            let c = s.camera;
+            let hover = s.hover.map(|h| h.chunk);
+            if key == "+" {
+                ensure!(
+                    c.scale == 2.1 && hover == Some((17, -11)),
+                    "Keyboard zoom scale={} hover={hover:?}",
+                    c.scale
+                );
+            } else {
+                ensure!(
+                    (c.x, c.z, c.scale) == (17.5, -10.5, 16.),
+                    "Reset at {}, {} scale={}",
+                    c.x,
+                    c.z,
+                    c.scale
+                );
+            }
+        }
+        studio.update(cx, |s, _| s.map.style.level = level);
+        println!("Verified Java keyboard zoom and reset on the hovered chunk");
+        Ok(())
+    })??;
     // A coordinate jump from the overview must stay there until the user
     // requests detail. Use the real scheduler for the transition back to
     // terrain, including the first tile request after overview cancellation.

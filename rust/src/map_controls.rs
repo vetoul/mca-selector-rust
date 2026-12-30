@@ -269,8 +269,7 @@ impl Studio {
                 return;
             }
             Control::ResetZoom => {
-                self.camera
-                    .reset_zoom(self.hover.take().map(|hit| hit.chunk));
+                self.camera.reset_zoom(self.hover.map(|hit| hit.chunk));
                 return;
             }
             Control::ResetView => {
@@ -577,7 +576,12 @@ impl Studio {
         let body = match self.map.section {
             Section::Map => content.child(button(cx, "Reload", Action::Job(Command::Reload), false))
                     .child(button(cx, "Save screenshot", Action::Screenshot, false))
-                    .child(label("GO TO"))
+                    .child(
+                        row()
+                            .child(label("GO TO"))
+                            .child(div().flex_1())
+                            .child(hint("Shift+Enter  ≥100%").whitespace_nowrap()),
+                    )
                     .child(self.entry(cx, Field::Jump))
                     .child(hint(JUMP_HINT))
                     .child(

@@ -259,6 +259,97 @@ fn drag_tracks_the_stationary_pointer_and_undo_restores_the_selection(cx: &mut T
 }
 
 #[gpui::test]
+fn java_zoom_steps_keep_the_center_and_do_not_interrupt_held_pan_keys(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(cx);
+    view.update(cx, |s, _| s.map.java_keys = true);
+    for (key, held, expected) in [
+        ("shift-=", false, 12. * 1.05),
+        ("+", true, 12. * 1.05 * 1.05),
+        ("-", false, 12. * 1.05 * 1.05 * 0.95),
+        ("ctrl-=", false, 12. * 1.05 * 1.05 * 0.95 * 1.4),
+    ] {
+        cx.simulate_event(down(key, held));
+        view.read_with(cx, |s, _| {
+            close(s.camera.scale, expected);
+            assert_eq!((s.camera.x, s.camera.z), (16.5, 16.5));
+        });
+    }
+    cx.simulate_event(down("right", false));
+    let x = view.read_with(cx, |s, _| s.camera.x);
+    cx.simulate_event(down("-", false));
+    frame(cx);
+    view.read_with(cx, |s, _| close((s.camera.x - x) * s.camera.scale, STEP));
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("right").unwrap(),
+    });
+    view.read_with(cx, |s, _| assert_eq!(s.navigation.held, 0));
+}
+
+#[gpui::test]
+fn reset_zoom_uses_the_current_chunk_under_a_stationary_pointer(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(cx);
+    let p = view.update(cx, |s, _| {
+        s.camera.scale = 2.;
+        s.map.style.level = 1;
+        s.bounds.get().center() + point(px(20.), px(0.))
+    });
+    cx.simulate_mouse_move(p, None, Default::default());
+    view.read_with(cx, |s, _| assert_eq!(s.hover.unwrap().chunk, (26, 16)));
+    cx.simulate_keystrokes("= g");
+    frame(cx);
+    view.read_with(cx, |s, _| assert_eq!(s.hover.unwrap().chunk, (23, 16)));
+    cx.simulate_keystrokes("ctrl-0");
+    view.read_with(cx, |s, _| {
+        assert_eq!((s.camera.x, s.camera.z, s.camera.scale), (23.5, 16.5, 16.));
+        assert_eq!(s.hover.unwrap().chunk, (24, 16));
+    });
+    cx.simulate_keystrokes("f");
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.hover.unwrap(), s.hit(viewport::local(p, s.bounds.get())));
+        assert_eq!(s.count, 0);
+    });
+    cx.simulate_mouse_move(point(px(8.), px(8.)), None, Default::default());
+    cx.simulate_keystrokes("-");
+    view.read_with(cx, |s, _| assert!(s.hover.is_none()));
+}
+
+#[gpui::test]
+fn keyboard_zoom_updates_drag_brush_and_paste_before_mouse_up(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(cx);
+    let p = view.read_with(cx, |s, _| s.bounds.get().center() + point(px(72.), px(0.)));
+    for brush in [false, true] {
+        let mods = Modifiers {
+            shift: brush,
+            ..Default::default()
+        };
+        cx.simulate_mouse_move(p, None, mods);
+        cx.simulate_mouse_down(p, MouseButton::Left, mods);
+        cx.simulate_keystrokes("-");
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.hover.unwrap().chunk, (24, 16));
+            if !brush {
+                assert_eq!(s.drag.as_ref().unwrap().end, (24, 16));
+            }
+            assert!(s.undo.is_empty());
+        });
+        cx.simulate_keystrokes("=");
+        cx.simulate_mouse_up(p, MouseButton::Left, mods);
+        view.read_with(cx, |s, _| {
+            // Only the brush keeps the full path back to its starting point.
+            assert_eq!(s.count, if brush { 3 } else { 1 });
+            assert_eq!(s.undo.len(), 1);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+    }
+    view.update(cx, |s, _| s.tools.offset = Some((2, -3)));
+    cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
+    cx.simulate_keystrokes("-");
+    view.read_with(cx, |s, _| assert_eq!(s.tools.offset, Some((4, -3))));
+    cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+    view.read_with(cx, |s, _| assert_eq!(s.tools.offset, Some((4, -3))));
+}
+
+#[gpui::test]
 fn paste_arrows_and_shortcuts_do_not_leave_the_map_moving(cx: &mut TestAppContext) {
     let (_tmp, view, cx) = setup(cx);
     view.update(cx, |app, _| app.tools.offset = Some((0, 0)));
