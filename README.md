@@ -2,7 +2,7 @@
 
 A native Windows map editor for **Minecraft Java Edition**. Find chunks on a terrain map, filter them by block, biome or activity, and export a selection or save an edited copy of your world.
 
-**[Download Preview 26 for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.26/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.26) · [User guide](docs/desktop.md)
+**[Download v0.1.0 for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0) · [User guide](docs/desktop.md)
 
 > [!IMPORTANT]
 > Close Minecraft or the server and work on a copy. Keep an untouched backup. [Check edits made with earlier previews](docs/cli.md#check-older-edits).
@@ -19,7 +19,7 @@ A native Windows map editor for **Minecraft Java Edition**. Find chunks on a ter
 
 [Build from source](docs/development.md) · [Benchmarks](docs/benchmarks.md) · [Testing](docs/testing.md)
 
-The guides track the current source. Each Windows download includes documentation for that build.
+Each download includes guides for that version. [Report a bug](https://github.com/vetoul/mca-selector-rust/issues/new) with your Minecraft version, the steps to reproduce it, and what you expected to happen. Pull requests are welcome.
 
 An independent Rust rewrite of [Querz’s MCA Selector](https://github.com/Querz/mcaselector), built with GPUI, wgpu, Rayon, SQLite and [conic-worldmap](https://github.com/conic-apps/conic-worldmap).
 [MIT license](LICENSE) · [Credits and third-party notices](docs/credits.md)

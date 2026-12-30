@@ -57,7 +57,7 @@ See [credits](credits.md) for the source and licenses of the generated tables.
 
 ## Publishing
 
-Keep routine test builds local. Group related changes into a tested milestone and keep a single public Windows preview. Put setup and the current download in the README, detailed changes in the guides and a short summary of user-visible changes in the release notes.
+Keep routine test builds local and GitHub previews in draft. Publish tested Windows releases with a version tag and the ZIP checksum. Put setup and the current download in the README, detailed changes in the guides and a short summary of user-visible changes in the release notes.
 
 The ZIP uses an explicit file list and fixed timestamps in `scripts/package.ps1`. With the same packaging runtime and identical input bytes, repeated packaging yields the same checksum. Separate compiler runs can still produce different executables. Update it when adding a guide or license. Extract the ZIP into a new directory to check both executables, the notices and the bundled guides before publishing.
 

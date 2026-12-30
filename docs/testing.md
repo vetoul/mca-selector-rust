@@ -4,7 +4,7 @@
 
 ## Known limitations
 
-Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Remaining compatibility work includes Groovy scripts tied to Java desktop state, some older block and biome mappings, complete localization and broader testing on copies of real saves. Do not use it as the only copy of a world.
+Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. Some Groovy scripts depend on the Java desktop, and some older block and biome mappings are incomplete. Parts of the interface still use English. Coverage of real saves varies by version. Close the game or server, work on a copy and keep an untouched backup.
 
 ## Run the optional Windows tests
 
