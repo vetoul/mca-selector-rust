@@ -112,17 +112,24 @@ fn check_selection(studio: &Entity<Studio>, win: &mut Window, cx: &mut App) -> R
     win.draw(cx).clear(cx);
     let center = studio.read(cx).bounds.get().center();
     let button = MouseButton::Left;
-    for (chunk, count) in [(-24, 0), (-8, 1), (8, 2)] {
-        let position = center + point(px((chunk as f32 + 0.5) * 6.), px(3.));
+    let at = |x: i32| center + point(px((x as f32 + 0.5) * 6.), px(3.));
+    // Finish with a fast drag across the hole and the region boundary.
+    // Only the button-up event carries the far endpoint.
+    for (start, end, count, edits) in [
+        (-24, -24, 0, 0),
+        (-8, -8, 1, 1),
+        (8, 8, 2, 2),
+        (-24, 8, 25, 3),
+    ] {
         let down = MouseDownEvent {
             button,
-            position,
+            position: at(start),
             click_count: 1,
             ..Default::default()
         };
         let up = MouseUpEvent {
             button,
-            position,
+            position: at(end),
             click_count: 1,
             ..Default::default()
         };
@@ -131,10 +138,11 @@ fn check_selection(studio: &Entity<Studio>, win: &mut Window, cx: &mut App) -> R
         win.dispatch_event(up.to_platform_input(), cx);
         win.draw(cx).clear(cx);
         let s = studio.read(cx);
-        ensure!(s.count == count && s.selected.contains(chunk, 16) == (count != 0));
-        ensure!(s.undo.len() == count as usize && s.pending.is_empty());
+        ensure!(s.count == count && s.selected.contains(end, 16) == (count != 0));
+        ensure!(!s.selected.contains(-24, 16));
+        ensure!(s.undo.len() == edits && s.pending.is_empty());
     }
-    println!("Transparent headers kept both occupied chunks selectable and the hole empty");
+    println!("Clicks and a cross-region drag on transparent headers skipped the hole");
     Ok(())
 }
 

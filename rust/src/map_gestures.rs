@@ -41,6 +41,21 @@ impl Gesture {
 }
 
 impl Studio {
+    pub(super) fn track_map_pointer(&mut self, p: (f64, f64)) -> bool {
+        if let Some((button, (x, y))) = self.pan_drag {
+            Gesture::Pan(p.0 - x, p.1 - y).apply(&mut self.camera, p);
+            self.pan_drag = Some((button, p));
+            self.hover = Some(self.camera.chunk_at(p));
+        } else {
+            let cell = self.hit(p);
+            if !self.extend_pointer(cell) && self.hover == Some(cell) {
+                return false;
+            }
+            self.hover = Some(cell);
+        }
+        true
+    }
+
     fn navigate_map(&mut self, position: Point<Pixels>, gesture: Gesture, cx: &mut Context<Self>) {
         let p = viewport::local(position, self.bounds.get());
         if !p.0.is_finite() || !p.1.is_finite() || !gesture.apply(&mut self.camera, p) {
@@ -141,6 +156,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn release_finishes_a_rectangle_or_the_last_brush_segment(cx: &mut TestAppContext) {
+        use MouseButton::{Left, Right};
+        let (_tmp, view, cx) = setup(cx);
+        let start = view.read_with(cx, |s, _| s.bounds.get().center());
+        let corner = start + point(px(24.), px(0.));
+        let end = corner + point(px(0.), px(24.));
+        for (shift, count) in [(false, 9), (true, 5)] {
+            let mods = Modifiers {
+                shift,
+                ..Default::default()
+            };
+            for button in [Left, Right] {
+                cx.simulate_mouse_down(start, button, mods);
+                if shift {
+                    cx.simulate_mouse_move(corner, button, mods);
+                }
+                // No intervening move at the release point.
+                cx.simulate_mouse_up(end, button, mods);
+                view.read_with(cx, |s, _| {
+                    assert_eq!(s.count, if button == Left { count } else { 0 });
+                    assert_eq!(s.selected.contains(18, 18), button == Left);
+                    assert_eq!(s.selected.contains(18, 17), button == Left);
+                    assert_eq!(s.selected.contains(17, 17), !shift && button == Left);
+                    assert_eq!(s.undo.len(), if button == Left { 1 } else { 2 });
+                });
+            }
+            cx.simulate_keystrokes("ctrl-z");
+            view.read_with(cx, |s, _| assert_eq!(s.count, count));
+            cx.simulate_keystrokes("ctrl-z");
+            view.read_with(cx, |s, _| assert_eq!(s.count, 0));
+        }
+    }
+
+    #[gpui::test]
+    fn release_over_the_sidebar_keeps_the_last_map_preview(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        let bounds = view.read_with(cx, |s, _| s.bounds.get());
+        let start = bounds.center();
+        let end = start + point(px(24.), px(0.));
+        let outside = point(bounds.left() - px(2.), start.y);
+        let left = MouseButton::Left;
+        cx.simulate_mouse_down(start, left, Default::default());
+        cx.simulate_mouse_move(end, left, Default::default());
+        cx.simulate_mouse_up(outside, left, Default::default());
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, 3);
+            assert!(s.selected.contains(18, 16));
+            assert!(s.map_button().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn oversized_release_rejects_the_entire_empty_position_edit(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        view.update(cx, |s, cx| {
+            s.include_empty = true;
+            s.camera.scale = 0.000004;
+            cx.notify();
+        });
+        let start = view.read_with(cx, |s, _| s.bounds.get().center());
+        let end = start + point(px(64.), px(64.));
+        for shift in [false, true] {
+            let mods = Modifiers {
+                shift,
+                ..Default::default()
+            };
+            cx.simulate_mouse_down(start, MouseButton::Left, mods);
+            cx.simulate_mouse_up(end, MouseButton::Left, mods);
+            view.read_with(cx, |s, _| {
+                assert!(s.error && s.status == viewport::POSITIONS_TOO_LARGE);
+                assert!(s.selected.regions.is_empty());
+                assert!(s.undo.is_empty());
+                assert!(s.map_button().is_none());
+            });
+        }
+    }
+
+    #[gpui::test]
     fn only_the_starting_button_can_finish_a_selection(cx: &mut TestAppContext) {
         use MouseButton::{Left, Middle, Right};
         let (_tmp, view, cx) = setup(cx);
@@ -175,7 +268,7 @@ mod tests {
         cx.simulate_mouse_down(a, Middle, Default::default());
         cx.simulate_mouse_down(a, Left, Default::default());
         cx.simulate_mouse_up(a, Left, Default::default());
-        cx.simulate_mouse_move(b, Middle, Default::default());
+        cx.simulate_mouse_move(a + point(px(12.), px(0.)), Middle, Default::default());
         cx.simulate_mouse_up(b, Middle, Default::default());
         view.read_with(cx, |s, _| {
             assert_eq!(s.count, 0);
@@ -194,7 +287,6 @@ mod tests {
         cx.simulate_mouse_down(a, Left, Default::default());
         cx.simulate_mouse_down(a, Right, Default::default());
         cx.simulate_mouse_up(a, Right, Default::default());
-        cx.simulate_mouse_move(b, Left, Default::default());
         cx.simulate_mouse_up(b, Left, Default::default());
         view.read_with(cx, |s, _| {
             assert_eq!(s.tools.offset, Some((2, -1)));

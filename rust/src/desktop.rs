@@ -1539,21 +1539,12 @@ impl Studio {
             return;
         }
         let p = viewport::local(e.position, self.bounds.get());
-        let cell = self.hit(p);
         if e.pressed_button.is_none() && self.map_button().is_some() {
             self.cancel_map_gesture();
-        } else if let Some((button, (a, b))) = self.pan_drag {
-            self.camera.x -= (p.0 - a) / self.camera.scale;
-            self.camera.z -= (p.1 - b) / self.camera.scale;
-            self.pan_drag = Some((button, p));
-        } else if !self.extend_pointer(cell) && self.hover == Some(cell) {
+            self.hover = Some(self.hit(p));
+        } else if !self.track_map_pointer(p) {
             return;
         }
-        self.hover = Some(if self.pan_drag.is_some() {
-            self.camera.chunk_at(p)
-        } else {
-            cell
-        });
         cx.notify();
     }
     fn extend_pointer(&mut self, cell: (i32, i32)) -> bool {
@@ -1590,6 +1581,12 @@ impl Studio {
         }
         if self.map_button() != Some(e.button) {
             return;
+        }
+        // Windows can deliver the last position only on button-up. The root
+        // also receives releases over panels, where the last preview wins.
+        let bounds = self.bounds.get();
+        if self.world.is_some() && bounds.contains(&e.position) {
+            self.track_map_pointer(viewport::local(e.position, bounds));
         }
         self.pan_drag = None;
         self.grab = None;
