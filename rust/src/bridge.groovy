@@ -35,6 +35,7 @@ import net.querz.nbt.Tag
 @CompileStatic
 final class McaSelectorBridge {
     private static final int ACK = 0x4D434131
+    private static final int REMOVE_RECORD = -2
     private static final DataInputStream input = new DataInputStream(new BufferedInputStream(System.in))
     private static final DataOutputStream output = new DataOutputStream(new BufferedOutputStream(System.out))
     private final int[] results = new int[64]
@@ -357,7 +358,12 @@ final class McaSelectorBridge {
             output.writeInt(0)
             return
         }
-        if (chunk.getData() == null) throw new IOException('Cannot remove a chunk in apply')
+        // Java's MCA writer skips a chunk whose script cleared its data.
+        // A missing input (0) and a failed response (-1) are distinct.
+        if (chunk.getData() == null) {
+            output.writeInt(REMOVE_RECORD)
+            return
+        }
         // The worker serializes one layer at a time. writeTo finishes
         // copying it into the pipe before the next layer reuses the array.
         if (encoded == null) {

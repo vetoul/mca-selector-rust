@@ -101,6 +101,121 @@ int get(data) {
 }
 
 #[test]
+#[ignore = "requires a trusted local MCA Selector 2.9 jar and Java"]
+fn groovy_removes_only_explicit_records_and_rolls_back_failed_jobs() -> Result<()> {
+    use mca_selector::{
+        operations::apply,
+        region::{Reader, Writer, encode},
+        selection::Region,
+    };
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("generated");
+    let dest = tmp.path().join("copy");
+    let jar = jar()?;
+    let mut original = Vec::new();
+    for layer in ["region", "entities", "poi"] {
+        let dir = src.join(layer);
+        fs::create_dir_all(&dir)?;
+        let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+        for i in 0..4 {
+            if layer == "poi" && i != 2 {
+                continue;
+            }
+            let root = fastnbt::nbt!({"DataVersion":3465,"layer":layer,"marker":i as i32});
+            let bytes = fastnbt::to_bytes(&root)?;
+            if layer == "region" && matches!(i, 0 | 3) {
+                writer.push(i, 900 + i as u32, &[0, 0, 0, 1, 0x83])?;
+                fs::write(dir.join(format!("c.{i}.0.mcc")), bytes)?;
+            } else {
+                writer.push(i, 900 + i as u32, &encode(&bytes)?)?;
+            }
+        }
+        writer.finish()?;
+        if layer == "entities" {
+            // An inline record does not own a namesake external file.
+            fs::write(dir.join("c.1.0.mcc"), b"unmanaged")?;
+        }
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            original.push((path.clone(), fs::read(path)?));
+        }
+    }
+    let mut selected = Selection::default();
+    for x in 0..3 {
+        selected.set(x, 0, true);
+    }
+    let world = World::open(&src)?;
+    let script = r#"
+void before() {}
+void apply(data) {
+    assert data.selected()
+    switch (data.location().getX()) {
+        case 0:
+            data.region().setData(null)
+            data.entities().getData().putInt("updated",24)
+            break
+        case 1:
+            data.entities().setData(null)
+            data.region().getData().putInt("updated",57)
+            break
+        case 2:
+            data.poi().setData(null)
+            break
+        default:
+            throw new IllegalStateException("unselected callback")
+    }
+}
+"#;
+    let run = |after: &str| -> Result<()> {
+        let job =
+            Changes::trusted_groovy(&jar, &format!("{script}\nvoid after() {{ {after} }}"), true)?;
+        apply(&world, &selected, Edit::Change(&job), &dest)
+    };
+    let failure = run("throw new IllegalStateException('rollback after removal')").unwrap_err();
+    assert!(
+        format!("{failure:#}").contains("rollback after removal"),
+        "{failure:#}"
+    );
+    assert!(!dest.exists());
+    run("")?;
+    assert!(!dest.join("poi/r.0.0.mca").exists());
+    assert!(!dest.join("region/c.0.0.mcc").exists());
+    assert_eq!(fs::read(dest.join("entities/c.1.0.mcc"))?, b"unmanaged");
+    assert_eq!(
+        fs::read(dest.join("region/c.3.0.mcc"))?,
+        fs::read(src.join("region/c.3.0.mcc"))?
+    );
+    for (layer, removed, updated, number) in [("region", 0, 1, 57), ("entities", 1, 0, 24)] {
+        let mut before = Reader::open(&src.join(layer), Region(0, 0))?;
+        let mut after = Reader::open(&dest.join(layer), Region(0, 0))?;
+        let mut expected = before.mask;
+        expected.set(removed, false);
+        assert_eq!(after.mask, expected);
+        for i in expected.indices() {
+            assert_eq!(after.slots[i].timestamp, before.slots[i].timestamp);
+            if i == updated {
+                let mut data = vec![];
+                after.decode(i, &mut vec![], &mut data)?;
+                let root = fastnbt::from_bytes::<fastnbt::Value>(&data)?;
+                assert_eq!(
+                    root,
+                    fastnbt::nbt!({"DataVersion":3465,"layer":layer,"marker":i as i32,"updated":number})
+                );
+            } else {
+                let (mut old, mut new) = (vec![], vec![]);
+                before.raw(i, &mut old)?;
+                after.raw(i, &mut new)?;
+                assert_eq!(old, new);
+            }
+        }
+    }
+    for (path, data) in original {
+        assert_eq!(fs::read(path)?, data);
+    }
+    Ok(())
+}
+
+#[test]
 fn trusted_changes_validate_the_destination_before_loading_any_code() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("src");

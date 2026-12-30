@@ -20,6 +20,9 @@ use std::{
 };
 
 const ACK: u32 = 0x4D434131;
+// Only the per-layer response in a trusted apply callback can remove data.
+// Zero still means absent input and -1 is the worker's error marker.
+const REMOVE_RECORD: u32 = (-2i32) as u32;
 const GATE: u8 = 1;
 const CHUNK: u8 = 2;
 const END: u8 = 3;
@@ -472,6 +475,38 @@ impl Drop for Worker {
 pub(crate) struct Header {
     pub timestamp: u32,
     pub codec: u8,
+}
+
+/// Validate the frame before allocating a payload or changing the output mask.
+/// Only the explicit marker on an existing record can request removal.
+#[derive(Debug, PartialEq, Eq)]
+enum RecordFrame {
+    Absent,
+    Remove,
+    Payload(usize),
+}
+
+fn record_frame(size: u32, present: bool) -> Result<RecordFrame> {
+    match (present, size) {
+        (false, 0) => Ok(RecordFrame::Absent),
+        (false, _) => anyhow::bail!("Groovy returned data for a missing record"),
+        (true, REMOVE_RECORD) => Ok(RecordFrame::Remove),
+        (true, 0) => anyhow::bail!("Groovy omitted an existing record"),
+        (true, n) if n as usize <= LIMIT => Ok(RecordFrame::Payload(n as usize)),
+        _ => anyhow::bail!("Script output exceeds 32 MiB"),
+    }
+}
+
+pub(crate) enum RecordChange {
+    Keep,
+    Replace(Vec<u8>),
+    Remove,
+}
+
+impl From<Option<Vec<u8>>> for RecordChange {
+    fn from(value: Option<Vec<u8>>) -> Self {
+        value.map_or(Self::Keep, Self::Replace)
+    }
 }
 
 // Java 2.9 interns float and double zeros, so a negative zero comes back
@@ -966,7 +1001,7 @@ impl Worker {
         pos: (i32, i32),
         headers: &mut [Header; 3],
         selected: bool,
-    ) -> Result<[Option<Vec<u8>>; 3]> {
+    ) -> Result<[RecordChange; 3]> {
         let mut records = [None, None, None];
         for (record, bytes) in records.iter_mut().zip(inputs) {
             *record = bytes.map(ScriptRecord::read).transpose()?;
@@ -977,20 +1012,24 @@ impl Worker {
             self.send(*header, record.as_ref().map_or(&[], |r| &r.bytes))?;
         }
         self.tx.flush()?;
-        let mut result = [None, None, None];
+        let mut result = [const { RecordChange::Keep }; 3];
         for (((value, header), out), layer) in records
             .into_iter()
             .zip(headers)
             .zip(&mut result)
             .zip(crate::script::LAYERS)
         {
-            let len = self.header()? as usize;
-            ensure!(len <= LIMIT, "Script output exceeds 32 MiB");
-            ensure!(
-                value.is_some() == (len != 0),
-                "Script changed chunk presence"
-            );
-            let Some(old) = value else { continue };
+            let frame = record_frame(self.header()?, value.is_some())
+                .with_context(|| format!("Invalid Groovy {layer} response"))?;
+            let len = match frame {
+                RecordFrame::Absent => continue,
+                RecordFrame::Remove => {
+                    *out = RecordChange::Remove;
+                    continue;
+                }
+                RecordFrame::Payload(len) => len,
+            };
+            let old = value.context("missing input record")?;
             let mut codec = [0];
             header.timestamp = self.word()?;
             self.rx.read_exact(&mut codec)?;
@@ -1008,7 +1047,7 @@ impl Worker {
             check_coordinates(layer, &old.value, &new)?;
             let mut restored = false;
             let changed = reconcile(&old.value, &mut new, &mut restored);
-            *out = old.finish(bytes, changed, restored.then_some(&new))?;
+            *out = old.finish(bytes, changed, restored.then_some(&new))?.into();
         }
         Ok(result)
     }
@@ -1109,7 +1148,7 @@ impl Groovy {
         pos: (i32, i32),
         headers: &mut [Header; 3],
         selected: bool,
-    ) -> Result<[Option<Vec<u8>>; 3]> {
+    ) -> Result<[RecordChange; 3]> {
         self.use_worker(|w| w.change(inputs, pos, headers, selected))
             .with_context(|| format!("Groovy apply at chunk {},{}", pos.0, pos.1))
     }
@@ -1293,6 +1332,27 @@ pub fn filter_script(
 mod tests {
     use super::*;
     use fastnbt::{IntArray, nbt};
+
+    #[test]
+    fn groovy_removals_require_an_explicit_marker_and_an_existing_record() -> Result<()> {
+        assert_eq!(record_frame(0, false)?, RecordFrame::Absent);
+        assert_eq!(record_frame(REMOVE_RECORD, true)?, RecordFrame::Remove);
+        for size in [1, 4, LIMIT as u32] {
+            assert_eq!(
+                record_frame(size, true)?,
+                RecordFrame::Payload(size as usize)
+            );
+            assert!(record_frame(size, false).is_err());
+        }
+        assert!(record_frame(0, true).is_err());
+        assert!(record_frame(REMOVE_RECORD, false).is_err());
+        for size in [LIMIT as u32 + 1, u32::MAX, REMOVE_RECORD - 1] {
+            for present in [true, false] {
+                assert!(record_frame(size, present).is_err());
+            }
+        }
+        Ok(())
+    }
 
     #[cfg(windows)]
     #[test]

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     changes::{Changes, Standalone},
-    groovy::{Groovy, Header, Hook},
+    groovy::{Groovy, Header, Hook, RecordChange},
     region::{Reader, Timestamps, Writer},
     script::LAYERS,
     selection::{Mask, Region, Selection},
@@ -113,6 +113,7 @@ pub(super) fn apply(
 struct Layer {
     dir: PathBuf,
     reader: Reader,
+    expected: Mask,
     writer: Writer,
     raw: Vec<u8>,
     original: Vec<u8>,
@@ -138,13 +139,20 @@ impl Layer {
         self.writer.push(slot, timestamp, &self.raw)
     }
 
-    fn finish(self) -> Result<File> {
+    fn finish(self) -> Result<Option<File>> {
         let mut file = self.writer.seal()?;
         ensure!(
-            Reader::verify_staged(&mut file)? == self.reader.mask,
+            Reader::verify_staged(&mut file)? == self.expected,
             "Edit changed the chunk mask"
         );
-        Ok(file)
+        if self.expected.is_empty() {
+            // Only the new, verified staging file is empty. The source file
+            // stays open and unchanged, even if a later callback fails.
+            drop(file);
+            fs::remove_file(self.dir.join(self.reader.pos.name()))?;
+            return Ok(None);
+        }
+        Ok(Some(file))
     }
 }
 
@@ -206,6 +214,7 @@ fn rewrite(
         let writer = Writer::create(&dir.join(r.name()))?;
         *layer = Some(Layer {
             dir,
+            expected: reader.mask,
             reader,
             writer,
             raw: Vec::new(),
@@ -265,7 +274,7 @@ fn rewrite(
         remaining = tail;
     }
     for layer in layers.into_iter().flatten() {
-        outputs.push(layer.finish()?);
+        outputs.extend(layer.finish()?);
     }
     Ok(outputs)
 }
@@ -348,14 +357,24 @@ fn edit_slot(
         Some(Runner::Trusted { program, selected }) => {
             program.change(inputs, pos, &mut headers, *selected)?
         }
-        Some(Runner::Native(program)) => native_slot(program, inputs, pos)?,
+        Some(Runner::Native(program)) => native_slot(program, inputs, pos)?.map(RecordChange::from),
         None => changes
             .apply_slot(inputs, pos)
-            .with_context(|| format!("Editing chunk {}, {}", pos.0, pos.1))?,
+            .with_context(|| format!("Editing chunk {}, {}", pos.0, pos.1))?
+            .map(RecordChange::from),
     };
     for ((layer, edited), header) in layers.iter_mut().zip(edits).zip(headers) {
         let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(slot)) else {
             continue;
+        };
+        let edited = match edited {
+            RecordChange::Keep => None,
+            RecordChange::Replace(bytes) => Some(bytes),
+            RecordChange::Remove => {
+                // This skips both the MCA slot and any external MCC payload.
+                file.expected.set(slot, false);
+                continue;
+            }
         };
         let codec = changes.codec.unwrap_or(header.codec);
         let changed = edited.is_some() || codec != file.raw[4];

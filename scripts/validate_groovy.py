@@ -331,6 +331,55 @@ boolean filter(ChunkData data) {
     print("Verified 201 UTF-8 and modified UTF-8 records, 34 matches, overlay sum and rollback", flush=True)
 
 
+def check_layer_removals(root, trusted, reference):
+    """Match Java's per-record setData(null) semantics on generated data."""
+    world = root / "removal input"
+    generate(world)
+    script = root / "remove layers.groovy"
+    script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+void before() {}
+void apply(ChunkData data) {
+    assert data.selected()
+    if (data.location().getX() == 1) {
+        data.region().setData(null)
+        data.entities().getData().putInt("updated", 24)
+    } else {
+        data.region().getData().putInt("updated", 57)
+        data.entities().setData(null)
+        data.poi().setData(null)
+    }
+}
+void after() {}
+""", encoding="utf-8")
+    csv = root / "removal.csv"
+    csv.write_text("0;0;1;7\n0;0;3;7\n", encoding="utf-8")
+    snapshot = {p: p.read_bytes() for p in world.rglob("*.mca")}
+    for label, cmd in [("Java", reference), ("Rust", trusted)]:
+        dest = root / ("removal " + label)
+        if label == "Java":
+            shutil.copytree(world, dest)
+            paths = ["-w", dest]
+        else:
+            paths = ["-w", world, "-o", dest]
+        subprocess.run([*cmd, "-m", "change", *paths, "-s", csv, "--script", script,
+                        "--process-threads", "1"], cwd=root, capture_output=True, timeout=90, check=True)
+        for layer, removed, update in [("region", 1, 57), ("entities", 3, 24), ("poi", 3, None)]:
+            path = Path(layer) / REGION.name
+            original = {i: (stamp, raw) for i, stamp, raw in records(world / path)}
+            output = {i: (stamp, raw) for i, stamp, raw in records(dest / path)}
+            assert set(output) == set(original) - {7 * 32 + removed}, (label, layer)
+            for i, (stamp, raw) in output.items():
+                old_stamp, old_raw = original[i]
+                expected = parse(old_raw)
+                if i % 32 != 2 and update is not None:
+                    expected["updated"] = nbt.Int(update)
+                elif label == "Rust":
+                    assert raw == old_raw, (layer, i)
+                assert stamp == old_stamp and canonical(parse(raw)) == canonical(expected), (label, layer, i)
+        assert {p: p.read_bytes() for p in world.rglob("*.mca")} == snapshot
+    print("Matched Java removals, sibling edits, surviving NBT and timestamps in all three layers")
+
+
 def check_list_types(root, trusted, reference):
     """Empty list types are observable and editable even with no other tag changes."""
     src = root / "list types"
@@ -1043,6 +1092,7 @@ void after() { assert calls.get() == 1024 }
         check_bindings(root, world, trusted, reference)
         check_float_bits(root, trusted)
         check_layer_lengths(root, trusted)
+        check_layer_removals(root, trusted, reference)
         check_list_types(root, trusted, reference)
         check_scan_text(root, trusted)
         if args.adapter:
