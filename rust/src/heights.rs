@@ -410,6 +410,61 @@ fn check_rows(tags: &Tags, layers: usize) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn section_coordinate(value: &Value) -> Option<i32> {
+    match value {
+        Value::Byte(y) => Some(i32::from(*y)),
+        Value::Short(y) => Some(i32::from(*y)),
+        Value::Int(y) => Some(*y),
+        Value::Long(y) => i32::try_from(*y).ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn has_terrain(tags: &Tags) -> bool {
+    tags.contains_key("block_states")
+        || tags.contains_key("biomes")
+        || tags.contains_key("noise_biomes")
+}
+
+/// Section coordinates in a palette chunk. Missing rows leave the upper
+/// limit unknown. An empty or sparse terrain list cannot establish it.
+#[derive(Clone, Copy)]
+pub(crate) struct SavedSections {
+    pub min: Option<i32>,
+    pub end: Option<i32>,
+}
+
+impl SavedSections {
+    pub(crate) fn read(body: &Tags) -> Result<Self> {
+        let min = match body.get("yPos") {
+            Some(value) => {
+                let y = section_coordinate(value).context("invalid yPos")?;
+                Some(i32::from(
+                    i8::try_from(y).context("yPos outside section range")?,
+                ))
+            }
+            None => None,
+        };
+        let rows = match body.get("PostProcessing") {
+            Some(Value::List(rows)) if !rows.is_empty() => Some(rows),
+            None | Some(Value::List(_)) => None,
+            _ => bail!("invalid PostProcessing"),
+        };
+        let end = if let (Some(min), Some(rows)) = (min, rows) {
+            ensure!(
+                rows.len() <= 256 && rows.iter().all(|row| matches!(row, Value::List(_))),
+                "invalid PostProcessing"
+            );
+            let end = min + rows.len() as i32;
+            ensure!(end <= 128, "build height outside section range");
+            Some(end)
+        } else {
+            None
+        };
+        Ok(Self { min, end })
+    }
+}
+
 pub(crate) fn light_marker(tags: &Tags) -> bool {
     tags.keys()
         .all(|key| matches!(key.as_str(), "Y" | "SkyLight" | "BlockLight"))

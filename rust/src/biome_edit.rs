@@ -1,5 +1,6 @@
 //! Version-aware changes to numeric biome columns, 3D grids and palettes.
 use super::{FieldError, Tags};
+use crate::heights::{SavedSections, has_terrain, section_coordinate};
 use crate::{legacy, query::get};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{ByteArray, IntArray, Value};
@@ -268,6 +269,31 @@ fn numeric(body: &mut Tags, version: i64, assignment: &Assignment, force: bool) 
     Ok(true)
 }
 
+// Lighting can spill into the sections immediately outside the build
+// range. Creating a biome palette there would turn a marker into terrain.
+fn can_create_palette(tags: &Tags, saved: SavedSections) -> Result<bool> {
+    let terrain = has_terrain(tags);
+    if let Some(min) = saved.min {
+        let y = tags
+            .get("Y")
+            .and_then(section_coordinate)
+            .context("invalid section Y for biome creation")?;
+        if y < min || saved.end.is_some_and(|end| y >= end) {
+            ensure!(
+                !terrain,
+                "terrain outside saved height range for biome creation"
+            );
+            return Ok(false);
+        }
+        if saved.end.is_some() {
+            return Ok(true);
+        }
+    }
+    // Without a complete range, preserve light-only rows. A section with
+    // block states or a pending biome grid is still real terrain.
+    Ok(terrain || !(tags.contains_key("SkyLight") || tags.contains_key("BlockLight")))
+}
+
 pub(super) fn apply(
     body: &mut Tags,
     wrapped: bool,
@@ -284,6 +310,7 @@ pub(super) fn apply(
         return numeric(body, version, assignment, force);
     }
     let pending = crate::chunk_status::pending(version, body.get("status").and_then(Value::as_str));
+    let saved = force.then(|| SavedSections::read(body)).transpose()?;
     let Some(sections) = body.get_mut(key) else {
         return Ok(false);
     };
@@ -303,7 +330,10 @@ pub(super) fn apply(
         } else {
             "biomes"
         };
-        let value = if force {
+        let value = if let Some(saved) = saved {
+            if !tags.contains_key(key) && !can_create_palette(tags, saved)? {
+                continue;
+            }
             tags.entry(key.into())
                 .or_insert_with(|| Value::Compound(Tags::new()))
         } else if let Some(value) = tags.get_mut(key) {

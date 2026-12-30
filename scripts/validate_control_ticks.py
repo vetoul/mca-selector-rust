@@ -254,6 +254,52 @@ def check_dimensions(exe, command, root):
     print("Minecraft reopened the original and copied sites in all three dimensions.")
 
 
+def check_lighting_borders(exe, command, root):
+    capture = simulate(command, root / "capture", "borders")
+    original = capture.read_bytes()
+    src, dst = root / "source", root / "edited"
+    (src / REGION).parent.mkdir(parents=True)
+    shutil.copyfile(capture, src / REGION)
+    selection = root / "center.csv"
+    selection.write_text("0;0;0;0\n", encoding="ascii")
+    in_place = exe.suffix.lower() == ".jar"
+    if in_place:
+        shutil.copytree(src, dst)
+        run(command[0], "-Djava.awt.headless=true", "-jar", exe, "-m", "change", "-w", dst,
+            "-s", selection, "--force", "--fields", "Biome=forest,ForceBlend=true")
+    else:
+        run(exe, "-m", "change", "-w", src, "-o", dst, "-s", selection,
+            "--force", "--fields", "Biome=forest,ForceBlend=1")
+    assert (src / REGION).read_bytes() == capture.read_bytes() == original
+
+    # Only the central chunk is edited. Check every tag before the game
+    # recalculates lighting and heightmaps when it opens the copy.
+    before, after = list(records(capture)), list(records(dst / REGION))
+    assert before[0][0] == after[0][0] == 0
+    if not in_place:
+        assert before[0][1] == after[0][1]
+    assert before[1:] == after[1:]
+    expected = parse(before[0][2])
+    expected.pop("Heightmaps")
+    expected.pop("isLightOn")
+    expected["blending_data"] = n.Compound(min_section=n.Int(-4), max_section=n.Int(20))
+    sections = {int(row["Y"]): row for row in expected["sections"]}
+    assert set(sections) == set(range(-5, 21))
+    for y in (-5, 20):
+        assert "BlockLight" in sections[y] and "biomes" not in sections[y]
+    for y in range(-4, 20):
+        grid = sections[y]["biomes"]
+        grid.pop("data", None)
+        assert list(grid["palette"]) == ["minecraft:desert"]
+        grid["palette"] = n.List([n.String("minecraft:forest")])
+    actual = parse(after[0][2])
+    assert actual.get("blending_data") == expected["blending_data"], actual.get("blending_data")
+    assert canonical(expected) == canonical(actual)
+    simulate(command, root / "reopen", "relit", dst / REGION)
+    print("Minecraft reopened the forest chunk with glowstone at full brightness on both boundaries. "
+          f"Both lighting rows and all {len(before) - 1} neighboring chunks were preserved.")
+
+
 def add_plateau(root, exe, java, dimensions, name, settings, end_section, height):
     # Omit empty sections. The last saved section is solid all the way to its top.
     sections = n.List[n.Compound]()
@@ -332,20 +378,24 @@ def main():
     if not __debug__:
         raise RuntimeError("Run without Python optimization to enable verification")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("exe", type=Path, help="Rust CLI or, for --blending, a Java MCA Selector JAR")
+    parser.add_argument("exe", type=Path, help="Rust CLI or, for --blending or --light-borders, a Java MCA Selector JAR")
     parser.add_argument("minecraft", type=Path)
     parser.add_argument("--java", default="java")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--dimensions", action="store_true",
                        help="Also test chest edits and shifted imports across three dimensions in a disposable save")
+    group.add_argument("--light-borders", action="store_true",
+                       help="Only test forced biome changes with glowstone at both build limits")
     group.add_argument("--blending", action="store_true",
                        help="Only test terrain generation next to ForceBlend edits at two different heights")
     args = parser.parse_args()
-    if args.exe.suffix.lower() == ".jar" and not args.blending:
-        parser.error("Testing a Java editor JAR requires --blending")
+    if args.exe.suffix.lower() == ".jar" and not (args.blending or args.light_borders):
+        parser.error("Testing a Java editor JAR requires --blending or --light-borders")
     command = [args.java, "-Xmx2g", "-Djava.awt.headless=true", "-cp",
                classpath(args.minecraft, "26.4.1"), Path(__file__).resolve().with_name("ControlTickCheck.java")]
     with tempfile.TemporaryDirectory(prefix="mca-control-ticks-") as directory:
+        if args.light_borders:
+            return check_lighting_borders(args.exe.resolve(), command, Path(directory))
         if args.blending:
             client = args.minecraft / "versions/26.4.1/26.4.1.jar"
             return check_blending(args.exe.resolve(), command, Path(directory), client)

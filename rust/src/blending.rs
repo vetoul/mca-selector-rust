@@ -1,6 +1,7 @@
 //! MCA Selector 2.9 uses a version workaround starting at 25w02a.
 //! 1.21.5-rc2 restores the original blending method.
 use super::Tags;
+use crate::heights::{SavedSections, has_terrain, section_coordinate};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 
@@ -35,16 +36,6 @@ pub(super) fn apply(body: &mut Tags, legacy: bool) -> Result<bool> {
     Ok(changed)
 }
 
-fn coordinate(value: &Value) -> Option<i32> {
-    match value {
-        Value::Byte(y) => Some(i32::from(*y)),
-        Value::Short(y) => Some(i32::from(*y)),
-        Value::Int(y) => Some(*y),
-        Value::Long(y) => i32::try_from(*y).ok(),
-        _ => None,
-    }
-}
-
 /// Minecraft writes one PostProcessing row per build section. The sections
 /// list may omit empty terrain or include light data beyond either end.
 /// BlendingData's upper bound is exclusive.
@@ -55,17 +46,15 @@ fn bounds(body: &Tags, sections: &[Value]) -> Result<(i32, i32)> {
         let Value::Compound(tags) = section else {
             bail!("invalid section for ForceBlend")
         };
-        let has_terrain = tags.contains_key("block_states")
-            || tags.contains_key("biomes")
-            || tags.contains_key("noise_biomes");
+        let terrain_row = has_terrain(tags);
         let Some(value) = tags.get("Y") else {
-            ensure!(!has_terrain, "terrain section missing Y for ForceBlend");
+            ensure!(!terrain_row, "terrain section missing Y for ForceBlend");
             continue;
         };
-        let y = coordinate(value).context("invalid section Y for ForceBlend")?;
+        let y = section_coordinate(value).context("invalid section Y for ForceBlend")?;
         fallback.0 = fallback.0.min(y);
         fallback.1 = fallback.1.max(y);
-        if has_terrain {
+        if terrain_row {
             ensure!(i8::try_from(y).is_ok(), "terrain Y outside section range");
             let (low, high) = terrain.get_or_insert((y, y + 1));
             *low = (*low).min(y);
@@ -73,27 +62,8 @@ fn bounds(body: &Tags, sections: &[Value]) -> Result<(i32, i32)> {
         }
     }
 
-    let origin = match body.get("yPos") {
-        Some(value) => {
-            let y = coordinate(value).context("invalid yPos for ForceBlend")?;
-            Some(i32::from(
-                i8::try_from(y).context("yPos outside section range")?,
-            ))
-        }
-        None => None,
-    };
-    let rows = match body.get("PostProcessing") {
-        Some(Value::List(rows)) if !rows.is_empty() => Some(rows),
-        None | Some(Value::List(_)) => None,
-        _ => bail!("invalid PostProcessing for ForceBlend"),
-    };
-    if let (Some(min), Some(rows)) = (origin, rows) {
-        ensure!(
-            rows.len() <= 256 && rows.iter().all(|row| matches!(row, Value::List(_))),
-            "invalid PostProcessing for ForceBlend"
-        );
-        let end = min + rows.len() as i32;
-        ensure!(end <= 128, "ForceBlend height outside section range");
+    let saved = SavedSections::read(body).context("reading build height for ForceBlend")?;
+    if let (Some(min), Some(end)) = (saved.min, saved.end) {
         ensure!(
             terrain.is_none_or(|(low, high)| min <= low && high <= end),
             "terrain outside saved height range for ForceBlend"
@@ -104,7 +74,7 @@ fn bounds(body: &Tags, sections: &[Value]) -> Result<(i32, i32)> {
         // Without either a saved range or terrain, retain Java's estimate.
         return Ok(fallback);
     };
-    let min = origin.unwrap_or(low.min(-4));
+    let min = saved.min.unwrap_or(low.min(-4));
     ensure!(min <= low, "terrain below yPos for ForceBlend");
     Ok((min, high.max(20)))
 }

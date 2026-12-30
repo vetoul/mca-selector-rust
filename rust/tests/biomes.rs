@@ -549,6 +549,116 @@ fn force_creates_only_missing_versioned_arrays_and_keeps_existing_grid_sizes() -
 }
 
 #[test]
+fn force_biomes_excludes_light_borders_and_fills_missing_interior_grids() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    for (version, pending, bottom, end) in [
+        (2834, false, -4, 20),
+        (2844, false, 0, 16),
+        (3465, false, -8, 32),
+        (5141, false, 4, 20),
+        (5141, true, -4, 20),
+    ] {
+        let make = |edited: bool| {
+            let mut middle = nbt!({"Y":bottom,"BlockLight":[B;5i8]});
+            let mut upper = nbt!({"Y":end - 1,"block_states":{"palette":["minecraft:stone"]}});
+            if edited {
+                for row in [&mut middle, &mut upper] {
+                    let Value::Compound(tags) = row else {
+                        unreachable!()
+                    };
+                    let key = if pending { "noise_biomes" } else { "biomes" };
+                    tags.insert(key.into(), nbt!({"palette":["minecraft:forest"]}));
+                }
+            }
+            let rows = vec![
+                nbt!({"Y":bottom-1,"BlockLight":[B;3i8],"custom":700i64}),
+                middle,
+                upper,
+                nbt!({"Y":end,"SkyLight":[B;7i8]}),
+                nbt!({"Y":end+1}),
+            ];
+            let processing = vec![nbt!([]); (end - bottom) as usize];
+            if version == 2834 {
+                return nbt!({"DataVersion":version,"Level":{
+                    "yPos":bottom,"Sections":rows,"PostProcessing":processing}});
+            }
+            let status = if pending {
+                "minecraft:noise_biomes"
+            } else {
+                "minecraft:full"
+            };
+            let mut root = nbt!({"DataVersion":version,"status":status,
+                "yPos":bottom,"sections":rows,"PostProcessing":processing});
+            if edited && let Value::Compound(tags) = &mut root {
+                tags.insert(
+                    "blending_data".into(),
+                    nbt!({"min_section":bottom,"max_section":end}),
+                );
+            }
+            root
+        };
+        let base = dir.path().join(format!("{version}-{pending}"));
+        let world = write(&base.join("in"), &[make(false)])?;
+        let out = base.join("out");
+        let fields = if version == 2834 {
+            "Biome=forest"
+        } else {
+            "Biome=forest,ForceBlend=1"
+        };
+        apply(
+            &world,
+            &all,
+            Edit::Change(&Changes::parse(fields, true)?),
+            &out,
+        )?;
+        assert_eq!(read(&World::open(&out)?, 0)?, make(true));
+        assert_eq!(read(&world, 0)?, make(false));
+    }
+    Ok(())
+}
+
+#[test]
+fn force_biomes_without_saved_height_keeps_lighting_and_rejects_conflicts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let change = Changes::parse("Biome=forest", true)?;
+    let before = nbt!({"DataVersion":3465,"sections":[
+        {"Y":-5i8,"SkyLight":[B;7i8]},
+        {"Y":0i8,"block_states":{},"BlockLight":[B;1i8]},
+        {"Y":20i8,"BlockLight":[B;9i8]}]});
+    let world = write(&dir.path().join("before"), std::slice::from_ref(&before))?;
+    let out = dir.path().join("after");
+    apply(&world, &all, Edit::Change(&change), &out)?;
+    assert_eq!(
+        read(&World::open(&out)?, 0)?,
+        nbt!({"DataVersion":3465,"sections":[
+        {"Y":-5i8,"SkyLight":[B;7i8]},
+        {"Y":0i8,"block_states":{},"BlockLight":[B;1i8],"biomes":{"palette":["minecraft:forest"]}},
+        {"Y":20i8,"BlockLight":[B;9i8]}]})
+    );
+
+    let bad = nbt!({"DataVersion":3465,"yPos":0,"PostProcessing":[[]],
+        "sections":[{"Y":1i8,"block_states":{}}]});
+    let inputs = [before, bad];
+    let world = write(&dir.path().join("conflict"), &inputs)?;
+    let out = dir.path().join("rejected");
+    let err = apply(&world, &all, Edit::Change(&change), &out).unwrap_err();
+    assert!(format!("{err:#}").contains("terrain outside saved height range"));
+    assert!(!out.exists());
+    for (i, input) in inputs.iter().enumerate() {
+        assert_eq!(read(&world, i)?, *input);
+    }
+    Ok(())
+}
+
+#[test]
 fn section_biome_change_drops_old_indices_and_preserves_extension_tags() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let before = nbt!({"DataVersion":3465,"sections":[

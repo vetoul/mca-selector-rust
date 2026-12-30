@@ -19,6 +19,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ButtonBlock;
@@ -254,6 +256,32 @@ public final class ControlTickCheck {
         server.halt(false);
     }
 
+    private void lightingBorders(GameTestServer server, boolean edited) {
+        ServerLevel level = server.overworld();
+        if (start < 0) {
+            level.setChunkForced(0, 0, true);
+            level.getChunk(0, 0);
+            start = level.getGameTime();
+        }
+        long elapsed = level.getGameTime() - start;
+        for (int y : new int[] {level.getMinY(), level.getMaxY()}) {
+            var pos = new BlockPos(8, y, 8);
+            if (elapsed == 0 && !edited) {
+                level.setBlockAndUpdate(pos, Blocks.GLOWSTONE.defaultBlockState());
+            }
+            if (elapsed < 12) continue;
+            if (!level.getBlockState(pos).is(Blocks.GLOWSTONE)
+                    || level.getBrightness(LightLayer.BLOCK, pos) != 15
+                    || !level.getBiome(pos).is(edited ? Biomes.FOREST : Biomes.DESERT)) {
+                throw new AssertionError(pos + " block=" + level.getBlockState(pos)
+                        + " light=" + level.getBrightness(LightLayer.BLOCK, pos) + " biome=" + level.getBiome(pos));
+            }
+        }
+        if (elapsed < 12) return;
+        System.out.println("CONTROL_OK " + (edited ? "relit" : "borders") + " " + elapsed);
+        server.halt(false);
+    }
+
     private static ServerLevel terrainLevel(GameTestServer server, String name, int top, boolean blended) {
         var key = ResourceKey.create(Registries.DIMENSION, Identifier.parse("mca:" + name));
         ServerLevel level = server.getLevel(key);
@@ -318,7 +346,7 @@ public final class ControlTickCheck {
         int[] delays = Arrays.stream(args).skip(1).mapToInt(Integer::parseInt).toArray();
         var worlds = LevelStorageSource.createDefault(Files.createDirectories(Path.of("simulations")));
         var storage = worlds.createAccess("run");
-        if (mode.equals("original") || mode.equals("edited")) {
+        if (mode.equals("original") || mode.equals("edited") || mode.equals("relit")) {
             Path regions = Files.createDirectories(storage.getDimensionPath(Level.OVERWORLD).resolve("region"));
             Files.copy(Path.of("fixture.mca"), regions.resolve("r.0.0.mca"));
         }
@@ -330,6 +358,7 @@ public final class ControlTickCheck {
                 try {
                     switch (mode) {
                         case "blending" -> terrain(test);
+                        case "borders", "relit" -> check.lightingBorders(test, mode.equals("relit"));
                         case "populate", "intact", "trapped", "shifted" -> check.sites(test, mode);
                         case "capture", "original", "edited" -> check.tick(test, mode, delays);
                         default -> throw new AssertionError("Unknown simulation " + mode);
