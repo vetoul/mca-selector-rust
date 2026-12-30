@@ -102,13 +102,16 @@ impl Filter {
             matches = matches
                 .expand_into_while(radius, Some(&world.regions), || !progress.cancelled())?;
             if let Some(mask) = limit {
-                matches.clip(mask);
+                matches =
+                    mask.combine_while(matches, Combine::Intersect, || !progress.cancelled())?;
             }
         }
         // Output actions operate on the matches alone. Adding or subtracting
         // the user's map selection here could trim unrelated chunks.
         match purpose {
-            Purpose::Select => Ok(selection.combine(matches, self.mode)),
+            Purpose::Select => {
+                selection.combine_while(matches, self.mode, || !progress.cancelled())
+            }
             Purpose::Grow => Ok(matches),
             Purpose::Export | Purpose::Trim => {
                 anyhow::ensure!(

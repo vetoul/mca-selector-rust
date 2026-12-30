@@ -169,7 +169,7 @@ At very low zoom, a drag can span millions of missing regions. A rectangle that 
 
 **Ctrl+Shift+U** flips all 1,024 positions in each region of a non-inverted selection. This includes empty positions and regions outside the open world. A fully selected region drops out. The status bar counts only generated chunks in this world. Save a CSV to keep the complete set of positions.
 
-Choose a mode before running a filter or combining a CSV with an existing selection. **Replace** starts over with the new results. **Add** includes them in your selection. **Subtract** removes them. **Intersect** keeps only positions in both sets. All four modes preserve inverted selections. Undo reverses a change in one step.
+Choose a mode before running a filter or combining a CSV with an existing selection. **Replace** starts over with the new results. **Add** includes them in your selection. **Subtract** removes them. **Intersect** keeps only positions in both sets. All four modes preserve inverted selections. You can cancel while the editor combines the results. Your selection and undo history stay unchanged if you cancel. Undo reverses a completed change in one step.
 
 If nothing is selected, opening a CSV loads it exactly as saved. This applies to **Load CSV**, Ctrl+I and files dropped on the map. The editor remembers your mode for the next filter or combined import. Inverted selections and selections of empty chunks still count as existing selections when the counter reads zero.
 

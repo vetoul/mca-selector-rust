@@ -1,3 +1,5 @@
+#[path = "selection_combine.rs"]
+mod combine;
 #[path = "selection_expand.rs"]
 mod expand;
 #[path = "selection_mask.rs"]
@@ -221,33 +223,6 @@ impl Selection {
         !self.inverted && self.regions.is_empty()
     }
 
-    pub fn combine(&self, mut incoming: Self, mode: Combine) -> Self {
-        match mode {
-            Combine::Replace => incoming,
-            Combine::Subtract | Combine::Intersect => {
-                if mode == Combine::Subtract {
-                    incoming.inverted = !incoming.inverted;
-                }
-                incoming.clip(self);
-                incoming
-            }
-            // Only exclusions that were absent from both masks survive.
-            Combine::Add if self.inverted => {
-                let mut result = self.clone();
-                result.regions.retain(|&r, excluded| {
-                    excluded.replace(excluded.intersect(incoming.mask(r).inverted()));
-                    !excluded.is_empty()
-                });
-                result
-            }
-            Combine::Add => {
-                for (&r, selected) in &self.regions {
-                    incoming.set_mask(r, incoming.mask(r).union(**selected));
-                }
-                incoming
-            }
-        }
-    }
     pub fn mask(&self, r: Region) -> Mask {
         let mask = self.regions.get(&r).map(|m| **m).unwrap_or_default();
         if self.inverted { mask.inverted() } else { mask }
@@ -327,23 +302,6 @@ impl Selection {
             "expected a non-inverted selection and radius 1..128"
         );
         expand::grow(self, radius, available, active)
-    }
-    pub fn clip(&mut self, limit: &Selection) {
-        if self.inverted && limit.inverted {
-            // Keep the existing map and extend its exclusions in place.
-            for (&r, m) in &limit.regions {
-                self.union_raw(r, **m);
-            }
-        } else if self.inverted {
-            let mut common = limit.clone();
-            common.clip(self);
-            *self = common;
-        } else {
-            self.regions.retain(|&r, m| {
-                m.replace(m.intersect(limit.mask(r)));
-                !m.is_empty()
-            });
-        }
     }
     pub fn load(path: &Path) -> Result<Self> {
         Self::read(std::io::BufReader::new(std::fs::File::open(path)?))

@@ -515,7 +515,7 @@ pub fn read_selection(
     if selection.is_empty() || mode == Combine::Replace {
         return Ok(Update::LoadedSelection(selection, loaded));
     }
-    let merged = selection.combine(loaded, mode);
+    let merged = selection.combine_while(loaded, mode, || !progress.cancelled())?;
     Ok(Update::Selection(selection, merged))
 }
 
