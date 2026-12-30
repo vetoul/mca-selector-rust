@@ -1,6 +1,9 @@
 """Verify a Windows release ZIP against this checkout and the tested executables.
 
 Python 3.11+. Never extracts files or executes code from the archive.
+With --smoke the two local Windows binaries exchange selections and
+edited copies of a generated world. Check both directions of vertical
+pastes and verify the input files after every operation.
 """
 import argparse
 import hashlib
@@ -74,7 +77,7 @@ def smoke_test(tested, version):
         world = root / "test world"
 
         appdata = root / "local settings"
-        env = dict(os.environ, LOCALAPPDATA=str(appdata))
+        env = dict(os.environ, APPDATA=str(appdata), LOCALAPPDATA=str(appdata))
 
         def run(name, *args):
             process = subprocess.run([tested / name, *args], cwd=root, env=env, timeout=60,
@@ -82,12 +85,12 @@ def smoke_test(tested, version):
             require(process.returncode == 0, f"{name} failed: {process.stderr!r}")
             return process.stdout.decode("utf8").strip()
 
-        def snapshot():
-            return {p.relative_to(world): hashlib.sha256(p.read_bytes()).digest()
-                    for p in world.rglob("*") if p.is_file()}
+        def snapshot(source):
+            return {p.relative_to(source): hashlib.sha256(p.read_bytes()).digest()
+                    for p in source.rglob("*") if p.is_file()}
 
         run("mca-selector-cli.exe", "-m", "fixture", "-o", world, "--side", "1")
-        before = snapshot()
+        before = snapshot(world)
         require(Path("region/r.0.0.mca") in before, "Test world has no region")
         cli = "mca-selector-cli.exe"
         for option in ("-v", "-V", "--version"):
@@ -123,20 +126,47 @@ def smoke_test(tested, version):
         log = (appdata / "MCA Selector" / "cli.log").read_text(encoding="utf8")
         require("index regions=1 chunks=1024" in log and "result=ok" in log, "Invalid scan log")
         require(world.name not in log and str(root) not in log, "World path in debug log")
-        require(snapshot() == before, "Scan changed the test world")
+        require(snapshot(world) == before, "Scan changed the test world")
         print("CLI version aliases and debug scan verified")
         # Independent of either program's CSV and query implementation.
-        expected = {f"0;0;{x};{z}" for z in range(32) for x in range(32)
-                    if (193 * x + 317 * z) % 12000 < 1200}
-        for name in SUBSYSTEMS:
-            csv = root / (name + ".csv")
-            run(name, "-m", "select", "-w", world, "-q",
-                "Status = full AND InhabitedTime < 1200", "-o", csv)
+        coords = [(x, z) for z in range(32) for x in range(32) if (193 * x + 317 * z) % 12000 < 1200]
+        expected = {f"0;0;{x};{z}" for x, z in coords}
+        sand = {f"0;0;{x};{z}" for x, z in coords if (x + z) % 4 == 0}
+
+        def batch(name, mode, source, out, *args):
+            prior = snapshot(source)
+            run(name, "-m", mode, "-w", source, "-o", out, *args)
+            require(snapshot(source) == prior, f"{name} {mode} modified {source.name}")
+            if mode == "import":
+                require(snapshot(world) == before, f"{name} modified the import source")
+
+        def select(name, source, query, csv, wanted=expected):
+            batch(name, "select", source, csv, "-q", query)
             rows = csv.read_text(encoding="utf8").splitlines()
-            require(len(rows) == len(expected) and set(rows) == expected,
-                    f"Unexpected selection in {name}")
-            require(snapshot() == before, f"{name} modified the test world")
-            print(f"{name} selected all {len(expected)} expected chunks without changing the world")
+            require(len(rows) == len(wanted) and set(rows) == wanted,
+                    f"Unexpected selection in {name} for {source.name} with {query}")
+
+        desktop = "MCA Selector.exe"
+        for importer, editor, shift in [(cli, desktop, 1), (desktop, cli, -1)]:
+            selection = root / (importer + ".csv")
+            select(importer, world, "Status = full AND InhabitedTime < 1200", selection)
+            print(f"{importer} selected all {len(expected)} expected chunks without changing the world")
+
+            # Each chunk has one solid section at Y=3. Clearing the pasted
+            # section by its expected Y catches a paste at the wrong height.
+            cleared = root / f"cleared {shift}"
+            pasted = root / f"pasted {shift}"
+            final = root / f"final {shift}"
+            batch(editor, "change", world, cleared, "-s", selection, "--fields", "DeleteSections=3")
+            air = "Palette = air AND Biome = plains"
+            select(importer, cleared, air, cleared.with_suffix(".csv"))
+            batch(importer, "import", cleared, pasted, "--source-world", world, "--source-selection", selection,
+                  "--sections", "3", "--y-offset", str(shift), "--overwrite")
+            select(editor, pasted, 'Palette = "air,sand"', root / f"sand {shift}.csv", sand)
+            select(editor, pasted, 'Palette = "air,grass_block"', root / f"grass {shift}.csv", expected - sand)
+            batch(editor, "change", pasted, final, "-s", selection, "--fields", f"DeleteSections={3 + shift}")
+            select(importer, final, air, final.with_suffix(".csv"))
+            print(f"{importer} and {editor} verified section edits with Y offset {shift:+d}")
 
 
 def check(archive, tested):
