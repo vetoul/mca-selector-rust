@@ -66,6 +66,7 @@ fn script_filters_visit_empty_slots_without_expanding_edits() -> Result<()> {
         "Script: data.region() == null",
         "Script: data.location().getX() == 27 && data.location().getZ() == 19",
         "Script: data.location().chunkToBlock().add(8).equals(Point2i(440, 312))",
+        "Script: data.location().toPoint3i(-17).chunkToBlock().blockToSection() == Point3i(27, -2, 19)",
         "Script: x == 27 && z == 19",
     ] {
         let q = Query::parse(filter)?;
@@ -442,6 +443,64 @@ fn native_point_operations_match_signed_java_coordinates() -> Result<()> {
 }
 
 #[test]
+fn native_point_section_conversions_keep_chunk_height_and_floor_negative_blocks() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(tmp.path())?;
+    let q = Query::parse(
+        r#"Script:
+        import net.querz.mcaselector.util.point.Point3i;
+        import net.querz.mcaselector.io.mca.ChunkData;
+        boolean filter(ChunkData data) {
+            Point3i p = data.location().toPoint3i(-17).sub(33, 0, 1);
+            def section = p.blockToSection();
+            return section == new Point3i(-3, -2, -1)
+                && section.sectionToBlock() == new Point3i(-48, -32, -16)
+                && p.blockToRegion() == new Point3i(-1, -17, -1)
+                && p.blockToChunk().getY() == -17
+                && p.chunkToRegion().regionToChunk() == new Point3i(-64, -17, -32)
+                && p.regionToBlock().blockToRegion() == p
+                && p.chunkToBlock().blockToChunk().equals(p)
+                && p.toPoint2i().toPoint3i().y == 0
+                && p.toPoint2i().toPoint3i(p.y) == p
+                && p != new Point3i() && p.clone().toString() == "<-33, -17, -1>"
+                && p.hashCode() == -2450;
+        }"#,
+    )?;
+    assert!(q.run(&w, None)?.contains(0, 0));
+    Ok(())
+}
+
+#[test]
+fn native_point_arithmetic_preserves_integer_and_float_overloads() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = create(tmp.path())?;
+    for expression in [
+        "Point3i(-7, 11, 0).mul(3).add(2).sub(2).div(3) == Point3i(-7, 11, 0)",
+        "Point3i(-5, 6, -7).mod(Point3i(2, 5, -3)) == Point3i(-1, 1, -1)",
+        "Point3i(1, -2, 3).mul(3, 4, 5).abs().and(7) == Point3i(3, 0, 7)",
+        "Point3i(1, -2, 3).shiftLeft(-31).shiftRight(33) == Point3i(1, -2, 3)",
+        "Point3i(2147483647, -2147483648, 1).add(1, -1, 0) == Point3i(-2147483648, 2147483647, 1)",
+        "Point2i(-9, 17).div(2.5) == Point2i(-3, 6)",
+        "Point2i(-9, 17).mod(3.5f, 4) == Point2i(-2, 1)",
+        "Point3i(-9, 17, 4).div(2.5f, -2, 3.5) == Point3i(-3, -8, 1)",
+        "Point3i(-9, 17, 4).mod(2.5) == Point3i(-1, 2, 1)",
+        "Point3i(16777217, -17, 3).div(1, 2, 1) == Point3i(16777217, -8, 3)",
+        "Point3i(16777217, -17, 3).div(1, 2f, 1) == Point3i(16777216, -8, 3)",
+        // Rounding the first coordinate to float reaches 2^31. Java narrows
+        // that result to MAX_VALUE even though its divisor is the integer 1.
+        "Point3i(2147483632, -17, 3).div(1, 2.5f, -3) == Point3i(2147483647, -6, -1)",
+        "Point3i(1, -1, 0).div(0.0) == Point3i(2147483647, -2147483648, 0)",
+        "Point3i(1, -1, 0).mod(0.0) == Point3i()",
+        "Point2i(15, -15).div(25e-1F) == Point2i(6, -6)",
+        "Point2i(0x1f, -31).div(1F) == Point2i(31, -31)",
+        r#"let test2f = "2f"; test2f.len() == 2 /* 1e300F */"#,
+    ] {
+        assert!(filter(&world, expression)?, "{expression}");
+    }
+    Ok(())
+}
+
+#[test]
 fn point_errors_abort_staged_edits_without_touching_the_source() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let src = tmp.path().join("source");
@@ -455,6 +514,19 @@ fn point_errors_abort_staged_edits_without_touching_the_source() -> Result<()> {
         ("data.location().div(2, 0)", "division by zero"),
         ("data.location().mod(Point2i(0, 1))", "remainder by zero"),
         ("Point2i(2147483648, 0)", "outside signed 32-bit range"),
+        (
+            "data.location().toPoint3i().div(1, 0, 2)",
+            "division by zero",
+        ),
+        ("Point3i(1, 2, 3).mod(1, 2, 0)", "remainder by zero"),
+        (
+            "data.location().toPoint3i(2147483648)",
+            "outside signed 32-bit range",
+        ),
+        (
+            "Point3i(1, 2, 3).div(2.5, true, 3)",
+            "numeric point divisor",
+        ),
     ] {
         let changes = Changes::parse(
             &format!(r#"Script: region.remove("old"); region.putInt("answer", {expr}.getX());"#),

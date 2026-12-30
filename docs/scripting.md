@@ -111,7 +111,26 @@ boolean filter(ChunkData data) {
 
 When a native filter or overlay uses only coordinates, the reader can validate the terrain without building a tree of its tags. A corrupt chunk can still stop the operation.
 
-Use `new Point2i()` for the origin or `new Point2i(x, z)` for a pair of signed 32-bit integers. The methods `add`, `sub`, `mul`, `div` and `mod` accept a point, one integer for both axes or two integers. They return a new point. Integer division rounds toward zero. For negative coordinates, use `blockToChunk()` or `chunkToRegion()` to round down. The native engine also supports `and`, `shiftLeft`, `shiftRight`, `abs` and point equality. Use trusted Groovy for mutable points, single-argument constructors and floating-point arithmetic.
+Use `new Point2i()` for the origin or `new Point2i(x, z)` for a pair of signed 32-bit integers. The methods `add`, `sub`, `mul`, `div` and `mod` accept a point of the same dimension, one number for all axes or one number per axis. They return a new point. The native engine also supports `and`, `shiftLeft`, `shiftRight`, `abs` and point equality.
+
+### Section coordinates
+
+**Available in builds from `main` after v0.1.0.** Use `new Point3i(x, y, z)` for a block or section position. `data.location().toPoint3i(y)` adds a height to the chunk coordinates. Omitting Y sets it to zero. Chunk and region conversions preserve the height. `blockToSection()` divides all three coordinates by 16, rounding down. `sectionToBlock()` returns the lowest block coordinates of the section.
+
+```groovy
+import net.querz.mcaselector.io.mca.ChunkData;
+import net.querz.mcaselector.util.point.Point3i;
+
+void apply(ChunkData data) {
+    Point3i block = data.location().toPoint3i(-17).chunkToBlock();
+    def section = block.blockToSection();
+    data.region().getData().putInt("LowerY", section.sectionToBlock().getY());
+}
+```
+
+This example writes an integer tag named `LowerY` with the value −32. Use `toPoint2i()` to keep only X and Z.
+
+Integer `div` rounds toward zero, so use coordinate conversions for negative positions. Both point types also accept floating-point divisors in `div` and `mod`. A decimal argument such as `2.5` or `2.5f` selects single-precision arithmetic for every axis before conversion back to integers. Use trusted Groovy for mutable points, single-argument `Point2i` constructors and `Point2f`.
 
 ### Region callbacks
 

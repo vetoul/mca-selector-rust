@@ -241,7 +241,7 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
     put!("putInt", Int);
     access::register(&mut e);
     arrays::register(&mut e);
-    Location::register(&mut e);
+    location::register(&mut e);
     e.register_fn("selected", |data: &mut Chunk| data.selected);
     for (i, layer) in LAYERS.iter().enumerate() {
         e.register_fn(*layer, move |input: &mut Chunk| input.layers[i].clone());
@@ -423,7 +423,7 @@ impl Program {
         });
         let data = Chunk {
             layers,
-            location: Location(pos.0, pos.1),
+            location: Location::new(pos.0, pos.1),
             selected,
         };
         for (name, value) in LAYERS.iter().zip(&data.layers) {

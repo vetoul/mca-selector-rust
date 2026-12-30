@@ -106,6 +106,9 @@ def fixture(args, root, terrain):
     # InhabitedTime is generated from absolute coordinates in fixture.rs.
     low = -(args.side // 2) * 32
     axis = range(low, low + args.side * 32)
+    if args.sections:
+        from validate_scripts import SECTION_FILTER, section_matches
+        return len(axis) ** 2, section_matches(axis), SECTION_FILTER
     expected = {(x, z) for x in axis for z in axis if (193 * x + 317 * z) % 12000 < 1200}
     return len(axis) ** 2, expected, FILTER
 
@@ -161,13 +164,18 @@ def main():
     parser.add_argument("csv", type=Path, help="new output file for individual trials")
     parser.add_argument("--previous", type=Path, help="optional earlier Rust CLI with Groovy support")
     inputs = parser.add_mutually_exclusive_group()
-    inputs.add_argument("--side", type=int, default=4)
+    parser.add_argument("--side", type=int)
     inputs.add_argument("--rust-anvil", type=Path, help="pinned rust-anvil assets directory")
-    parser.add_argument("--packed", action="store_true", help="read a packed block row in generated terrain")
+    inputs.add_argument("--sections", action="store_true", help="filter generated chunks by 3D section coordinates")
+    inputs.add_argument("--packed", action="store_true", help="read a packed block row in generated terrain")
     parser.add_argument("--cycles", type=int, default=1)
     args = parser.parse_args()
-    if args.packed and args.rust_anvil:
-        parser.error("--packed requires generated terrain")
+    if args.side is not None and args.rust_anvil:
+        parser.error("--side requires generated terrain")
+    if args.side is None:
+        args.side = 4
+    if args.sections and args.side < 2:
+        parser.error("--sections needs at least two regions per side for negative coordinates")
     if not 1 <= args.side <= 16 or args.cycles < 1:
         parser.error("Use 1–16 regions per side and at least one cycle")
     args.cli = args.cli.resolve(strict=True)

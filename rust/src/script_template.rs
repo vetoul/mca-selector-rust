@@ -88,6 +88,8 @@ pub(super) fn parse(text: &str, purpose: Option<Purpose>) -> Result<Template<'_>
                 "import net.querz.nbt.*"
                     | "import net.querz.mcaselector.io.mca.ChunkData"
                     | "import net.querz.mcaselector.util.point.Point2i"
+                    | "import net.querz.mcaselector.util.point.Point3i"
+                    | "import net.querz.mcaselector.util.point.*"
             ),
             "Unsupported script import"
         );
@@ -180,6 +182,12 @@ fn scalar_word(name: &str) -> bool {
             | "selected"
             | "location"
             | "getX"
+            | "getY"
+            | "Point3i"
+            | "toPoint2i"
+            | "toPoint3i"
+            | "blockToSection"
+            | "sectionToBlock"
             | "getZ"
             | "asLong"
             | "asRelativeChunk"
@@ -219,6 +227,11 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
             .unwrap_or(input.len());
         &input[..n]
     }
+    // Groovy's F suffix selects a single-precision literal. Promote that
+    // rounded value to Rhai's f64, keeping 2f distinct from the integer 2.
+    static FLOAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)[fF](?-u:\b)").unwrap()
+    });
     let mut output = String::with_capacity(body.len());
     let mut rest = body;
     while !rest.is_empty() {
@@ -243,6 +256,15 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
             }
             output.push_str(&rest[..end]);
             rest = &rest[end..];
+            continue;
+        }
+        if c.is_ascii_digit()
+            && let Some(caps) = FLOAT.captures(rest)
+        {
+            let value = caps[1].parse::<f32>()?;
+            ensure!(value.is_finite(), "Float literal outside the finite range");
+            output.push_str(&format!("{:?}", f64::from(value)));
+            rest = &rest[caps[0].len()..];
             continue;
         }
         let name = word(rest);
@@ -275,14 +297,14 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
             )
         };
         match name {
-            "var" | "def" | "Point2i"
+            "var" | "def" | "Point2i" | "Point3i"
                 if !after.is_empty() && next[after.len()..].trim_start().starts_with('=') =>
             {
                 output.push_str("let")
             }
             "null" => output.push_str("()"),
             "new"
-                if (class(after) || after == "Point2i")
+                if (class(after) || matches!(after, "Point2i" | "Point3i"))
                     && next[after.len()..].trim_start().starts_with('(') => {}
             t if class(t)
                 && rest

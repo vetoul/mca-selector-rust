@@ -72,6 +72,38 @@ boolean filter(ChunkData data) {
     print(f"Chunk centers selected {len(expected)} expected positions across the Z boundary")
 
 
+SECTION_FILTER = """import net.querz.mcaselector.io.mca.ChunkData;
+import net.querz.mcaselector.util.point.Point3i;
+boolean filter(ChunkData data) {
+    Point3i p = data.location().toPoint3i(-17).chunkToBlock().add(8, 0, 8);
+    Point3i section = p.blockToSection();
+    return section.getY() == -2 && section.sectionToBlock().getY() == -32 &&
+        p.blockToChunk().getY() == -17 && section.toPoint2i().equals(data.location()) &&
+        p.mod(3, 2.5, 5).getY() == -2 && p.div(2.5f).getY() == -6 &&
+        p.div(2.5, 2, 3).getX() < 0 && p.getX() >= -120 &&
+        data.location().mod(2.5).getZ() == 1;
+}
+"""
+
+
+def section_matches(axis):
+    # Negative Z has a nonpositive Java remainder. Doubling the positive
+    # coordinates keeps the expected result independent of float rounding.
+    return {(x, z) for x in axis if -8 <= x < 0 for z in axis if z >= 0 and (2 * z % 5) // 2 == 1}
+
+
+def check_section_centers(tools, root, src):
+    script = root / "section centers.groovy"
+    script.write_text(SECTION_FILTER, encoding="utf-8")
+    expected = {f"{x // 32};{z // 32};{x};{z}" for x, z in section_matches(range(-32, 32))}
+    for index, cmd in enumerate(tools):
+        output = root / f"section-centers-{index}.csv"
+        run(*cmd, "-m", "select", "-w", src, "--script", script, "-o", output, "--process-threads", "1")
+        lines = output.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == len(expected) and set(lines) == expected, (cmd[0], len(lines), lines[:4])
+    print(f"Section coordinates selected {len(expected)} expected positions at Y=-17")
+
+
 def check_region_hook(tools, root, imports):
     rust = tools[0]
     # matchesRegion is documented by upstream after 2.9. Use nbtlib to
@@ -81,6 +113,7 @@ def check_region_hook(tools, root, imports):
     originals = {p.relative_to(src): p.read_bytes() for p in (src / "region").glob("*.mca")}
     assert len(originals) == 4
     check_locations(tools, root, imports, src)
+    check_section_centers(tools, root, src)
     chosen = Path("region/r.-1.0.mca")
     hook = """
 void before() {}
@@ -164,6 +197,7 @@ void apply(ChunkData data) {
     if (data.selected() && data.location().getZ() == data.region().getData().getInt("zPos")) {
         data.region().getData().putLong("InhabitedTime", 12345);
         data.region().getData().putLong("Center", data.location().chunkToBlock().add(8).asLong());
+        data.region().getData().putInt("LowerY", data.location().toPoint3i(-17).blockToSection().sectionToBlock().getY());
     }
 }
 void after() {}
@@ -207,6 +241,7 @@ void after() {}
                 assert type(new["InhabitedTime"]) is nbtlib.Long
                 assert new.pop("InhabitedTime") == 12345
                 old.pop("InhabitedTime")
+                assert type(new["LowerY"]) is nbtlib.Int and new.pop("LowerY") == -32
                 assert type(new["Center"]) is nbtlib.Long
                 assert new.pop("Center") == ((16 * (i % 32) + 8) << 32) | (16 * (i // 32) + 8)
                 assert canonical(old) == canonical(new), (label, i)
@@ -221,8 +256,19 @@ void after() {}
         run(*image, "--overlay-type", "Script", "--overlay-script", script, "-o", output)
         run(*image, "--overlay-type", "DataVersion", "-o", reference)
         assert output.read_bytes() == reference.read_bytes()
+        # Compute the fixture's visit times from the coordinates alone. The
+        # native overlay can skip building the NBT tree for this expression.
+        script.write_text(imports + """int get(ChunkData data) {
+    def p = data.location().toPoint3i(-17).chunkToBlock().blockToSection().mul(193, 1, 317);
+    return (p.getX() + p.getZ()) % 12000;
+}
+""", encoding="utf-8")
+        output, reference = root / "position.png", root / "visits.png"
+        run(*image, "--overlay-type", "Script", "--overlay-script", script, "-o", output)
+        run(*image, "--overlay-type", "InhabitedTime", "-o", reference)
+        assert output.read_bytes() == reference.read_bytes()
         assert original == (src / REGION).read_bytes()
-        print("Scripted overlay is byte-identical to the DataVersion PNG. Original region unchanged.")
+        print("Scripted overlays matched the DataVersion and InhabitedTime PNGs. Original region unchanged.")
 
 
 if __name__ == "__main__":
