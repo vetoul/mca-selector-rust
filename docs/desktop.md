@@ -293,6 +293,8 @@ On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting 
 
 When you paste between native windows, the editor checks for changes to the selected terrain, entity and POI region files and any external chunk files. An edit anywhere in a shared region file can trigger the warning. Reload the source world and copy again. This check uses file sizes and timestamps. Older clipboard entries lack this information.
 
+The placement preview reads terrain headers only for regions containing copied chunks. When you save, the editor checks the remaining headers and verifies that the source is unchanged. You can cancel while these checks run. A damaged region outside the selection can prevent saving even if the preview looked correct.
+
 Outside placement mode, **Tools** also lets you swap two selected chunks, apply field changes and compact a world.
 
 On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selection on the clipboard. It includes the local paths of the source dimension's region, POI and entity folders. Only use it when you intend to share those paths. In the Java editor, paste as usual. For the other direction, copy in Java and use **Tools → Paste from Java**. Select the matching source world or dimension when prompted. Rust decodes region masks and ignores all incoming path data. It bounds the selection to generated terrain, then lets you position the import. The Java format is limited to 32 MiB and 200,000 regions. Use selection CSV for other releases and larger transfers.

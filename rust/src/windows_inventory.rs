@@ -63,7 +63,7 @@ fn unsupported(err: &io::Error) -> bool {
     )
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Stamp {
     bytes: u64,
     written: u64,

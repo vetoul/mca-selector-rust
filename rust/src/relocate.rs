@@ -90,10 +90,31 @@ impl ImportCounts {
         delta: Coord,
         limit: Option<&Selection>,
     ) -> Result<Self> {
+        Self::from_masks(dst, source.selection_masks(selected), delta, limit)
+    }
+
+    /// A clipboard already contains only slots verified against source
+    /// headers. Empty or out-of-world CSV entries are never copied.
+    pub fn copied(
+        dst: &World,
+        chunks: &Selection,
+        delta: Coord,
+        limit: Option<&Selection>,
+    ) -> Result<Self> {
+        ensure!(!chunks.inverted, "expected explicit copied chunks");
+        let masks = chunks.regions.iter().map(|(&r, mask)| (r, **mask));
+        Self::from_masks(dst, masks, delta, limit)
+    }
+
+    fn from_masks(
+        dst: &World,
+        masks: impl Iterator<Item = (Region, Mask)>,
+        delta: Coord,
+        limit: Option<&Selection>,
+    ) -> Result<Self> {
         let mut counts = Self::default();
         visit_targets(
-            source,
-            selected,
+            masks,
             delta,
             &crate::operations::WriteProgress::default(),
             |r, mut part| {
@@ -114,14 +135,13 @@ impl ImportCounts {
 
 // Translation is one-to-one. Fragments converging on a region never overlap.
 fn visit_targets(
-    source: &World,
-    selected: &Selection,
+    masks: impl Iterator<Item = (Region, Mask)>,
     delta: Coord,
     progress: &crate::operations::WriteProgress,
     mut visit: impl FnMut(Region, Mask),
 ) -> Result<()> {
     progress.check()?;
-    for (r, mask) in source.selection_masks(selected) {
+    for (r, mask) in masks {
         progress.check()?;
         if mask.is_empty() {
             continue;
@@ -174,12 +194,17 @@ impl<'a> Transfer<'a> {
         progress: &crate::operations::WriteProgress,
     ) -> Result<Self> {
         let mut targets = Selection::default();
-        visit_targets(source, sel, delta, progress, |to, mut part| {
-            if !overwrite && let Some(existing) = dst.regions.get(&to) {
-                part = part.intersect(existing.inverted());
-            }
-            merge(&mut targets, to, part);
-        })?;
+        visit_targets(
+            source.selection_masks(sel),
+            delta,
+            progress,
+            |to, mut part| {
+                if !overwrite && let Some(existing) = dst.regions.get(&to) {
+                    part = part.intersect(existing.inverted());
+                }
+                merge(&mut targets, to, part);
+            },
+        )?;
         Ok(Self {
             source,
             targets,

@@ -479,6 +479,10 @@ Run `python scripts/validate_layers.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar`
 
 The same verifier generates four new regions with terrain, entities and POI. It runs two deletions on separate outputs, first with a shuffled selection and then with its inverse. The CSV includes repeated rows, negative coordinates, a whole region and a point outside the world. Every surviving slot, timestamp and compressed record must match the source. Six malformed files test that a late error leaves no output. See [large selection file timings](benchmarks.md#large-selection-files-after-preview-19) for a two-million-row read test.
 
+Run `cargo test --release --locked --bin mca-selector java_copy_and_paste_across_windows` to copy with Ctrl+C in one GPUI test window and place with Ctrl+V in another. The test uses a simulated clipboard and a private SQLite database. It checks occupied slots, arrow-key movement and cancellation. The `sparse_preview_checks_every_missing_header_before_saving` test checks a successful import and refuses a changed file or unreadable header before publishing a copy.
+
+For timings, set `$env:MCA_SELECTOR_SCALE_FIXTURE` to the generated 64 × 64 region fixture and run `cargo test --release --locked --bin mca-selector time_native_clipboard_restore -- --ignored --nocapture`. Each median covers seven restores after a warmup. It includes opening SQLite, checking the source and preparing the preview masks. It excludes drawing and saving.
+
 For a Windows clipboard format check, set `$env:MCA_SELECTOR_REFERENCE_JAR` to the absolute path of the 2.9 JAR and run `cargo test --release --locked --bin mca-selector java_clipboard:: -- --include-ignored --nocapture` with a JDK. The test uses the JDK's Windows transfer implementation in memory and checks the registered format, six selections in both directions and Unicode paths. It does not read or write your live clipboard. Java is only used by this optional test.
 
 ## Filters and versioned data

@@ -13,7 +13,7 @@ mod windows;
 use windows::Stamp;
 
 #[cfg(not(windows))]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Stamp {
     bytes: u64,
     written: std::time::SystemTime,
@@ -76,7 +76,7 @@ pub(crate) fn fingerprint(path: &Path) -> Result<String> {
     Ok(Stamp::read(path)?.key())
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 struct Files {
     regions: Vec<(Region, Stamp)>,
     external: Vec<((i32, i32), Stamp)>,
@@ -156,7 +156,7 @@ impl Files {
 }
 
 /// The metadata corresponding to the loaded dimension and its three Anvil layers.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Revision {
     level: Option<Stamp>,
     layers: [Files; 3],

@@ -186,6 +186,11 @@ impl Studio {
         Some(match self.writing.as_ref()?.phase() {
             Phase::Waiting => return None,
             Phase::Preparing => tr("Preparing copy…").into(),
+            Phase::Writing {
+                layer: "clipboard",
+                done,
+                total,
+            } => scan_status::region_progress("Loading copied chunks…", done, total),
             Phase::Writing { layer, done, total } if done < total => {
                 let label = match layer {
                     "script" => tr("Script"),

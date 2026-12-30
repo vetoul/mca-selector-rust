@@ -9,7 +9,7 @@ use mca_selector::{
     query::Progress,
     selection::{Combine, Region, Selection},
     tiles::{self, Tiles},
-    world::{DimensionList, World},
+    world::{DimensionList, PasteIndex, World},
 };
 use std::{
     path::{Path, PathBuf},
@@ -240,6 +240,26 @@ impl OutputJob {
     ) -> Result<()> {
         operations::apply_tracked(world, selection, edit, path, self.writers, &self.progress)
     }
+
+    pub(crate) fn save_import(
+        &self,
+        world: &World,
+        tools: &Tools,
+        selection: &Selection,
+        sections: Option<&mca_selector::sections::Sections>,
+        path: &Path,
+    ) -> Result<()> {
+        let source = tools.clipboard.as_ref().context("Missing source")?;
+        operations::ClipboardPaste {
+            source: &source.source,
+            offset: tools.offset.context("Missing offset")?,
+            overwrite: tools.overwrite,
+            structure_links: tools.structure_links,
+            destination: tools.limit.then_some(selection),
+            sections,
+        }
+        .save(world, &source.chunks, path, self.writers, &self.progress)
+    }
 }
 
 pub fn save_document(
@@ -350,7 +370,7 @@ impl Command {
 
 #[derive(Clone)]
 pub struct Clipboard {
-    pub world: Arc<World>,
+    source: PasteIndex,
     pub chunks: Arc<Selection>,
     pub count: u64,
     pub center: (i32, i32),
@@ -358,6 +378,18 @@ pub struct Clipboard {
 impl Clipboard {
     pub fn copy(world: Arc<World>, selected: &Selection) -> Result<Self> {
         let chunks = world.selected(selected);
+        Self::from_chunks(PasteIndex::indexed(world), chunks)
+    }
+
+    pub fn source_base(&self) -> &Path {
+        self.source.base()
+    }
+
+    pub fn source_world(&self, progress: &operations::WriteProgress) -> Result<Arc<World>> {
+        self.source.complete(progress)
+    }
+
+    pub(crate) fn from_chunks(source: PasteIndex, chunks: Selection) -> Result<Self> {
         let mut count = 0;
         let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         for (&r, m) in &chunks.regions {
@@ -376,7 +408,7 @@ impl Clipboard {
         }
         anyhow::ensure!(count > 0, "Select chunks on the map first");
         Ok(Self {
-            world,
+            source,
             chunks: Arc::new(chunks),
             count,
             center: ((x0 + x1).div_euclid(2), (z0 + z1).div_euclid(2)),
@@ -670,22 +702,7 @@ pub fn run(
         Command::Export | Command::ExportMatches => {
             job.save_copy(&w, &selection, Edit::Export, &path)?
         }
-        Command::Paste => {
-            let source = tools.clipboard.context("Missing source")?;
-            job.save_copy(
-                &w,
-                &source.chunks,
-                Edit::Paste {
-                    source: &source.world,
-                    offset: tools.offset.context("Missing offset")?,
-                    overwrite: tools.overwrite,
-                    structure_links: tools.structure_links,
-                    destination: tools.limit.then_some(&selection),
-                    sections: sections.as_ref(),
-                },
-                &path,
-            )?;
-        }
+        Command::Paste => job.save_import(&w, &tools, &selection, sections.as_ref(), &path)?,
         Command::Change(_) => job.save_copy(
             &w,
             &selection,

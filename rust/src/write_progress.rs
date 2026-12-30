@@ -213,6 +213,54 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_clipboard_index_stops_before_staging() -> Result<()> {
+        use crate::{
+            fixture,
+            operations::ClipboardPaste,
+            query::Progress,
+            selection::Selection,
+            world::{PasteIndex, World},
+        };
+
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("source");
+        let dst = temp.path().join("copy");
+        fixture::generate(&src, 2, false)?;
+        let world = World::open(&src)?;
+        let mut chunks = Selection::default();
+        chunks.set(0, 0, true);
+        let index = PasteIndex::open(
+            &world.base,
+            world.stored_dimension(),
+            Some(&world.root),
+            Default::default(),
+            &chunks,
+            Some(&world.revision.selection_stamp(&chunks)),
+            &Progress::default(),
+        )?;
+        let progress = stop_after_first();
+        let paste = ClipboardPaste {
+            source: &index,
+            overwrite: false,
+            structure_links: None,
+            offset: (32, 0),
+            destination: None,
+            sections: None,
+        };
+        let error = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()?
+            .install(|| paste.save(&world, &chunks, &dst, 1, &progress))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Save cancelled");
+        assert_eq!(progress.done.load(Ordering::Relaxed), 1);
+        assert!(progress.cancelled() && progress.phase() == Phase::Finished);
+        assert_eq!(std::fs::read_dir(temp.path())?.count(), 1);
+        assert!(!dst.exists());
+        Ok(())
+    }
+
+    #[test]
     fn cancel_during_a_single_large_auxiliary_file() -> Result<()> {
         use crate::{
             fixture,

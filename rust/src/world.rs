@@ -16,6 +16,10 @@ mod revision;
 pub use revision::Revision;
 pub(crate) use revision::{external_coords, fingerprint};
 
+#[path = "paste_index.rs"]
+mod paste_index;
+pub use paste_index::PasteIndex;
+
 /// Keep validation failures distinct from paths and arbitrary I/O messages.
 /// The desktop can give recovery advice while retaining the CLI diagnostic.
 #[derive(Debug)]
@@ -274,6 +278,7 @@ fn standalone_id(root: &Path) -> Option<String> {
 }
 
 /// Resolved paths and the Anvil file inventory, before reading region headers.
+#[derive(Clone)]
 pub(crate) struct WorldFiles {
     pub(crate) base: PathBuf,
     dimension: usize,
@@ -323,7 +328,19 @@ impl World {
         paths: Overrides,
         progress: &Progress,
     ) -> Result<Self> {
-        let list = DimensionList::read(base, paths.region.is_some(), &|| check_open(progress))?;
+        let (list, selected) =
+            Self::saved_dimension(base, key, folder, paths.region.is_some(), progress)?;
+        list.open_layers(Some(&selected), paths, progress)
+    }
+
+    fn saved_dimension(
+        base: &Path,
+        key: &str,
+        folder: Option<&Path>,
+        redirected: bool,
+        progress: &Progress,
+    ) -> Result<(DimensionList, String)> {
+        let list = DimensionList::read(base, redirected, &|| check_open(progress))?;
         let id = dimension_id(key);
         let mut matches = list.entries.iter().filter(|(name, path)| {
             let found = dimension_id(name);
@@ -339,7 +356,7 @@ impl World {
             "The world paths changed. Reopen this world."
         );
         let selected = name.clone();
-        list.open_layers(Some(&selected), paths, progress)
+        Ok((list, selected))
     }
 
     /// Read a complete dimension index or discard it. Check between directory

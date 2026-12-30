@@ -7,7 +7,7 @@ use mca_selector::{
     query::Progress,
     selection::{Mask, Region, Selection},
     tiles,
-    world::World,
+    world::{PasteIndex, World},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -30,8 +30,8 @@ pub fn publish(world: Arc<World>, selection: &Selection) -> Result<Update> {
 
 #[cfg(windows)]
 pub fn publish_java(world: Arc<World>, selection: &Selection) -> Result<Update> {
-    let clip = Clipboard::copy(world, selection)?;
-    crate::java_clipboard::put(&clip.chunks, &clip.world.layers)?;
+    let clip = Clipboard::copy(world.clone(), selection)?;
+    crate::java_clipboard::put(&clip.chunks, &world.layers)?;
     Ok(Update::Done(crate::desktop::copied_message(
         clip.count,
         "Source path included for Java 2.9",
@@ -100,8 +100,9 @@ fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
     } else {
         format!("MCA Selector — {} chunks", clip.count)
     };
-    let path = clip.world.base.to_str().context("invalid source path")?;
-    let inputs = InputPaths::current(&clip.world).stored()?;
+    let world = clip.source_world(&Default::default())?;
+    let path = world.base.to_str().context("invalid source path")?;
+    let inputs = InputPaths::current(&world).stored()?;
     // Earlier builds only understand the default three directories. Keep
     // their metadata format for those worlds alone.
     let prefix = if inputs.is_empty() {
@@ -109,7 +110,7 @@ fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
     } else {
         SPLIT_PREFIX
     };
-    let revision = clip.world.revision.selection_stamp(&clip.chunks);
+    let revision = world.revision.selection_stamp(&clip.chunks);
     let tx = db.unchecked_transaction()?;
     if !has_column(&tx, "inputs")? {
         tx.execute_batch("ALTER TABLE clipboard ADD COLUMN inputs TEXT NOT NULL DEFAULT '';")?;
@@ -125,11 +126,11 @@ fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
         VALUES(1,lower(hex(randomblob(16))),?1,?2,?3,?4,?5,?6) RETURNING ticket",
         params![
             path,
-            clip.world.stored_dimension(),
+            world.stored_dimension(),
             masks,
             inputs,
             revision.as_slice(),
-            clip.world.root.to_str().context("invalid dimension path")?
+            world.root.to_str().context("invalid dimension path")?
         ],
         |row| row.get(0),
     )?;
@@ -200,31 +201,150 @@ fn load(db: &Connection, token: &str, progress: &Progress) -> Result<Clipboard> 
             "invalid clipboard mask"
         );
     }
-    let world = Arc::new(World::reopen_layers(
+    let index = PasteIndex::open(
         Path::new(&path),
         &dimension,
         folder.as_deref().map(Path::new),
         InputPaths::parse(&inputs)?.paths(),
+        &chunks,
+        revision.as_deref(),
         progress,
-    )?);
-    if let Some(expected) = revision {
-        ensure!(
-            expected == world.revision.selection_stamp(&chunks),
-            "Source files changed. Reload the source world and copy the chunks again."
-        );
-    }
-    let clip = Clipboard::copy(world, &chunks)?;
-    ensure!(
-        clip.chunks.as_ref() == &chunks,
-        "source no longer contains the copied chunks"
-    );
-    Ok(clip)
+    )?;
+    Clipboard::from_chunks(index, chunks)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use mca_selector::fixture;
+
+    #[test]
+    #[ignore = "requires the generated 64 by 64 region benchmark world"]
+    fn time_native_clipboard_restore() -> Result<()> {
+        use std::time::Instant;
+
+        let path = std::env::var_os("MCA_SELECTOR_SCALE_FIXTURE").context("missing fixture")?;
+        let world = Arc::new(World::open(Path::new(&path))?);
+        assert_eq!((world.regions.len(), world.count), (4096, 4_194_304));
+        let tmp = tempfile::tempdir()?;
+        let db_path = tmp.path().join("clipboard.sqlite");
+        let db = Connection::open(&db_path)?;
+        for regions in [1, 64, 4096] {
+            let mut selected = Selection::default();
+            if regions == 1 {
+                selected.set(0, 0, true);
+            } else {
+                for &r in world.regions.keys().take(regions) {
+                    selected.set_mask(r, Mask::FULL);
+                }
+            }
+            let clip = Clipboard::copy(world.clone(), &selected)?;
+            let (_, metadata) = save(&db, &clip)?;
+            let token = ticket(&metadata).unwrap();
+            let mut times = Vec::new();
+            for run in 0..8 {
+                let progress = Progress::default();
+                let start = Instant::now();
+                let restored = load(&Connection::open(&db_path)?, &token, &progress)?;
+                let elapsed = start.elapsed();
+                assert_eq!(restored.chunks, clip.chunks);
+                assert_eq!(restored.count, clip.count);
+                assert_eq!(restored.center, clip.center);
+                assert_eq!(progress.completed(), progress.total_regions());
+                if run != 0 {
+                    times.push(elapsed);
+                }
+            }
+            times.sort_unstable();
+            println!(
+                "Restored {} chunks in {regions} regions, median {:.3} ms",
+                clip.count,
+                times[times.len() / 2].as_secs_f64() * 1000.
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_preview_checks_every_missing_header_before_saving() -> Result<()> {
+        use crate::jobs::{OutputJob, Tools};
+        use mca_selector::relocate::ImportCounts;
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("world");
+        fixture::generate(&path, 2, false)?;
+        let db = Connection::open_in_memory()?;
+        let mut selected = Selection::default();
+        selected.set(0, 0, true);
+        let original = Arc::new(World::open(&path)?);
+        let copy = Clipboard::copy(original.clone(), &selected)?;
+        let token = ticket(&save(&db, &copy)?.1).unwrap();
+        let restore = || -> Result<Clipboard> {
+            let progress = Progress::default();
+            let clip = load(&db, &token, &progress)?;
+            assert_eq!((progress.completed(), progress.total_regions()), (1, 1));
+            assert_eq!(clip.source_base(), original.base);
+            assert_eq!(*clip.chunks, selected);
+            Ok(clip)
+        };
+        let destination = tmp.path().join("destination");
+        fixture::generate(&destination, 1, false)?;
+        let target = World::open(&destination)?;
+        let output = tmp.path().join("output");
+        let paste = |clip: Clipboard| {
+            let job = OutputJob {
+                writers: 2,
+                progress: Default::default(),
+            };
+            let tools = Tools {
+                clipboard: Some(clip),
+                offset: Some((32, 0)),
+                ..Tools::default()
+            };
+            job.save_import(&target, &tools, &Selection::default(), None, &output)
+        };
+        let ready = restore()?;
+        let counts = ImportCounts::copied(&target, &ready.chunks, (32, 0), None)?;
+        assert_eq!((counts.empty, counts.occupied), (1, 0));
+        let complete = ready.source_world(&Default::default())?;
+        assert_eq!(complete.regions, original.regions);
+        assert_eq!(complete.count, original.count);
+
+        // Change an unselected file after preview. Even a valid replacement
+        // must invalidate the revision captured by that preview.
+        let other = path.join("region/r.-1.-1.mca");
+        let intact = std::fs::read(&other)?;
+        std::fs::write(&other, [0; 8192])?;
+        assert!(paste(ready).is_err());
+        assert!(!output.exists());
+
+        // Fresh preview can ignore a broken unrelated header. Saving cannot.
+        std::fs::write(&other, b"truncated")?;
+        let error = paste(restore()?).unwrap_err();
+        assert!(format!("{error:#}").contains("r.-1.-1.mca"), "{error:#}");
+        assert!(!output.exists());
+        std::fs::write(&other, &intact)?;
+
+        let selected_file = path.join("region/r.0.0.mca");
+        let before = std::fs::read(&selected_file)?;
+        let stale = restore()?;
+        std::fs::write(&selected_file, [0; 8192])?;
+        assert!(paste(stale).is_err());
+        assert!(!output.exists());
+        // Even old clipboard entries without a stamp must check the
+        // selected header and refuse a chunk which is no longer present.
+        db.execute("UPDATE clipboard SET revision=NULL", [])?;
+        assert!(load(&db, &token, &Progress::default()).is_err());
+        std::fs::write(&selected_file, &before)?;
+        paste(restore()?)?;
+        let edited = World::open(&output)?;
+        assert_eq!(edited.count, target.count + 1);
+        assert!(edited.regions[&Region(1, 0)].contains(0));
+        assert_eq!(std::fs::read(&selected_file)?, before);
+        assert_eq!(std::fs::read(&other)?, intact);
+        assert_eq!(World::open(&destination)?.regions, target.regions);
+        Ok(())
+    }
 
     #[test]
     fn clipboard_does_not_follow_a_reassigned_dimension_id() -> Result<()> {
@@ -243,7 +363,10 @@ mod tests {
         fixture::generate(&legacy, 1, false)?;
         let progress = Progress::default();
         let loaded = load(&db, &token, &progress)?;
-        assert_eq!(loaded.world.root, original.root);
+        assert_eq!(
+            loaded.source_world(&Default::default())?.root,
+            original.root
+        );
         // Even without a revision, reject an old, now ambiguous record.
         db.execute(
             "UPDATE clipboard SET revision=NULL,folder=NULL,dimension='minecraft:the_nether'",
@@ -253,7 +376,12 @@ mod tests {
         let older = Arc::new(World::open_dimension(&base, Some("the_nether"))?);
         let clip = Clipboard::copy(older.clone(), &selected)?;
         let token = ticket(&save(&db, &clip)?.1).unwrap();
-        assert_eq!(load(&db, &token, &progress)?.world.root, older.root);
+        assert_eq!(
+            load(&db, &token, &progress)?
+                .source_world(&Default::default())?
+                .root,
+            older.root
+        );
         std::fs::rename(&legacy, base.join("offline"))?;
         assert!(load(&db, &token, &progress).is_err());
         Ok(())
@@ -284,7 +412,10 @@ mod tests {
         assert!(!metadata.contains("private") && !text.contains("private"));
         let token = ticket(&metadata).unwrap();
         let restored = load(&db, &token, &Progress::default())?;
-        assert_eq!(restored.world.layers, world.layers);
+        assert_eq!(
+            restored.source_world(&Default::default())?.layers,
+            world.layers
+        );
         assert_eq!(restored.chunks, clip.chunks);
         std::fs::remove_dir(mobs)?;
         assert!(load(&db, &token, &Progress::default()).is_err());
@@ -412,9 +543,11 @@ mod tests {
         assert!(load(&other, &token, &cancelled).is_err());
         let progress = Progress::default();
         let decoded = load(&other, &token, &progress)?;
-        assert_eq!((progress.completed(), progress.total_regions()), (4, 4));
+        assert_eq!((progress.completed(), progress.total_regions()), (2, 2));
         assert_eq!(decoded.chunks, clip.chunks);
-        assert_eq!(decoded.world.base, clip.world.base);
+        let complete = decoded.source_world(&Default::default())?;
+        assert_eq!(complete.base, clip.source_world(&Default::default())?.base);
+        assert_eq!(complete.regions.len(), 4);
         assert_eq!(decoded.count, 1025);
         let (_, next) = save(&other, &clip)?;
         assert_ne!(meta, next);

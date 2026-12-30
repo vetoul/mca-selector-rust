@@ -6,7 +6,7 @@ use mca_selector::relocate::ImportCounts;
 #[derive(Clone)]
 struct Inputs {
     world: Arc<World>,
-    clip: jobs::Clipboard,
+    chunks: Arc<Selection>,
     limit: Option<Arc<Selection>>,
     offset: (i32, i32),
 }
@@ -16,7 +16,7 @@ impl Inputs {
         Some(Self {
             offset: s.tools.offset?,
             world: s.world.clone()?,
-            clip: s.tools.clipboard.clone()?,
+            chunks: s.tools.clipboard.as_ref()?.chunks.clone(),
             limit: s.tools.limit.then(|| s.selected.clone()),
         })
     }
@@ -24,8 +24,7 @@ impl Inputs {
     fn matches(&self, other: &Self) -> bool {
         self.offset == other.offset
             && Arc::ptr_eq(&self.world, &other.world)
-            && Arc::ptr_eq(&self.clip.world, &other.clip.world)
-            && Arc::ptr_eq(&self.clip.chunks, &other.clip.chunks)
+            && Arc::ptr_eq(&self.chunks, &other.chunks)
             && match (&self.limit, &other.limit) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -34,10 +33,9 @@ impl Inputs {
     }
 
     fn count(&self) -> anyhow::Result<ImportCounts> {
-        ImportCounts::preview(
+        ImportCounts::copied(
             &self.world,
-            &self.clip.world,
-            &self.clip.chunks,
+            &self.chunks,
             self.offset,
             self.limit.as_deref(),
         )
@@ -79,7 +77,7 @@ impl Studio {
         {
             return;
         }
-        let result = if inputs.clip.chunks.regions.len() <= 64 {
+        let result = if inputs.chunks.regions.len() <= 64 {
             Some(inputs.count())
         } else {
             let task = inputs.clone();

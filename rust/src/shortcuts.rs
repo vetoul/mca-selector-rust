@@ -139,6 +139,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn java_copy_and_paste_across_windows(cx: &mut TestAppContext) {
+        // The test platform owns its clipboard, but publication also opens
+        // SQLite. Isolate that path before creating the worker threads.
+        const CHILD: &str = "MCA_SELECTOR_CLIPBOARD_TEST_DIR";
+        let Some(dir) = std::env::var_os(CHILD) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "desktop::shortcuts::tests::java_copy_and_paste_across_windows",
+                    "--nocapture",
+                ])
+                .env("LOCALAPPDATA", tmp.path())
+                .env(CHILD, tmp.path())
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && tmp.path().join("MCA Selector/clipboard.sqlite").is_file(),
+                "{result:?}"
+            );
+            return;
+        };
+        assert_eq!(std::env::var_os("LOCALAPPDATA"), Some(dir));
+
+        fn command(view: &Entity<Studio>, cx: &mut VisualTestContext, key: &str) {
+            // Let the actual copy/restore worker finish before advancing
+            // the simulated event loop. Map reads are parked by java_map.
+            let (tx, rx) = async_channel::unbounded();
+            let previous = view.update(cx, |s, _| std::mem::replace(&mut s.tx, tx));
+            cx.simulate_keystrokes(key);
+            view.update(cx, |s, cx| {
+                assert!(s.busy, "{key}");
+                s.tx = previous;
+                s.inbox.push_back(rx.recv_blocking().unwrap());
+                s.poll(cx);
+                assert!(!s.busy && !s.error, "{key}: {}", s.status);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+
+        let (_source, first, a) = java_map(cx);
+        command(&first, a, "ctrl-c");
+        let owner = first.read_with(a, |s, _| s.world.as_ref().unwrap().base.clone());
+        assert!(owner.ends_with("world"));
+        let (_dest, second, b) = java_map(cx);
+        second.update(b, |s, _| {
+            assert_ne!(s.world.as_ref().unwrap().base, owner);
+            assert!(s.tools.clipboard.is_none());
+            s.camera.x = 32.5;
+            s.camera.z = 3.5;
+        });
+        command(&second, b, "ctrl-v");
+        second.read_with(b, |s, _| {
+            let clip = s.tools.clipboard.as_ref().unwrap();
+            assert_eq!(clip.source_base(), owner);
+            assert_eq!(clip.count, 1);
+            assert!(clip.chunks.contains(1, 2));
+            assert_eq!(s.tools.offset, Some((31, 1)));
+            assert!(s.tools_open && s.can_import());
+        });
+        b.simulate_keystrokes("left");
+        second.read_with(b, |s, _| assert!(!s.can_import()));
+        b.simulate_keystrokes("right down");
+        second.read_with(b, |s, _| {
+            assert!(s.can_import());
+            assert_eq!(s.tools.offset, Some((31, 2)));
+        });
+        b.simulate_keystrokes("escape");
+        second.read_with(b, |s, _| {
+            assert!(s.tools.offset.is_none() && !s.busy);
+            assert_eq!(s.count, 1);
+            assert!(s.selected.contains(1, 2));
+        });
+    }
+
+    #[gpui::test]
     fn java_navigation_keeps_the_selection_and_each_grid_independent(cx: &mut TestAppContext) {
         use map_controls::Section;
         let (_temp, view, cx) = java_map(cx);

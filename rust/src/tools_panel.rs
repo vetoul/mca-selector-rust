@@ -98,8 +98,7 @@ fn placement_row((name, value, color): (&'static str, String, u32)) -> Div {
 
 fn source(clip: &jobs::Clipboard) -> Div {
     let name = clip
-        .world
-        .base
+        .source_base()
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();

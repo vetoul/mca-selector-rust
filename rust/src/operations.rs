@@ -5,7 +5,7 @@ use crate::{
     relocate::{Transfer, transfer_record},
     sections::Sections,
     selection::{Mask, Region, Selection},
-    world::{Overrides, World, WorldPathError},
+    world::{Overrides, PasteIndex, World, WorldPathError},
 };
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
@@ -662,7 +662,8 @@ pub fn apply_tracked(
     writers: usize,
     progress: &WriteProgress,
 ) -> Result<()> {
-    apply_inner(
+    let _active = progress.begin()?;
+    apply_active(
         world,
         selection,
         edit,
@@ -673,6 +674,48 @@ pub fn apply_tracked(
     )
 }
 
+/// Complete any deferred clipboard reads under the same cancellation
+/// guard as the copy. The file chooser has closed by this point.
+pub struct ClipboardPaste<'a> {
+    pub source: &'a PasteIndex,
+    pub overwrite: bool,
+    pub structure_links: Option<LinkScope>,
+    pub offset: (i32, i32),
+    pub destination: Option<&'a Selection>,
+    pub sections: Option<&'a Sections>,
+}
+
+impl ClipboardPaste<'_> {
+    pub fn save(
+        self,
+        world: &World,
+        selection: &Selection,
+        output: &Path,
+        writers: usize,
+        progress: &WriteProgress,
+    ) -> Result<()> {
+        let _active = progress.begin()?;
+        let source = self.source.complete(progress)?;
+        let edit = Edit::Paste {
+            source: &source,
+            overwrite: self.overwrite,
+            structure_links: self.structure_links,
+            offset: self.offset,
+            destination: self.destination,
+            sections: self.sections,
+        };
+        apply_active(
+            world,
+            selection,
+            edit,
+            output,
+            writers,
+            Overrides::default(),
+            progress,
+        )
+    }
+}
+
 /// Export a selection, optionally targeting separate, new layer paths.
 pub fn export_layers(
     world: &World,
@@ -681,18 +724,20 @@ pub fn export_layers(
     writers: usize,
     paths: Overrides,
 ) -> Result<()> {
-    apply_inner(
+    let progress = WriteProgress::default();
+    let _active = progress.begin()?;
+    apply_active(
         world,
         selection,
         Edit::Export,
         output,
         writers,
         paths,
-        &WriteProgress::default(),
+        &progress,
     )
 }
 
-fn apply_inner(
+fn apply_active(
     world: &World,
     selection: &Selection,
     edit: Edit,
@@ -701,7 +746,6 @@ fn apply_inner(
     paths: Overrides,
     progress: &WriteProgress,
 ) -> Result<()> {
-    let _active = progress.begin()?;
     ensure!(
         (1..=128).contains(&writers),
         "write thread count out of range"
