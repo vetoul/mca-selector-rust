@@ -17,6 +17,13 @@ use array::Pick;
 use packed::{bit_count, packed_scope, packed_value, packing};
 
 const PAGE: usize = 10;
+pub(super) const SNBT_EXAMPLES: [(&str, &str); 5] = [
+    ("String", r#""abc""#),
+    ("Byte", "1b"),
+    ("Long", "1L"),
+    ("List", "[]"),
+    ("Compound", "{}"),
+];
 const EMPTY_ROOT_HINT: &str =
     "Add the tags required by your game version before saving the new record.";
 fn scalar(v: &Value) -> Result<String> {
@@ -1309,18 +1316,26 @@ impl Studio {
                 Value::IntArray(_) => Some("1, -20, 100"),
                 _ => None,
             };
+            let help = div().text_color(rgb(MUTED)).text_size(px(12.));
             let help = if let Some(kind) = selected_scalar.filter(|_| !state.snbt) {
-                match kind {
+                help.child(match kind {
                     "String" => tr("Quotes and spaces are part of the text.").to_owned(),
                     "Float" | "Double" => format!("{}   ·   2, -1.25, 3e-4", tr("Example")),
                     _ => format!("{}   ·   0, -1, 25", tr("Example")),
-                }
+                })
             } else if let Some(example) = example {
-                format!("{}   ·   {example}", tr("Example"))
-            } else if ui_language::current() == 0 {
-                "Use quotes for strings, 1b for a byte, 1L for a long, [] for a list or {} for a compound.".to_owned()
+                help.child(format!("{}   ·   {example}", tr("Example")))
             } else {
-                format!(r#"{}   ·   "abc", 1b, 1L, [], {{}}"#, tr("Example"))
+                // Wrap between examples, keeping the syntax with its label.
+                help.flex()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .children(SNBT_EXAMPLES.map(|(name, value)| {
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(format!("{} {value}", tr(name)))
+                    }))
             };
             controls = controls
                 .when(compound, |d| {
@@ -1351,7 +1366,7 @@ impl Studio {
                     }
                 })
                 .child(self.entry(cx, Field::Value))
-                .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(help))
+                .child(help)
                 .when(state.selected.is_some(), |d| {
                     d.child(
                         row()

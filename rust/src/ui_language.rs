@@ -532,6 +532,10 @@ mod tests {
                 "Saves a copy without selected chunks or nearby structure links to them.",
                 "Also updates links in nearby chunks. Their blocks stay in place.",
                 "Select exactly one existing chunk to inspect",
+                "Finish adding the tag first",
+                "No tag changes to save",
+                "Choose a different row",
+                "Already at the root",
                 "Place copied chunks on the map first",
                 "Could not load some settings.",
                 "Could not save settings.",
@@ -552,6 +556,21 @@ mod tests {
             assert!(tr("Enter a radius between 0 and 128 chunks").contains("128"));
         }
         set(0);
+    }
+
+    #[test]
+    fn snbt_examples_label_the_type_the_editor_will_parse() {
+        for (kind, input) in super::tag_editor::SNBT_EXAMPLES {
+            let value = fastsnbt::from_str::<fastnbt::Value>(input).unwrap();
+            assert_eq!(mca_selector::tags::kind(&value), kind);
+        }
+        for (index, lang) in LANGUAGES.iter().enumerate().skip(1) {
+            let pack = Text::load(index);
+            let mut names = HashSet::new();
+            for (kind, _) in super::tag_editor::SNBT_EXAMPLES {
+                assert!(names.insert(pack.labels[kind]), "{}", lang.code);
+            }
+        }
     }
 
     #[test]
