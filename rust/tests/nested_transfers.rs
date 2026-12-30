@@ -82,7 +82,11 @@ fn tiles(x: i32, y: i32, z: i32, dim: &str) -> Value {
     let spawner = nbt!({"id":"minecraft:mob_spawner","x":x,"y":y,"z":z,
         "SpawnPotentials":[{"data":{"entity":spawn.clone()}},{"Entity":spawn.clone()}],
         "SpawnData":{"entity":spawn}});
-    let chest = nbt!({"id":"minecraft:chest","x":x,"y":y,"z":z,"Items":[stack(x,y,z,dim)]});
+    let nest = nbt!({"id":"minecraft:bee_nest","components":{
+        "minecraft:block_entity_data":{"id":"minecraft:beehive","flower_pos":[I;x,y,z]},
+        "minecraft:bees":[{"entity_data":{"id":"minecraft:bee","hive_pos":[I;x,y,z]}}]
+    }});
+    let chest = nbt!({"id":"minecraft:chest","x":x,"y":y,"z":z,"Items":[stack(x,y,z,dim),nest]});
     let structure = nbt!({"id":"minecraft:structure_block","x":x,"y":y,"z":z,
         "posX":3,"posY":10,"posZ":8,"metadata":"3 10 8"});
     let local = stack(x, y, z, dim);
@@ -655,6 +659,10 @@ fn linked_sites(body: (i32, i32), target: (i32, i32)) -> Value {
         {"id":"minecraft:end_crystal","Pos":pos.clone(),"beam_target":site.clone()},
         {"id":"minecraft:falling_block","Pos":pos.clone(),"TileEntityData":{
             "id":"minecraft:end_gateway","x":x,"y":74,"z":z,"ExitPortal":old}},
+        {"id":"minecraft:item","Pos":pos.clone(),"Item":{"id":"beehive","components":{
+            "bees":[{"entity_data":bee.clone()}],
+            "block_entity_data":{"id":"beehive","flower_pos":fixed}
+        }}},
         {"id":"minecraft:falling_block","Pos":pos,"TileEntityData":{
             "id":"minecraft:beehive","x":x,"y":74,"z":z,"flower_pos":site,
             "bees":[{"entity_data":bee}]}}
@@ -734,6 +742,40 @@ fn item_targets_follow_only_their_vanilla_holders() -> Result<()> {
         ]})
     };
     check_entity_items(3953, payload)
+}
+
+#[test]
+fn carried_hives_move_only_saved_bee_and_flower_links() -> Result<()> {
+    check_entity_items(3700, |x, z| {
+        let hive = nbt!({"id":"minecraft:beehive","tag":{"BlockEntityTag":{
+            "FlowerPos":{"X":x,"Y":75,"Z":z},
+            "Bees":[{"EntityData":{"id":"bee","HivePos":{"X":x,"Y":74,"Z":z},
+                    "FlowerPos":{"X":x+1,"Y":75,"Z":z}},"TicksInHive":34}]
+        }}});
+        nbt!({"DataVersion":3700,"Position":[I;x>>4,z>>4],"Entities":[
+            {"id":"minecraft:item","Item":{"id":"shulker_box","tag":{"BlockEntityTag":{"Items":[hive]}}}},
+            {"id":"minecraft:item","Item":{"id":"beehive","tag":{"BlockEntityTag":{
+                "id":"mod:beehive","FlowerPos":[I;3,75,8]}}}}
+        ]})
+    })?;
+    check_entity_items(5141, |x, z| {
+        let nest = nbt!({"id":":bee_nest","components":{
+            ":block_entity_data":{"id":":beehive","flower_pos":[I;x,75,z],"x":3,"y":75,"z":8},
+            ":bees":[
+                {"entity_data":{"flower_pos":[I;x,75,z],"Pos":[3.0,75.0,8.0]}},
+                {"entity_data":{"id":"mod:bee","hive_pos":[I;3,75,8]}}
+            ],
+            "mod:bees":[{"entity_data":{"flower_pos":[I;3,75,8]}}],
+            "minecraft:custom_data":{"flower_pos":[I;3,75,8]}
+        }});
+        nbt!({"DataVersion":5141,"Position":[I;x>>4,z>>4],"Entities":[
+            {"id":"minecraft:item","Item":{"id":"bundle","components":{"bundle_contents":[nest]}}},
+            {"id":"minecraft:item","Item":{"id":"mod:beehive","components":{
+                "bees":[{"entity_data":{"flower_pos":[I;3,75,8]}}]}}},
+            {"id":"minecraft:item","Item":{"id":"bee_nest","components":{
+                "block_entity_data":{"id":"chest","flower_pos":[I;3,75,8]}}}}
+        ]})
+    })
 }
 
 #[test]

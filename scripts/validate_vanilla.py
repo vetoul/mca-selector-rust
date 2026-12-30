@@ -390,16 +390,40 @@ def generate_compasses(root, exe, release):
         return nbt.Compound(id=nbt.String("minecraft:chest"), x=x, y=y, z=z,
                             Items=nbt.List([local, remote]))
 
+    def carried_nest(version, pos):
+        x, y, z = pos
+        nest = nbt.Compound(id=nbt.String("minecraft:bee_nest"), Slot=nbt.Byte(0))
+        hive = nbt.Compound(id=nbt.String("minecraft:beehive"))
+        bee = nbt.Compound(id=nbt.String("minecraft:bee"))
+        if version == 3700:
+            def location(dx):
+                return nbt.Compound(X=nbt.Int(x + dx), Y=nbt.Int(y), Z=nbt.Int(z))
+
+            bee.update(HivePos=location(0), FlowerPos=location(-1))
+            occupant = nbt.Compound(EntityData=bee, TicksInHive=nbt.Int(20), MinOccupationTicks=nbt.Int(60))
+            hive.update(FlowerPos=location(-2), Bees=nbt.List([occupant]))
+            nest.update(Count=nbt.Byte(1), tag=nbt.Compound(BlockEntityTag=hive))
+        else:
+            bee.update(hive_pos=nbt.IntArray(pos), flower_pos=nbt.IntArray([x - 1, y, z]))
+            occupant = nbt.Compound(entity_data=bee, ticks_in_hive=nbt.Int(20), min_ticks_in_hive=nbt.Int(60))
+            hive["flower_pos"] = nbt.IntArray([x - 2, y, z])
+            nest.update(count=nbt.Int(1), components=nbt.Compound({
+                "minecraft:bees": nbt.List([occupant]), "minecraft:block_entity_data": hive}))
+        return nbt.Compound(id=nbt.String("minecraft:chest"), x=nbt.Int(x), y=nbt.Int(y), z=nbt.Int(z),
+                            Items=nbt.List([nest]))
+
     original = (61, 93, 122)
+    cases = [(str(v), v, tile) for v in (3819, 3821, 3953)] + [
+        ("vault", current, tile), ("legacy-nest", 3700, carried_nest), ("nest", current, carried_nest)]
     for name, delta, dest in [("copy", (0, 0), original), ("shift", (2, -3), (93, 93, 74))]:
-        for version in (3819, 3821, 3953, current):
+        for folder, version, make_tile in cases:
             level = terrain(*START)
             level["DataVersion"] = nbt.Int(version)
-            level["block_entities"] = nbt.List([tile(version, original)])
-            case = root / name / ("vault" if version == current else str(version))
+            level["block_entities"] = nbt.List([make_tile(version, original)])
+            case = root / name / folder
             moved = import_records(case, exe, {"region": level}, delta)["region"]
             actual, = moved["block_entities"]
-            assert canonical(actual) == canonical(tile(version, dest)), (name, version, actual)
+            assert canonical(actual) == canonical(make_tile(version, dest)), (name, version, actual)
             nbt.File(actual).save(case / "tile.dat", gzipped=True)
 
 
@@ -1251,7 +1275,7 @@ if __name__ == "__main__":
     fixture.add_argument("--storage", action="store_true", help="Load and resave storage swaps and partial block entity edits")
     fixture.add_argument("--command-modes", action="store_true", help="Load and resave command block mode changes")
     fixture.add_argument("--diodes", action="store_true", help="Load and resave comparator and repeater edits")
-    fixture.add_argument("--compasses", action="store_true", help="Upgrade stored compass targets and read vault rewards")
+    fixture.add_argument("--compasses", action="store_true", help="Verify compass targets, vault rewards and carried bee nests")
     fixture.add_argument("--entity-links", action="store_true", help="Load and resave copied mob targets in Minecraft")
     fixture.add_argument("--biome-upgrades", type=Path, help="Compare pinned numeric registries with game upgrades")
     fixture.add_argument("--biome-names", action="store_true", help="Load each vanilla biome after an edit")

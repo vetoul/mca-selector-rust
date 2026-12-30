@@ -203,6 +203,39 @@ impl Offset<'_> {
         self.links_at(t, &["HivePos", "hive_pos", "FlowerPos", "flower_pos"])
     }
 
+    fn hive_sites(
+        &self,
+        hive: &mut Tags,
+        mut occupant: impl FnMut(&mut Tags) -> Result<()>,
+    ) -> Result<()> {
+        self.links_at(hive, &["FlowerPos", "flower_pos"])?;
+        for (list, name) in [("Bees", "EntityData"), ("bees", "entity_data")] {
+            each(hive, list, |entry| {
+                if let Some(bee) = child(entry, name) {
+                    occupant(bee)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    // A carried hive is a template. Follow only its saved links and leave
+    // placement coordinates alone. Occupants and legacy tags may omit IDs.
+    fn carried_bee(&self, bee: &mut Tags) -> Result<()> {
+        if !bee.contains_key("id") || id(bee) == "bee" {
+            self.bee_sites(bee)?;
+        }
+        Ok(())
+    }
+
+    fn carried_hive(&self, block: &mut Tags) -> Result<()> {
+        if !block.contains_key("id") || matches!(id(block), "bee_nest" | "beehive") {
+            self.hive_sites(block, |bee| self.carried_bee(bee))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn entity(&self, t: &mut Tags, depth: usize) -> Result<()> {
         self.entity_data(t, depth, None)
     }
@@ -329,21 +362,10 @@ impl Offset<'_> {
             "end_gateway" | "EndGateway" => {
                 self.links_at(t, &["ExitPortal", "exit_portal"])?;
             }
-            "bee_nest" | "beehive" => {
-                self.links_at(t, &["FlowerPos", "flower_pos"])?;
-                for (list, name) in [("Bees", "EntityData"), ("bees", "entity_data")] {
-                    each(t, list, |entry| {
-                        if let Some(bee) = child(entry, name) {
-                            // An embedded occupant can omit the bee ID.
-                            if !bee.contains_key("id") {
-                                self.bee_sites(bee)?;
-                            }
-                            self.entity(bee, depth + 1)?;
-                        }
-                        Ok(())
-                    })?;
-                }
-            }
+            "bee_nest" | "beehive" => self.hive_sites(t, |bee| {
+                let inferred = (!bee.contains_key("id")).then_some("bee");
+                self.entity_data(bee, depth + 1, inferred)
+            })?,
             "lectern" => self.item_at(t, "Book", depth + 1)?,
             "jukebox" | "RecordPlayer" => self.item_at(t, "RecordItem", depth + 1)?,
             "vault" => {
@@ -461,11 +483,15 @@ impl Offset<'_> {
         let compass = name == "compass";
         let bundle = name == "bundle";
         let crossbow = name == "crossbow";
+        let hive = matches!(name, "bee_nest" | "beehive");
         if let Some(tag) = child(item, "tag") {
             if compass {
                 self.global(tag, "LodestonePos", "LodestoneDimension")?;
             }
             if let Some(block) = child(tag, "BlockEntityTag") {
+                if hive {
+                    self.carried_hive(block)?;
+                }
                 each(block, "Items", |inner| self.item(inner, depth + 1))?;
             }
             if bundle {
@@ -489,6 +515,17 @@ impl Offset<'_> {
                         if let Some(target) = child(tracker, "target") {
                             self.global(target, "pos", "dimension")?;
                         }
+                    }
+                    ("block_entity_data", Value::Compound(block)) if hive => {
+                        self.carried_hive(block)?;
+                    }
+                    ("bees", entries) if hive => {
+                        super::each_entry(key, entries, |entry| {
+                            if let Some(bee) = child(entry, "entity_data") {
+                                self.carried_bee(bee)?;
+                            }
+                            Ok(())
+                        })?;
                     }
                     ("container", entries) => {
                         super::each_entry(key, entries, |slot| {

@@ -1052,6 +1052,21 @@ class VanillaCheck {
                     checkCompass(tracker, slot == 0 ? local : remote);
                 }
             }
+            for (String folder : List.of("legacy-nest", "nest")) {
+                var chest = NbtIo.readCompressed(Path.of(name, folder, "tile.dat"), NbtAccounter.create(1 << 20));
+                var raw = chest.getList("Items").orElseThrow().getCompound(0).orElseThrow();
+                var item = folder.equals("legacy-nest") ? upgradeTarget(References.ITEM_STACK, raw, 3700) : raw;
+                var stack = ItemStack.CODEC.parse(ops, item).getOrThrow();
+                var saved = ItemStack.CODEC.encodeStart(ops, stack).getOrThrow().asCompound().orElseThrow();
+                var parts = saved.getCompound("components").orElseThrow();
+                var hive = parts.getCompound("minecraft:block_entity_data").orElseThrow();
+                var bee = parts.getList("minecraft:bees").orElseThrow().getCompound(0).orElseThrow()
+                        .getCompound("entity_data").orElseThrow();
+                var target = local.pos();
+                check(hive.read("flower_pos", BlockPos.CODEC).orElseThrow().equals(target.west(2)), saved);
+                check(bee.read("flower_pos", BlockPos.CODEC).orElseThrow().equals(target.west()), saved);
+                check(bee.read("hive_pos", BlockPos.CODEC).orElseThrow().equals(target), saved);
+            }
             var vault = NbtIo.readCompressed(Path.of(name, "vault", "tile.dat"), NbtAccounter.create(1 << 20));
             var key = vault.read("config", VaultConfig.CODEC, ops).orElseThrow().keyItem();
             var display = vault.read("shared_data", VaultSharedData.CODEC, ops).orElseThrow().getDisplayItem();
@@ -1066,7 +1081,7 @@ class VanillaCheck {
             }
             checkCompass(second.get(DataComponents.LODESTONE_TRACKER), remote);
         }
-        System.out.println("Minecraft verified 20 local and remote compass targets after copies and offset imports");
+        System.out.println("Minecraft verified 20 compass targets and 12 links in carried nests after copies and offset imports");
     }
 
     private void verifyListeners(Path root, Vec3 expected) throws IOException {

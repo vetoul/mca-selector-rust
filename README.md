@@ -5,7 +5,7 @@ A native Windows map editor for **Minecraft Java Edition**. Find chunks on a ter
 **[Download v0.1.0 for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0) · [User guide](docs/desktop.md)
 
 > [!IMPORTANT]
-> Close Minecraft or the server and work on a copy. Keep an untouched backup. [Check edits made with earlier previews](docs/cli.md#check-older-edits).
+> Close Minecraft or the server and work on a copy. Keep an untouched backup. In v0.1.0, [specify both ends of vertical paste ranges](docs/cli.md#check-older-edits) and avoid `ForceBlend` in tall custom dimensions.
 
 ## Try it
 
