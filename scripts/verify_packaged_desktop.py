@@ -6,7 +6,8 @@ Use Python 3.11+ on a Windows GPU desktop with the matching checkout.
 
 Each test opens a generated world on a private desktop and sends keys
 directly to its own window. Only the supplied local binaries run.
-The archive is read only. To stress Windows shutdown, add --shutdown-runs 180.
+The archive is read only. Add --reload-cycles 12 to repeat the shortcut
+sequence twelve times per language. To stress shutdown, add --shutdown-runs 180.
 This cycles through the languages and closes each new process as soon as
 the terrain is ready, without sending keyboard shortcuts.
 """
@@ -65,6 +66,8 @@ if sys.platform == "win32":
     owner = api(user, "GetWindowThreadProcessId", win.DWORD, win.HWND, ct.POINTER(win.DWORD))
     caption = api(user, "GetWindowTextW", ct.c_int, win.HWND, win.LPWSTR, ct.c_int)
     post = api(user, "PostMessageW", win.BOOL, win.HWND, win.UINT, win.WPARAM, win.LPARAM)
+    ping = api(user, "SendMessageTimeoutW", ct.c_ssize_t, win.HWND, win.UINT, win.WPARAM,
+               win.LPARAM, win.UINT, win.UINT, ct.POINTER(ct.c_size_t))
     scan_code = api(user, "MapVirtualKeyW", win.UINT, win.UINT, win.UINT)
     create_process = api(kernel, "CreateProcessW", win.BOOL, win.LPCWSTR, win.LPWSTR,
                          ct.c_void_p, ct.c_void_p, win.BOOL, win.DWORD, ct.c_void_p,
@@ -79,6 +82,7 @@ class Editor:
     def __init__(self, desktop, child, root):
         self.desktop = desktop
         self.child = child
+        self.offset = 0
         self.log = root / "MCA Selector/cli.log"
 
     def running(self):
@@ -109,10 +113,11 @@ class Editor:
         require(self.running() and self.owns(window), "Editor window changed")
         checked(post(window, message, key, params))
 
-    def key(self, window, key, pattern, count=1, *, hold=False):
+    def key(self, window, key, *events, hold=False):
+        self.read_events([])
         flags = 1 | (scan_code(key, 0) << 16)
         self.send(window, 0x100, key, flags)  # WM_KEYDOWN
-        self.expect(pattern, count)
+        self.expect(*events, window=window)
         if hold:
             # A slow repeat arrives after the first frame or reload completed.
             # Bit 30 means this key was already down. Leave time for a frame
@@ -121,16 +126,49 @@ class Editor:
             time.sleep(0.15)
         self.send(window, 0x101, key, flags | 0xC0000000)  # WM_KEYUP, previously pressed
 
-    def expect(self, pattern, count=1):
+    def read_events(self, pending, *, final=False):
+        # Consume each transition once, including starts that never settle.
+        # A repeat must not satisfy a later press of the same key.
+        if not self.log.exists() and not self.offset:
+            return
+        with self.log.open("rb") as stream:
+            stream.seek(self.offset)
+            for raw in iter(stream.readline, b""):
+                if not raw.endswith(b"\n"):
+                    require(not final, "Incomplete timing record at exit")
+                    break  # the writer may still be appending this record
+                self.offset = stream.tell()
+                event = raw.decode("utf8").partition("ms ")[2].rstrip()
+                if event.partition(" ")[0] in ("desktop_index", "desktop_ready", "view_change", "view_ready"):
+                    expected = pending.pop(0) if pending else None
+                    require(expected and re.match(expected, event),
+                            f"Expected {expected or 'no transition'}, got {event}")
+
+    def status(self, window):
+        if not self.running():
+            result = win.DWORD()
+            checked(exit_code(self.child.process, ct.byref(result)))
+            return f"editor exited with {result.value:#x}"
+        if window is None:
+            return "editor still running"
+        if not self.owns(window):
+            return "editor window changed"
+        # WM_NULL with SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, only on failure.
+        if not ping(window, 0, 0, 0, 0x22, 500, None):
+            return "editor did not answer WM_NULL"
+        return "editor answered WM_NULL"
+
+    def expect(self, *patterns, window=None):
+        pending = list(patterns)
         deadline = time.monotonic() + 30
-        text = ""
         while self.running() and time.monotonic() < deadline:
-            if self.log.exists():
-                text = self.log.read_text(encoding="utf8")
-                if len(re.findall(pattern, text)) >= count:
-                    return
+            self.read_events(pending)
+            if not pending:
+                return
             time.sleep(0.03)
-        raise RuntimeError(f"Missing event {pattern} #{count}\n{text[-1200:]}")
+        status = self.status(window)
+        tail = self.log.read_text(encoding="utf8")[-1200:] if self.log.exists() else ""
+        raise RuntimeError(f"Missing event {pending[0]} ({status})\n{tail}")
 
     def stop_after_failure(self):
         # Give GPUI the normal close path even when an assertion failed.
@@ -199,27 +237,34 @@ def fixture(folder, root):
     return world
 
 
-def exercise(folder, root, world, locale, *, shutdown):
+def exercise(folder, root, world, locale, *, shutdown, cycles=1):
     args = [folder / "MCA Selector.exe", "--debug", "--world", world, "--locale", locale,
             "--process-threads", "4", "--write-threads", "1"]
     indexed = r"desktop_index regions=4 chunks=4096 "
     complete = r"visible=4 ready=4 failed=0 .*view=terrain"
+
+    def transition(action):
+        return (f"view_change action={action} visible=4 ", f"view_ready action={action} " + complete)
+
     with launch(args, root, profile(root)) as editor:
-        editor.expect(indexed)
         ready = "desktop_ready " + complete
-        overlay = "view_ready action=overlay " + complete
-        editor.expect(ready)
+        editor.expect(indexed, ready)
         window = editor.window()
         if not shutdown:
-            editor.key(window, ord("H"), overlay, hold=True)
-            editor.key(window, ord("H"), overlay, 2)
-            editor.key(window, 0x74, ready, 2, hold=True)  # F5
-            editor.key(window, ord("F"), "view_ready action=fit " + complete)
+            for cycle in range(1, cycles + 1):
+                try:
+                    editor.key(window, ord("H"), *transition("overlay"), hold=True)
+                    # Separate the two toggles with a distinct frame. Even a late
+                    # held-key repeat must fail before the next H can be sent.
+                    editor.key(window, ord("F"), *transition("fit"))
+                    editor.key(window, ord("H"), *transition("overlay"))
+                    editor.key(window, 0x74, indexed, ready, hold=True)  # F5
+                    editor.key(window, ord("F"), *transition("fit"))
+                except Exception as error:
+                    error.add_note(f"Shortcut cycle {cycle}/{cycles}")
+                    raise
         editor.close(window)
-        trace = editor.log.read_text(encoding="utf8")
-        for pattern, expected in zip((indexed, ready, overlay), (1, 1, 0) if shutdown else (2, 2, 2)):
-            hits = len(re.findall(pattern, trace))
-            require(hits == expected, f"{locale} expected {expected} events for {pattern}, got {hits}")
+        editor.read_events([], final=True)
 
     history = root / "MCA Selector/recent.sqlite"
     with closing(sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)) as db:
@@ -232,11 +277,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--tested", type=Path, required=True, help="trusted local Windows package directory")
-    parser.add_argument("--shutdown-runs", type=int, metavar="N",
+    stress = parser.add_mutually_exclusive_group()
+    stress.add_argument("--shutdown-runs", type=int, metavar="N",
                         help="close immediately after the terrain draw on N separate launches")
+    stress.add_argument("--reload-cycles", type=int, default=1, metavar="N",
+                        help="repeat the full shortcut sequence N times per language")
     args = parser.parse_args()
     if args.shutdown_runs is not None and args.shutdown_runs < 1:
         parser.error("--shutdown-runs must be positive")
+    if args.reload_cycles < 1:
+        parser.error("--reload-cycles must be positive")
     if sys.platform != "win32":
         parser.error("This check requires Windows")
     folder = args.tested.resolve(strict=True)
@@ -251,13 +301,18 @@ def main():
         for i in range(runs):
             locale = locales[i % len(locales)]
             with tempfile.TemporaryDirectory(dir=root) as home:
-                exercise(folder, Path(home), world, locale, shutdown=args.shutdown_runs is not None)
+                try:
+                    exercise(folder, Path(home), world, locale, shutdown=args.shutdown_runs is not None,
+                             cycles=args.reload_cycles)
+                except Exception as error:
+                    error.add_note(f"Launch {i+1}/{runs} ({locale})")
+                    raise
             require(snapshot(world) == before, "Opening the generated world changed its files")
             if args.shutdown_runs:
                 print(f"{i+1}/{runs} {locale} verified terrain draw, exit, history and input hashes", flush=True)
             else:
                 print(locale, "verified startup, fit, both overlay toggles, reload, held keys, exit, history and input hashes",
-                      flush=True)
+                      f"({args.reload_cycles} shortcut cycles)", flush=True)
 
 
 if __name__ == "__main__":
