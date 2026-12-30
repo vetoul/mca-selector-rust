@@ -421,6 +421,24 @@ fn escape_edits_and_reopening_the_same_query_all_cancel_a_drag(cx: &mut TestAppC
     }
 }
 
+#[test]
+fn edge_scroll_follows_elapsed_time_without_skipping_rows() {
+    use std::time::Duration;
+
+    assert_eq!(scroll_step(Duration::ZERO), px(0.));
+    // The same 100 ms can arrive in a single callback on a busy desktop.
+    let regular = scroll_step(Duration::from_millis(20)) * 5.;
+    let delayed = scroll_step(Duration::from_millis(100));
+    assert!((regular - delayed).abs() < px(0.01));
+    assert!((delayed - px(34.)).abs() < px(0.01));
+
+    // Eight callbacks a second must still traverse the long rule list
+    // in the native drag test. A long pause must never skip a whole row.
+    let slow = scroll_step(Duration::from_millis(125));
+    assert!(slow * 16. >= px(540.));
+    assert_eq!(scroll_step(Duration::from_secs(2)), px(STRIDE));
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "requires Windows and a GPU for rule drag and drop frame readback"]

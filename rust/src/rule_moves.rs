@@ -193,6 +193,12 @@ impl Handle {
     }
 }
 
+// Late timer callbacks should still move the list at about the same
+// speed. Limit a single jump to one row after a longer UI stall.
+fn scroll_step(elapsed: std::time::Duration) -> Pixels {
+    px((elapsed.as_secs_f32() * 340.).min(STRIDE))
+}
+
 struct Badge {
     title: SharedString,
     offset: Point<Pixels>,
@@ -216,8 +222,9 @@ impl Badge {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
-                let step = (last.elapsed().as_secs_f32() * 340.).min(12.);
-                last = Instant::now();
+                let now = Instant::now();
+                let step = scroll_step(now.duration_since(last));
+                last = now;
                 if revision.strong_count() == 0
                     || badge
                         .update_in(cx, |_, win, cx| {
@@ -229,9 +236,9 @@ impl Badge {
                             if area.contains(&p) {
                                 let offset = scroll.offset();
                                 let y = if p.y < area.top() + px(14.) {
-                                    (offset.y + px(step)).min(px(0.))
+                                    (offset.y + step).min(px(0.))
                                 } else if p.y > area.bottom() - px(14.) {
-                                    (offset.y - px(step)).max(-scroll.max_offset().y)
+                                    (offset.y - step).max(-scroll.max_offset().y)
                                 } else {
                                     offset.y
                                 };
