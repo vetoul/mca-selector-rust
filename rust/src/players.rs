@@ -4,17 +4,22 @@ use crate::{nbt_wire::uuid, query::Progress, selection::Selection, world::World}
 use anyhow::{Context, Result, ensure};
 use fastnbt::{IntArray, Value};
 use flate2::read::{GzDecoder, ZlibDecoder};
+use libdeflater::Decompressor;
+use rayon::prelude::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
     fs,
     io::{BufRead, BufReader, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 use uuid::Uuid;
 
 const LIMIT: u64 = 16 * 1024 * 1024;
+// Limit simultaneous inflates even on machines with large Rayon pools.
+const GROUP: usize = 32;
+const BATCH: usize = 4 * GROUP;
 
 #[derive(Deserialize)]
 struct Level {
@@ -81,6 +86,18 @@ impl Player {
         })
     }
 
+    fn points(&self, dim: &str) -> Points {
+        let location = self.Pos.and_then(|[x, _, z]| {
+            // A fractional block west of zero is in chunk -1.
+            (x.is_finite() && z.is_finite() && matches_dimension(self.Dimension.as_ref()?, dim))
+                .then(|| (x.floor() as i32, z.floor() as i32))
+        });
+        Points {
+            location,
+            spawn: self.spawn(dim),
+        }
+    }
+
     fn spawn(&self, dim: &str) -> Option<(i32, i32)> {
         if let Some(respawn) = &self.respawn {
             return (respawn.pos.len() == 3 && matches_dimension(&respawn.dimension, dim))
@@ -93,6 +110,12 @@ impl Player {
         };
         matches.then_some((self.SpawnX?, self.SpawnZ?))
     }
+}
+
+#[derive(Default)]
+struct Points {
+    location: Option<(i32, i32)>,
+    spawn: Option<(i32, i32)>,
 }
 
 #[derive(Default)]
@@ -126,22 +149,43 @@ pub fn has_player_files(dir: &Path) -> std::io::Result<bool> {
 }
 
 impl Positions {
-    fn add(&mut self, player: &Player, dim: &str) {
-        if let Some([x, _, z]) = player.Pos
-            && player
-                .Dimension
-                .as_ref()
-                .is_some_and(|d| matches_dimension(d, dim))
-            && x.is_finite()
-            && z.is_finite()
-        {
-            // A fractional block west of zero is in chunk -1.
-            self.locations
-                .set((x.floor() as i32) >> 4, (z.floor() as i32) >> 4, true);
+    fn add(&mut self, points: Points) {
+        if let Some((x, z)) = points.location {
+            self.locations.set(x >> 4, z >> 4, true);
         }
-        if let Some((x, z)) = player.spawn(dim) {
+        if let Some((x, z)) = points.spawn {
             self.spawns.set(x >> 4, z >> 4, true);
         }
+    }
+
+    // Retain only coordinates between reads. Merge on the caller so workers
+    // never contend on a region mask or need their own selection indexes.
+    fn read_batch(
+        &mut self,
+        batch: &mut Vec<(PathBuf, Points)>,
+        dim: &str,
+        progress: Option<&Progress>,
+    ) -> Result<()> {
+        let read_group = |group: &mut [(PathBuf, Points)]| -> Result<()> {
+            let mut reader = RecordReader::default();
+            for (path, points) in group {
+                ensure!(
+                    !progress.is_some_and(Progress::cancelled),
+                    "Filter cancelled"
+                );
+                *points = reader.read::<Player>(path)?.points(dim);
+            }
+            Ok(())
+        };
+        if batch.len() <= GROUP {
+            read_group(batch)?;
+        } else {
+            batch.par_chunks_mut(GROUP).try_for_each(read_group)?;
+        }
+        for (_, points) in batch.drain(..) {
+            self.add(points);
+        }
+        Ok(())
     }
 
     fn scan(
@@ -152,7 +196,7 @@ impl Positions {
         progress: Option<&Progress>,
     ) -> Result<usize> {
         let mut count = 0;
-        let mut buffer = Vec::new();
+        let mut batch = Vec::new();
         for item in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
             ensure!(
                 !progress.is_some_and(Progress::cancelled),
@@ -165,9 +209,13 @@ impl Positions {
             if Some(id) == skip {
                 continue;
             }
-            self.add(&read(&item.path(), &mut buffer)?, dim);
+            batch.push((item.path(), Points::default()));
             count += 1;
+            if batch.len() == BATCH {
+                self.read_batch(&mut batch, dim, progress)?;
+            }
         }
+        self.read_batch(&mut batch, dim, progress)?;
         Ok(count)
     }
 
@@ -187,14 +235,14 @@ impl Positions {
         let mut skip = None;
         let mut embedded = false;
         if level.try_exists()? {
-            let data = read::<Level>(&level, &mut Vec::new())?.data;
+            let data = RecordReader::default().read::<Level>(&level)?.data;
             // In older single-player saves the in-level record wins over
             // the matching UUID file. New saves point at the file instead.
             if data.singleplayer_uuid.is_none()
                 && let Some(player) = data.player
             {
                 skip = player.id();
-                found.add(&player, dim);
+                found.add(player.points(dim));
                 embedded = true;
             }
         }
@@ -216,20 +264,50 @@ impl Positions {
     }
 }
 
-fn read<T: DeserializeOwned>(path: &Path, buffer: &mut Vec<u8>) -> Result<T> {
-    let mut read_inner = || -> Result<T> {
-        let mut file = BufReader::new(fs::File::open(path)?);
-        let reader: Box<dyn Read> = match file.fill_buf()? {
+#[derive(Default)]
+struct RecordReader {
+    codec: Option<Decompressor>,
+    buffer: Vec<u8>,
+}
+
+impl RecordReader {
+    fn read<T: DeserializeOwned>(&mut self, path: &Path) -> Result<T> {
+        fs::File::open(path)
+            .map_err(anyhow::Error::from)
+            .and_then(|file| self.decode(BufReader::new(file)))
+            .with_context(|| format!("reading {}", path.display()))
+    }
+
+    fn decode<T: DeserializeOwned>(&mut self, mut file: impl BufRead) -> Result<T> {
+        let head = file.fill_buf()?;
+        // Most player files fit in the first read. Decode a complete gzip
+        // member in place without constructing a stream for every player.
+        // The buffered prefix stays unconsumed for larger files, split reads
+        // and gzip headers with their own checksum.
+        const SMALL: usize = 32 * 1024;
+        if let [0x1f, 0x8b, 8, flags, ..] = head
+            && flags & 2 == 0
+        {
+            let codec = self.codec.get_or_insert_with(Decompressor::new);
+            self.buffer.resize(SMALL, 0);
+            if let Ok(len) = codec.gzip_decompress(head, &mut self.buffer) {
+                return Ok(fastnbt::from_bytes(&self.buffer[..len])?);
+            }
+        }
+
+        let reader: Box<dyn Read + '_> = match head {
             [0x1f, 0x8b, ..] => Box::new(GzDecoder::new(file)),
             [0x78, ..] => Box::new(ZlibDecoder::new(file)),
             _ => Box::new(file),
         };
-        buffer.clear();
-        reader.take(LIMIT + 1).read_to_end(buffer)?;
-        ensure!(buffer.len() as u64 <= LIMIT, "player record exceeds 16 MiB");
-        Ok(fastnbt::from_bytes(buffer)?)
-    };
-    read_inner().with_context(|| format!("reading {}", path.display()))
+        self.buffer.clear();
+        reader.take(LIMIT + 1).read_to_end(&mut self.buffer)?;
+        ensure!(
+            self.buffer.len() as u64 <= LIMIT,
+            "player record exceeds 16 MiB"
+        );
+        Ok(fastnbt::from_bytes(&self.buffer)?)
+    }
 }
 
 #[derive(Default)]

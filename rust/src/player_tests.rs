@@ -253,6 +253,93 @@ fn explicit_folder_requires_records_even_after_a_successful_picker_check() -> Re
 }
 
 #[test]
+fn player_batches_keep_both_selections_and_never_cache_a_partial_scan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = |i: usize| {
+        dir.path()
+            .join(format!("{}.dat", Uuid::from_u128(i as u128)))
+    };
+    let mut locations = Selection::default();
+    let mut beds = Selection::default();
+    for i in 0..2 * BATCH + GROUP + 1 {
+        let x = i as i32 - 64;
+        let here = i % 3 != 0;
+        let bed = i % 5 != 0;
+        let px = f64::from(x * 16) + 15.5;
+        let dim = if here { 0 } else { 1 };
+        let spawn_dim = if bed { 0 } else { -1 };
+        save(
+            &path(i),
+            nbt!({
+                "Pos": [px, 63.0, -0.5], "Dimension": dim,
+                "SpawnX": (x * 16), "SpawnZ": 17, "SpawnDimension": spawn_dim
+            }),
+        )?;
+        if here {
+            locations.set(x, -1, true);
+        }
+        if bed {
+            beds.set(x, 1, true);
+        }
+    }
+    let spec = format!("{};0", dir.path().display());
+    for workers in [1, 4] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()?
+            .install(|| -> Result<()> {
+                let mut sources = Sources::default();
+                assert_eq!(*sources.load(spec.clone(), false)?, locations);
+                assert_eq!(*sources.load(spec.clone(), true)?, beds);
+                Ok(())
+            })?;
+    }
+    let bad = path(BATCH + 1);
+    let original = fs::read(&bad)?;
+    fs::write(&bad, &original[..original.len() - 4])?;
+    let mut sources = Sources::default();
+    let error = sources.load(spec.clone(), true).unwrap_err();
+    assert!(error.to_string().contains(&bad.display().to_string()));
+    assert!(sources.cache.is_empty());
+    assert!(Query::parse(&format!(r#"PlayerLocation !contains "{spec}""#)).is_err());
+    fs::write(bad, original)?;
+    assert_eq!(*sources.load(spec, false)?, locations);
+    Ok(())
+}
+
+#[test]
+fn player_reader_handles_short_reads_large_tags_and_corrupt_gzip() -> Result<()> {
+    let mut reader = RecordReader::default();
+    let gzip = |bytes: &[u8]| -> Result<Vec<u8>> {
+        let mut out = GzEncoder::new(Vec::new(), Compression::fast());
+        out.write_all(bytes)?;
+        Ok(out.finish()?)
+    };
+    let check = |player: Player| assert_eq!(player.spawn("0"), Some((-1, 42)));
+    let small = fastnbt::to_bytes(&nbt!({"SpawnX": -1, "SpawnZ": 42}))?;
+    let compressed = gzip(&small)?;
+    check(reader.decode(compressed.as_slice())?);
+    check(reader.decode(BufReader::with_capacity(5, compressed.as_slice()))?);
+    let mut corrupted = compressed.clone();
+    let checksum = corrupted.len() - 8;
+    corrupted[checksum] ^= 1;
+    assert!(reader.decode::<Player>(corrupted.as_slice()).is_err());
+
+    let padding = IntArray::new(vec![0; 32768]);
+    let large = fastnbt::to_bytes(&nbt!({"SpawnX": -1, "InventoryData": padding, "SpawnZ": 42}))?;
+    check(reader.decode(gzip(&large)?.as_slice())?);
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), Compression::fast());
+    zlib.write_all(&small)?;
+    check(reader.decode(zlib.finish()?.as_slice())?);
+    check(reader.decode(small.as_slice())?);
+    check(reader.decode(compressed.as_slice())?);
+    let excess = gzip(&vec![0; LIMIT as usize + 1])?;
+    let error = reader.decode::<Player>(excess.as_slice()).err().unwrap();
+    assert!(error.to_string().contains("exceeds 16 MiB"));
+    Ok(())
+}
+
+#[test]
 fn missing_ambiguous_and_cancelled_scans_fail_before_negation() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("Test");

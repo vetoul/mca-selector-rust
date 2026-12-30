@@ -32,6 +32,18 @@ python scripts/verify_scale_benchmark.py OUTPUT_DIRECTORY
 
 The [import test](https://github.com/vetoul/mca-selector-rust/blob/c130ff15acc4ace7f9af5c282560d625e16c12e1/scripts/benchmark_positions.py) moved 1,024 generated chunks containing 8,192 entities and 1,024 gateways one region east and one north. It checked timestamps and typed NBT outside the timed interval. Six timed runs per program used all launch orders with a previous Rust build. Java used a 1 GiB heap limit. Each run used a fresh destination.
 
+## Player locations and beds
+
+The [player benchmark](testing.md#filters-and-versioned-data) selects the union of player locations and personal spawn points on four generated 1.12.2 regions. Each run reads the same gzip files. Both Rust builds read the two positions together. The updated reader processes up to four groups of 32 files concurrently and reuses a gzip decoder within each group. Longer records still use the streaming decoder.
+
+| Players | Workers | Matched chunks | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/c8cb07e3caa6cf3b059d7cc0646448692ea16d5b) | Updated Rust | Java 2.9 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 1 | 2,098 | 98.1 ms / 13.4 MiB | 86.7 ms / 13.4 MiB | 1,441.0 ms / 521.1 MiB |
+| 2,048 | 4 | 2,098 | 104.8 ms / 13.5 MiB | 46.9 ms / 13.6 MiB | 1,423.1 ms / 897.6 MiB |
+| 8,192 | 4 | 3,836 | 326.1 ms / 13.7 MiB | 122.5 ms / 14.5 MiB | 2,605.0 ms / 1,128.3 MiB |
+
+Cells show median elapsed time including startup and median peak working set. At 8,192 players, concurrent reads cost about 0.8 MiB more than the previous Rust build and reduced elapsed time by 62%. Each row used the same four Windows logical processors, one writer and a 1 GiB Java heap limit. After one warmup, the three programs ran in all six launch orders. All outputs matched the expected coordinates and every source hash stayed unchanged. We left the Windows file cache intact.
+
 ## Filtering older and newer chunks with one script
 
 A [mixed-version activity filter](testing.md#images-and-scripts) read `InhabitedTime` from `Level` or from the chunk root on two pinned rust-anvil regions. Each program selected exactly the 896 coordinates expected by an independent NBT reader out of 2,048 chunks. All source hashes matched after every run.

@@ -237,6 +237,67 @@ fn incomplete_exclusions_cannot_publish_a_selection_or_an_edited_world() -> Resu
 }
 
 #[test]
+fn a_damaged_player_record_stops_negated_deletion_before_publication() -> Result<()> {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("world");
+    let out = temp.path().join("trimmed");
+    let pos = Region(0, 0);
+    let terrain = src.join("region");
+    region(&terrain, pos, &[0, 1, 31])?;
+    let file = terrain.join(pos.name());
+    let before = fs::read(&file)?;
+    let players = src.join("playerdata");
+    fs::create_dir(&players)?;
+    let record = |x: f64| -> Result<Vec<u8>> {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(&fastnbt::to_bytes(&nbt!({
+            "Dimension": 0, "Pos": [x, 64.0, 0.5], "SpawnX": 0, "SpawnZ": 0
+        }))?)?;
+        Ok(gzip.finish()?)
+    };
+    let player = record(16.5)?;
+    for i in 0..160 {
+        fs::write(
+            players.join(format!("00000000-0000-0000-0000-{i:012}.dat")),
+            &player,
+        )?;
+    }
+    let last = players.join("ffffffff-ffff-ffff-ffff-ffffffffffff.dat");
+    let other = record(511.5)?;
+    fs::write(&last, &other[..other.len() - 1])?;
+    let trim = || {
+        Command::new(env!("CARGO_BIN_EXE_mca-selector"))
+            .args(["-m", "delete", "--process-threads", "4", "-w"])
+            .arg(&src)
+            .args(["-q", "PlayerLocation !contains @world", "-o"])
+            .arg(&out)
+            .output()
+    };
+    let rejected = trim()?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("ffffffffffff.dat"));
+    assert!(!out.exists());
+    assert_eq!(fs::read(&file)?, before);
+    assert_eq!(fs::read(&last)?, other[..other.len() - 1]);
+
+    fs::write(&last, &other)?;
+    let accepted = trim()?;
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let copy = World::open(&out)?;
+    assert_eq!(copy.regions[&pos].indices().collect::<Vec<_>>(), [1, 31]);
+    assert_eq!(fs::read(&file)?, before);
+    assert_eq!(fs::read(last)?, other);
+    Ok(())
+}
+
+#[test]
 fn csv_reads_the_header_for_selected_terrain_only() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
