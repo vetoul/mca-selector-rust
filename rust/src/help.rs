@@ -3,6 +3,7 @@
 use super::*;
 
 const REPO: &str = "https://github.com/vetoul/mca-selector-rust";
+pub(super) const GESTURES: &str = "Pan with two fingers. Pinch or use the wheel to zoom.";
 
 #[cfg(windows)]
 #[derive(Default)]
@@ -171,6 +172,7 @@ impl Studio {
                 .child(guide("Credits", "credits.md"))
                 .child(link("repo", "GitHub ↗", |cx| cx.open_url(REPO))))
             .child(label("Shortcuts"))
+            .child(div().text_color(rgb(MUTED)).child(tr(GESTURES)))
             .child(div().flex().flex_col().gap_1().children(
                 bindings(self.map.java_keys).into_iter().map(|(name, key)| {
                     row().justify_between()

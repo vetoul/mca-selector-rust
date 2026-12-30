@@ -1844,9 +1844,9 @@ impl Render for Studio {
             })
             .unwrap_or_else(|| {
                 if self.tools.offset.is_some() || self.pointer == PointerMode::Pan {
-                    tr("Scroll to zoom").into()
+                    tr("Wheel to zoom").into()
                 } else {
-                    tr("Scroll to zoom   ·   Shift-drag to paint").into()
+                    tr("Wheel to zoom   ·   Shift-drag to paint").into()
                 }
             });
         let status = if let Some(status) = self.save_status() {

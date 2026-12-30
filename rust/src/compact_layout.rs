@@ -180,6 +180,11 @@ fn help_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf
             window.draw(cx).clear(cx);
             let s = studio.read(cx);
             ensure!(s.sidebar == Sidebar::Help && !s.busy);
+            ensure!(
+                (tr(help::GESTURES) == help::GESTURES) == (index == 0),
+                "Missing gesture instructions for {}",
+                lang.code
+            );
             ensure!(matches!(s.updates, Updates::Idle));
             let scroll = s.panel_scroll(ScrollPanel::Help);
             let height = scroll.bounds().size.height;
@@ -542,7 +547,7 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                     && [
                         warning,
                         "Move preview",
-                        "Scroll to zoom",
+                        "Wheel to zoom",
                         "Ctrl+V to save   ·   Esc to cancel"
                     ]
                     .iter()

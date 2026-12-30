@@ -97,7 +97,9 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Left drag, right drag | Add or subtract chunks. Below four pixels per chunk, a new drag selects whole regions. Changing zoom during a drag or brush stroke keeps its starting mode until you release the button. |
 | Select empty chunks | Include positions without terrain in rectangles and brush strokes. This is off when you open a world. |
 | B or Shift + left or right drag | B toggles the brush. Paint or erase a continuous freehand stroke. Esc cancels the stroke. |
-| Scroll wheel, middle drag | Zoom around the pointer, pan |
+| Mouse wheel, middle drag | Zoom around the pointer, pan |
+| Precision touchpad | Pan with two fingers. Pinch or hold Ctrl while scrolling to zoom around the pointer. |
+| Horizontal wheel or Shift+wheel | Pan horizontally |
 | WASD or arrow keys | Hold to pan, combine directions to move diagonally, hold Shift for double speed |
 | Ctrl+P | Save a PNG of the current map view, including visible selections, coordinates, markers and grids. |
 | Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
@@ -129,6 +131,8 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Click filter, type or paste, Enter | Replace the filter and run it. Esc during a scan cancels it and discards partial results. |
 | Filter options | Expand matches by 0 to 128 chunks, or search inside the current selection. With both options enabled, expansion stays inside the selection. |
 | Grow current selection | Expand the selected area by the chosen radius. Works with inverted selections. |
+
+Some touchpad drivers send ordinary wheel events. If scrolling zooms on your device, use middle drag or the arrow keys to pan.
 
 With **View → Map → Java shortcuts** enabled, Ctrl+Z hides or restores coordinate labels in the last selected style. Press K to cycle through Dynamic, Edge, Grid and Off. Ctrl+Y toggles structure markers and Ctrl+E exports CSV. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
 

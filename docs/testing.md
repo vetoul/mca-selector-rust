@@ -76,6 +76,8 @@ Set `$before` to the earlier CLI. Each selection should have 3,686 chunks. Compa
 
 ## Desktop workflows
 
+Run `cargo test --locked --release --bin mca-selector desktop::map_gestures` for wheel, touch and precision scrolling, pinch zoom and dragging a selection while panning. To check the GPU path, set `MCA_SELECTOR_BENCH_WORLD` to the absolute path of a generated `--side 12 --terrain` world. Run `cargo test --locked --release --bin mca-selector pan_and_pinch_on_the_map -- --ignored --nocapture`. This dispatches GPUI events to a hidden Windows window, checks the camera at five stops and compares map checksums on the return trip. It does not test how a physical device or driver reports gestures.
+
 Run `cargo test --locked --lib query::preview` to check center-first scheduling, inverted selections, restricted searches, a damaged region and world changes. The GPUI test `cargo test --locked --bin mca-selector provisional_highlights` checks cancellation, errors, simultaneous selection edits and undo history.
 
 To measure the time to the first visible result, add `--only search_stored_coordinates` to the optional test runner above. Its log reports the first draw with the center region ready, the time until the complete selection appears and ten subsequent searches. An indexed search may finish before a preview frame. The test checks the selection against the generated world and compares map pixels after undo and redo.
