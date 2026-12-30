@@ -69,6 +69,21 @@ pub(super) struct Editing {
     column: Option<usize>,
 }
 
+impl Editing {
+    pub(super) fn accepts_repeat(&self, key: &Keystroke) -> bool {
+        // Leave composition and character entry to the native input handler.
+        if self.buffer.marked.is_some() {
+            return true;
+        }
+        match key.key.as_str() {
+            "enter" => key.modifiers.shift && !key.modifiers.control && self.field.multiline(),
+            "escape" => false,
+            "f" | "n" | "o" | "s" => !key.modifiers.control,
+            _ => true,
+        }
+    }
+}
+
 impl Studio {
     fn text(&mut self, kind: Field) -> &mut String {
         match kind {

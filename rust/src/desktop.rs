@@ -1569,11 +1569,24 @@ impl Studio {
         if k.key == "escape" || k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
             self.navigation = Default::default();
         }
-        if k.key == "q" && k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift {
+        // A held letter can outlive Ctrl, or the panel that took the first
+        // press. Never reinterpret it as a fresh command in the new context.
+        if k.modifiers.platform || k.modifiers.alt {
+            return;
+        }
+        if k.key == "q" && k.modifiers.control && !k.modifiers.shift {
             if !e.is_held {
                 Self::quit(win, cx);
             }
-        } else if k.key == "escape"
+            return;
+        }
+        if e.is_held && !self.accepts_repeat(k) {
+            if self.editing.is_some() {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if k.key == "escape"
             && ((self.builder.is_some()
                 && cx.active_drag_cursor_style() == Some(CursorStyle::OpenHand)
                 && cx.stop_active_drag(win))
@@ -1583,7 +1596,7 @@ impl Studio {
         } else if self.png.is_some() || self.dimension_picker.is_some() {
             // Modified keys must neither confirm the chooser nor run a map
             // command behind it. The window-level quit command stays above.
-            if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+            if !k.modifiers.control {
                 if self.png.is_some() {
                     self.png_key(k, win, cx);
                 } else {
@@ -1605,8 +1618,10 @@ impl Studio {
             self.act(action, win, cx);
         } else {
             let action = match k.key.as_str() {
-                "f1" if !k.modifiers.control && !k.modifiers.alt => Some(Action::Help),
-                "f5" if self.world.is_some() => Some(Action::Job(Command::Reload)),
+                "f1" if !k.modifiers.control => Some(Action::Help),
+                "f5" if self.world.is_some() && !k.modifiers.control => {
+                    Some(Action::Job(Command::Reload))
+                }
                 "escape" if self.scan.is_some() => Some(Action::CancelJob),
                 "escape" if self.sidebar == Sidebar::Recent => Some(Action::History),
                 "escape" if self.sidebar == Sidebar::Languages => Some(Action::Languages),
@@ -1624,27 +1639,22 @@ impl Studio {
                     self.tools.offset.map(|_| Action::CancelPaste)
                 }
                 "," | "comma"
-                    if self.world.is_none()
-                        && k.modifiers.control
-                        && !k.modifiers.alt
-                        && !k.modifiers.shift
-                        && !e.is_held =>
+                    if self.world.is_none() && k.modifiers.control && !k.modifiers.shift =>
                 {
                     Some(Action::Settings)
                 }
                 key if self.world.is_none() && key != "o" => None,
-                key if k.modifiers.control && !k.modifiers.alt => shortcuts::shortcut(
+                key if k.modifiers.control => shortcuts::shortcut(
                     key,
                     k.modifiers.shift,
                     self.map.java_keys,
                     self.filter.mode,
                 ),
-                _ if k.modifiers.alt => None,
                 "up" if self.tools.offset.is_some() => Some(Action::Move(0, -1)),
                 "down" if self.tools.offset.is_some() => Some(Action::Move(0, 1)),
                 "left" if self.tools.offset.is_some() => Some(Action::Move(-1, 0)),
                 "right" if self.tools.offset.is_some() => Some(Action::Move(1, 0)),
-                "e" if !e.is_held => {
+                "e" => {
                     let style = map_controls::Section::Style;
                     Some(Action::Map(
                         if self.map.open
@@ -1677,7 +1687,7 @@ impl Studio {
                 "c" => Some(Action::Clear),
                 "+" | "=" => Some(Action::Zoom(1.4)),
                 "-" => Some(Action::Zoom(1. / 1.4)),
-                key if !e.is_held && !k.modifiers.platform => keyboard_pan::PanKey::parse(key)
+                key if !e.is_held => keyboard_pan::PanKey::parse(key)
                     .map(|key| Action::Navigate(key, k.modifiers.shift)),
                 _ => None,
             };

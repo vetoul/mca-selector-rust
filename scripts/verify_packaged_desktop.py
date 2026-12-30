@@ -107,9 +107,16 @@ class Editor:
         require(self.running() and self.owns(window), "Editor window changed")
         checked(post(window, message, key, params))
 
-    def key(self, window, key):
+    def key(self, window, key, pattern, count=1, *, hold=False):
         flags = 1 | (scan_code(key, 0) << 16)
         self.send(window, 0x100, key, flags)  # WM_KEYDOWN
+        self.expect(pattern, count)
+        if hold:
+            # A slow repeat arrives after the first frame or reload completed.
+            # Bit 30 means this key was already down. Leave time for a frame
+            # before the next command can supersede the pending transition.
+            self.send(window, 0x100, key, flags | 0x40000000)
+            time.sleep(0.15)
         self.send(window, 0x101, key, flags | 0xC0000000)  # WM_KEYUP, previously pressed
 
     def expect(self, pattern, count=1):
@@ -190,15 +197,19 @@ def exercise(folder, root, locale):
     complete = r"visible=4 ready=4 failed=0 .*view=terrain"
     with launch(args, root, env) as editor:
         editor.expect(indexed)
-        editor.expect("desktop_ready " + complete)
+        ready = "desktop_ready " + complete
+        overlay = "view_ready action=overlay " + complete
+        editor.expect(ready)
         window = editor.window()
-        for key, action, count in [("F", "fit", 1), ("H", "overlay", 1), ("H", "overlay", 2)]:
-            editor.key(window, ord(key))
-            editor.expect(f"view_ready action={action} " + complete, count)
-        editor.key(window, 0x74)  # F5
-        editor.expect(indexed, 2)
-        editor.expect("desktop_ready " + complete, 2)
+        editor.key(window, ord("H"), overlay, hold=True)
+        editor.key(window, ord("H"), overlay, 2)
+        editor.key(window, 0x74, ready, 2, hold=True)  # F5
+        editor.key(window, ord("F"), "view_ready action=fit " + complete)
         editor.close(window)
+        trace = editor.log.read_text(encoding="utf8")
+        for pattern in (indexed, ready, overlay):
+            hits = len(re.findall(pattern, trace))
+            require(hits == 2, f"{locale} expected two events for {pattern}, got {hits}")
 
     history = root / "MCA Selector/recent.sqlite"
     with closing(sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)) as db:
@@ -206,7 +217,7 @@ def exercise(folder, root, locale):
         require(len(rows) == 1 and Path(rows[0][0]).samefile(world)
                 and rows[0][1] == "minecraft:overworld", f"Unexpected history {rows}")
     require(snapshot(world) == before, "Opening the generated world changed its files")
-    print(locale, "verified startup, fit, both overlay toggles, reload, exit, history and input hashes",
+    print(locale, "verified startup, fit, both overlay toggles, reload, held keys, exit, history and input hashes",
           flush=True)
 
 

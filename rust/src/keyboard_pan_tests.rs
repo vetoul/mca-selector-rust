@@ -144,6 +144,89 @@ fn frames_move_without_repeats_and_stop_on_key_up_or_deactivation(cx: &mut TestA
 }
 
 #[gpui::test]
+fn holding_a_shortcut_cannot_mutate_the_selection_again(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    let selected = view.read_with(cx, |s, _| {
+        assert_eq!(s.count, 1024);
+        s.selected.clone()
+    });
+    // Windows keeps repeating the letter after the user releases Ctrl.
+    // In particular a copy must never turn into a clear.
+    for key in ["c", "i", "shift-i", "ctrl-u", "ctrl-l", "ctrl-z"] {
+        cx.simulate_event(down(key, true));
+        view.read_with(cx, |s, _| {
+            assert!(Arc::ptr_eq(&s.selected, &selected), "{key}");
+            assert_eq!(s.undo.len(), 1, "{key}");
+        });
+    }
+    cx.simulate_event(down("i", false));
+    cx.simulate_event(down("i", true));
+    view.read_with(cx, |s, _| assert_eq!(s.count, 0));
+    cx.simulate_event(down("i", false));
+    view.read_with(cx, |s, _| assert_eq!(s.count, 1024));
+}
+
+#[gpui::test]
+fn toggles_ignore_repeats_but_zoom_height_and_text_keep_moving(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(cx);
+    // A height change invalidates the initial tile request. Use the coverage
+    // view so a Rayon worker cannot wake GPUI's single-threaded test loop.
+    let scale = viewport::TERRAIN_SCALE / 2.;
+    view.update(cx, |s, _| s.camera.scale = scale);
+    cx.simulate_event(down("f1", false));
+    cx.simulate_event(down("f1", true));
+    view.read_with(cx, |s, _| assert!(s.sidebar == Sidebar::Help));
+    cx.simulate_keystrokes("escape");
+    let height = view.read_with(cx, |s, _| s.height);
+    for held in [false, true] {
+        cx.simulate_event(down("pageup", held));
+        cx.simulate_event(down("-", held));
+    }
+    view.update(cx, |s, _| {
+        assert_eq!(s.height, height + 2);
+        close(s.camera.scale, scale / 1.4 / 1.4);
+        s.filter.query = "1234".into();
+    });
+    cx.simulate_keystrokes("ctrl-f end");
+    cx.simulate_event(down("backspace", false));
+    cx.simulate_event(down("backspace", true));
+    cx.simulate_event(down("enter", true));
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.filter.query, "12");
+        assert!(s.editing.is_some() && !s.busy);
+    });
+    cx.simulate_event(down("shift-enter", false));
+    cx.simulate_event(down("shift-enter", true));
+    view.read_with(cx, |s, _| assert_eq!(s.filter.query, "12\n\n"));
+}
+
+#[gpui::test]
+fn system_chords_leave_map_commands_alone(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    for key in ["c", "ctrl-u", "f1", "f5"] {
+        let mut event = down(key, false);
+        event.keystroke.modifiers.platform = true;
+        cx.simulate_event(event);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, 1024, "{key}");
+            assert!(s.sidebar == Sidebar::Main && !s.busy, "{key}");
+        });
+    }
+    cx.simulate_keystrokes("alt-f5 ctrl-f5");
+    view.read_with(cx, |s, _| assert!(!s.busy));
+    // Releasing Ctrl before the arrow must not start a new pan.
+    cx.simulate_event(down("ctrl-right", false));
+    cx.simulate_event(down("right", true));
+    frame(cx);
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.navigation.held, 0);
+        close(s.camera.x, 16.5);
+    });
+}
+
+#[gpui::test]
 fn drag_tracks_the_stationary_pointer_and_undo_restores_the_selection(cx: &mut TestAppContext) {
     let (_tmp, view, cx) = setup(cx);
     let center = view.read_with(cx, |app, _| {

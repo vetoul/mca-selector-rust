@@ -3,6 +3,30 @@
 use super::*;
 
 impl Studio {
+    pub(super) fn accepts_repeat(&self, key: &Keystroke) -> bool {
+        if let Some(edit) = &self.editing {
+            return edit.accepts_repeat(key);
+        }
+        // Hold to navigate, adjust a value or zoom. Map panning has its own
+        // frame clock. All other commands require a new physical press.
+        matches!(
+            key.key.as_str(),
+            "up" | "down"
+                | "left"
+                | "right"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+                | "tab"
+                | "backspace"
+                | "f3"
+                | "+"
+                | "="
+                | "-"
+        )
+    }
+
     pub(super) fn focus_panel(&mut self, field: Field, win: &mut Window, cx: &mut Context<Self>) {
         if self.world.is_none() {
             return;
