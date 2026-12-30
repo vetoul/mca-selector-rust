@@ -65,6 +65,21 @@ pub(super) fn assignment_hint(issue: &InvalidAssignment) -> String {
     format!("{} {}   ·   {hint}", tr("Field"), issue.index + 1)
 }
 
+fn property_choices(values: &[&str]) -> String {
+    // Only compress complete runs of canonical integers. A gap or a
+    // different spelling can be meaningful in an SNBT string.
+    if values.len() >= 6
+        && let Ok(first) = values[0].parse::<u16>()
+        && values
+            .iter()
+            .enumerate()
+            .all(|(i, &value)| (usize::from(first) + i).to_string() == value)
+    {
+        return format!("'{first}'–'{}'", values[values.len() - 1]);
+    }
+    format!("'{}'", values.join("', '"))
+}
+
 fn property_hint(problem: &mca_selector::changes::PropertyProblem, key: &str) -> String {
     use mca_selector::changes::PropertyProblem;
     match problem {
@@ -83,9 +98,9 @@ fn property_hint(problem: &mca_selector::changes::PropertyProblem, key: &str) ->
             // These are literal SNBT strings in every locale, including
             // booleans and numbers. Quote them so they can be pasted back.
             format!(
-                "{}   ·   {key}   ·   '{}'",
+                "{}   ·   {key}   ·   {}",
                 tr("Choose a property value."),
-                values.join("', '")
+                property_choices(values)
             )
         }
         PropertyProblem::NotString => tr("Put block property values in quotes.").to_owned(),
@@ -419,6 +434,27 @@ fn show(message: SharedString, window: &mut Window, cx: &mut App) {
 mod tests {
     use super::*;
     use mca_selector::{fixture, selection::Selection, tags::Document};
+
+    #[test]
+    fn property_ranges_keep_the_exact_accepted_spelling() {
+        assert_eq!(property_choices(&["1", "2", "3", "4", "5", "6"]), "'1'–'6'");
+        for values in [
+            ["0", "1", "3", "4", "5", "6"],
+            ["1", "2", "3", "3", "4", "5"],
+            ["01", "2", "3", "4", "5", "6"],
+            ["1", "2", "3", "4", "5", "06"],
+            ["down", "up", "north", "south", "east", "west"],
+        ] {
+            assert_eq!(
+                property_choices(&values),
+                format!("'{}'", values.join("', '"))
+            );
+        }
+        assert_eq!(
+            property_choices(&["1", "2", "3", "4"]),
+            "'1', '2', '3', '4'"
+        );
+    }
 
     #[test]
     fn chunk_read_hint_keeps_the_original_path_and_cause_in_every_language() -> anyhow::Result<()> {

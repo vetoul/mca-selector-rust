@@ -91,11 +91,26 @@ fn invalid_or_ambiguous_orientation_leaves_no_output() -> Result<()> {
             r#"ReplaceBlocks="stone=air,player_head={{Name:{target},Properties:{{{props}}}}}""#
         );
         let err = edit(&src, &dst, &rule).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("numeric blocks cannot store"),
-            "{err:#}"
-        );
+        // Same-block rotation errors are now caught at rule parsing,
+        // before the numeric chunk or its block entities are inspected.
+        if target == "player_head" {
+            let issue = err
+                .downcast_ref::<mca_selector::changes::BlockPropertyError>()
+                .expect("invalid rotation should identify the property");
+            assert_eq!(issue.block, "minecraft:player_head");
+            assert_eq!(issue.key, "rotation");
+            assert!(matches!(
+                issue.problem,
+                mca_selector::changes::PropertyProblem::Value(_)
+            ));
+        } else {
+            assert!(
+                format!("{err:#}").contains("numeric blocks cannot store"),
+                "{err:#}"
+            );
+        }
         assert!(!dst.exists());
+        assert_eq!(read(&src, "region")?, original);
     }
     let conflict = r#"ReplaceBlocks="player_head={Name:player_head,Properties:{rotation:'1'}};{id:'minecraft:skull',SkullType:3b,Rot:5b}""#;
     let err = edit(&src, &dst, conflict).unwrap_err();

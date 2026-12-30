@@ -811,10 +811,25 @@ mod tests {
         });
         for locale in 0..crate::language::LANGUAGES.len() {
             ui_language::set(locale);
-            for (before, bad, after, fix, label) in [
-                ("", "facign", ":north", "facing", "Did you mean {field}?"),
-                ("", "xyz", ":north", "facing", "Choose a block property."),
+            for (block, before, bad, after, fix, label) in [
                 (
+                    "oak_stairs",
+                    "",
+                    "facign",
+                    ":north",
+                    "facing",
+                    "Did you mean {field}?",
+                ),
+                (
+                    "oak_stairs",
+                    "",
+                    "xyz",
+                    ":north",
+                    "facing",
+                    "Choose a block property.",
+                ),
+                (
+                    "oak_stairs",
                     "facing: ",
                     r#"\"up\""#,
                     "",
@@ -822,15 +837,37 @@ mod tests {
                     "Choose a property value.",
                 ),
                 (
+                    "oak_stairs",
                     "waterlogged: ",
                     "1",
                     "",
                     "'true'",
                     "Put block property values in quotes.",
                 ),
+                (
+                    "cave_vines",
+                    "age: ",
+                    "'26'",
+                    "",
+                    "'25'",
+                    "Choose a property value.",
+                ),
+                (
+                    "player_head",
+                    "rotation: ",
+                    "'16'",
+                    "",
+                    "'0'",
+                    "Choose a property value.",
+                ),
             ] {
+                let extra = if block == "oak_stairs" {
+                    "half:top, "
+                } else {
+                    ""
+                };
                 let head = format!(
-                    r#"LastUpdate=1,ReplaceBlocks="stone=chest;{{id:chest,Label:\"雪, facign, up, 1\"}},oak_stairs={{Name:oak_stairs, Properties:{{half:top, {before}"#
+                    r#"LastUpdate=1,ReplaceBlocks="stone=chest;{{id:chest,Label:\"雪, facign, up, 1\"}},{block}={{Name:{block}, Properties:{{{extra}{before}"#
                 );
                 let tail = format!("{after}}}}},glass=stone\",FixStatus=0");
                 let saved = format!("{head}{bad}{tail}");
@@ -869,6 +906,13 @@ mod tests {
                         }
                         if bad.starts_with('\\') {
                             assert!(hint.contains("'west'"));
+                        }
+                        if block == "cave_vines" {
+                            assert!(hint.ends_with("age   ·   '0'–'25'"), "{hint}");
+                            assert!(details.contains("24 or 25"));
+                        }
+                        if block == "player_head" {
+                            assert!(hint.ends_with("rotation   ·   '0'–'15'"), "{hint}");
                         }
                         assert!(details.contains("Field 2"));
                     });
