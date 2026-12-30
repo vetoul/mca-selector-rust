@@ -24,6 +24,8 @@ mod heads;
 mod legacy_heights;
 #[path = "blocks/notes.rs"]
 mod notes;
+#[path = "blocks/numeric_aliases.rs"]
+mod numeric_aliases;
 #[path = "blocks/pistons.rs"]
 mod pistons;
 #[path = "blocks/pots.rs"]

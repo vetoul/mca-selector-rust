@@ -89,6 +89,15 @@ def legacy_states(blocks):
         add(name, 43, [meta])
         add(seamless.get(meta, name), 43, [meta | 8])
 
+    # The chunk converter calls 43:0 and both 44:0 halves smooth stone
+    # slabs from DataVersion 1802. Seamless 43:8 is the full smooth block.
+    # Keep the 2.9 names and their split upper/lower behavior intact.
+    add("smooth_stone_slab", 44, (0, 8))
+    add("smooth_stone_slab", 43, [0])
+    # The water/empty split became a separate block ID in named palettes.
+    # Numeric sections store the water level directly in metadata.
+    add("water_cauldron", 118, (1, 2, 3))
+
     # Only the generic skull name matches by numeric ID alone. A player
     # head needs a SkullType record and a matching mounting direction.
     del blocks["player_head"], blocks["player_wall_head"]

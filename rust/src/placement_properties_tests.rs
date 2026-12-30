@@ -93,11 +93,17 @@ fn cauldron_levels_preserve_extensions_only_on_the_same_block() -> Result<()> {
 }
 
 #[test]
-fn cauldron_version_checks_follow_placed_blocks_only() -> Result<()> {
+fn palette_version_checks_follow_placed_blocks_only() -> Result<()> {
     use super::super::Records;
     use fastnbt::{LongArray, Value};
 
     for (target, first, last) in [
+        ("smooth_stone_slab", 1802, i64::MAX),
+        (
+            "{Name:smooth_stone_slab,Properties:{type:top}}",
+            1802,
+            i64::MAX,
+        ),
         ("cauldron", 0, i64::MAX),
         ("{Name:cauldron,Properties:{level:'2'}}", 0, 2680),
         ("water_cauldron", 2681, i64::MAX),
@@ -110,7 +116,7 @@ fn cauldron_version_checks_follow_placed_blocks_only() -> Result<()> {
         ("powder_snow_cauldron", 2682, i64::MAX),
     ] {
         let rules = Replacements::parse(&format!("stone={target}"))?;
-        for version in [0, 1631, 2586, 2680, 2681, 2682, 5141] {
+        for version in [0, 1631, 1801, 1802, 2586, 2680, 2681, 2682, 5141] {
             for used in [false, true] {
                 let mut words = vec![0; 256];
                 words[0] = i64::from(used);
@@ -129,8 +135,13 @@ fn cauldron_version_checks_follow_placed_blocks_only() -> Result<()> {
                 );
                 if used && version != 0 && !(first..=last).contains(&version) {
                     let error = result.unwrap_err().to_string();
+                    let name = if first == 1802 {
+                        "smooth_stone_slab"
+                    } else {
+                        "cauldron"
+                    };
                     assert!(
-                        error.contains("cauldron") && error.contains(&version.to_string()),
+                        error.contains(name) && error.contains(&version.to_string()),
                         "{error}"
                     );
                 } else {

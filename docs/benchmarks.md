@@ -1411,6 +1411,17 @@ foreach ($query in 'InhabitedTime < 1200 AND Compression = GZIP',
 
 </details>
 
+## Numeric palettes in 1.12 worlds
+
+We checked [two searches](testing.md#filters-and-versioned-data) on the same 16,384 generated chunks after adding the slab and cauldron aliases. Both searches use names understood by all three builds. The 48-name query covers every color of wool, stained glass and concrete. All 42 searches returned the expected coordinates and the input files stayed unchanged.
+
+| Search | Matches | Rust ms | Java 2.9 ms | Rust peak MiB | Java peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Exact palette of 48 names | 4,096 | 147.21 | 2,689.40 | 13.80 | 622.41 |
+| Contains black concrete | 8,192 | 83.85 | 1,009.36 | 13.80 | 434.10 |
+
+These Windows CLI medians include process startup. Each build used one worker and one writer. Java ran on JDK 24 with a 2 GiB heap limit. After one warmup, the benchmark ran all six orders of the three builds. The combined median was 231.06 ms for Rust and 232.11 ms for the [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/ddf6debb55d118da03c933cc327255b674b04632). The difference between Rust builds was under 1%.
+
 ## Entity, biome and palette searches
 
 These runs use the same [six-region sample](testing.md#imports-and-split-worlds), with 1,967 terrain chunks and 201 separate entity records. Both CLIs scanned the same copy using one worker. Each row gives the median of five timed pairs after one warmup pair, alternating launch order. All 24 pairs matched the selected CSV rows. The times include process startup. The Windows CLI had SHA-256 `135093db96b09532c998fc31e3e0599cc5ecff1df12fda0a82aa230dbacd71bf`.

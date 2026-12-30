@@ -8,7 +8,8 @@ import shutil
 from tempfile import TemporaryDirectory
 
 from validate_anvil import REGION
-from validate_legacy_states import checked
+from validate_legacy_states import checked, make_region
+from validate_scripts import run
 from validate_property_versions import PAIRS, REGISTRIES, check_edit, differences
 from validate_vanilla import DATA_VERSIONS, classpath, run_client, write_states
 
@@ -58,6 +59,25 @@ def upgraded(name, initial):
     return "minecraft:" + name, props
 
 
+def numeric_aliases():
+    """Source ID and metadata, editor rule, upgraded input and expected output."""
+    for block, meta, kind in [(44, 0, "bottom"), (44, 8, "top"), (43, 0, "double")]:
+        slab = "minecraft:smooth_stone_slab", {"type": kind}
+        quartz = "minecraft:quartz_slab", {"type": kind}
+        yield block, meta, "smooth_stone_slab=quartz_slab", slab, quartz
+        # The older top-only source explicitly requests a new placement.
+        reverse = ("quartz_slab_top={Name:smooth_stone_slab,Properties:{type:top}}"
+                   if kind == "top" else "quartz_slab=smooth_stone_slab")
+        yield block, meta + 7, reverse, quartz, slab
+    empty = "minecraft:cauldron", {}
+    for level in (1, 2, 3):
+        filled = "minecraft:water_cauldron", {"level": str(level)}
+        yield 118, level, "water_cauldron=cauldron", filled, empty
+        fill = "cauldron=water_cauldron" if level == 1 else (
+            f"cauldron={{Name:water_cauldron,Properties:{{level:'{level}'}}}}")
+        yield 118, 0, fill, empty, filled
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -81,6 +101,9 @@ def main():
         root = Path(tmp)
         normalized = 0
         files = {}
+        aliases = list(numeric_aliases())
+        assert len(aliases) == 12
+        total = len(tests) + len(aliases)
         for i, (version, name, initial, key, value) in enumerate(tests):
             case = root / "placements" / str(i)
             check_edit(case, args.exe.resolve(), version, name, initial, key, value)
@@ -88,13 +111,25 @@ def main():
             before, after = upgraded(name, initial), upgraded(name, initial | {key: value})
             write_states(case, {pos: before}, {pos: after})
             normalized += before == after
+        for i, (block, meta, rule, before, after) in enumerate(aliases, len(tests)):
+            case = root / "placements" / str(i)
+            source = case / "input" / REGION
+            source.parent.mkdir(parents=True)
+            data = make_region([block * 16 + meta])
+            source.write_bytes(data)
+            run(args.exe.resolve(), "-m", "change", "-w", case / "input", "-o", case / "edited",
+                "--fields", f'ReplaceBlocks="{rule}"')
+            assert source.read_bytes() == data
+            pos = (2, 53, 3)  # make_region writes section 3.
+            write_states(case, {pos: before}, {pos: after})
+        for i in range(total):
             for folder in ("input", "edited"):
-                path = case / folder / REGION
+                path = root / "placements" / str(i) / folder / REGION
                 files[path] = sha256(path.read_bytes()).digest()
         assert normalized == 12
         log = run_client(root, [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true",
-                                "-cp", cp, helper, "--upgrade-placements", str(len(tests))])
-        assert f"Minecraft reopened {len(tests)} placement edits" in log
+                                "-cp", cp, helper, "--upgrade-placements", str(total)])
+        assert f"Minecraft reopened {total} placement edits" in log
         assert f"Upgrades normalized {normalized} edits" in log
         assert all(sha256(p.read_bytes()).digest() == h for p, h in files.items())
         print(f"{args.version} verified {len(files)} unmodified input and output files")

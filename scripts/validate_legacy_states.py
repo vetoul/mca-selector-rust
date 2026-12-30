@@ -159,7 +159,8 @@ def additions(checkout, mapping):
     baseline -= obsolete
     aliases = {"bed": "red_bed", "dirt_path": "grass_path", "short_grass": "grass",
                "portal": "nether_portal", "lit_furnace": "furnace", "standing_sign": "sign",
-               "oak_sign": "sign", "oak_wall_sign": "wall_sign"}
+               "oak_sign": "sign", "oak_wall_sign": "wall_sign",
+               "smooth_stone_slab": "stone_slab", "water_cauldron": "cauldron"}
     table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
     changes = {}
     for row in table.read_text().splitlines():
@@ -190,7 +191,9 @@ def additions(checkout, mapping):
         block, meta = map(int, key.split(":"))
         if block in {43, 125, 181, 204}:
             assert block * 16 + meta in known, key
-    assert sum(map(len, changes.values())) == 283
+    assert changes["smooth_stone_slab"] == {43 * 16, 44 * 16, 44 * 16 + 8}
+    assert changes["water_cauldron"] == {118 * 16 + level for level in (1, 2, 3)}
+    assert sum(map(len, changes.values())) == 289
     return changes, baseline
 
 
@@ -396,7 +399,7 @@ def main():
     args = parser.parse_args()
     changes, baseline = additions(args.checkout, args.mapping)
     states = sorted(set.union(*changes.values()))
-    assert len(states) == 265
+    assert len(states) == 270
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         check_sandstone(root, args)
@@ -416,7 +419,8 @@ def main():
             expect = {i for i, value in enumerate(states) if value in matches or (name, value) in baseline}
             assert rows(csv) == expect, (name, rows(csv) ^ expect)
         print(f"Verified all {len(changes)} names, {len(states)} states and {len(states)} Add controls")
-        names = sorted(changes.keys() - {"portal", "standing_sign"})
+        # The modern slab alias includes both halves plus the ordinary double.
+        names = sorted(changes.keys() - {"portal", "standing_sign", "stone_slab"})
         total = subprocess.check_output([*cmd, "-m", "sum", "--overlay-type", "#Blocks",
                                          "--overlay-data", ",".join(names)], timeout=60)
         assert int(total) == len(states) * 4096

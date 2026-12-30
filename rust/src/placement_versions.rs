@@ -15,9 +15,13 @@ impl Limit {
     pub(super) fn for_target(id: &str, props: Option<&Value>) -> Option<&'static Self> {
         use Limit::*;
         let name = id.strip_prefix("minecraft:")?;
-        // 20w45a split water and lava from cauldron. Powder snow came
-        // one snapshot later. These IDs can also be requested by name alone.
+        // Check named palette entries only. Numeric sections can encode
+        // these aliases directly in the original IDs and metadata.
         match name {
+            // Before the rename, 1.13 palettes use stone_slab.
+            "smooth_stone_slab" => return Some(&Since(1802, "block ID")),
+            // 20w45a split water and lava from cauldron. Powder snow
+            // followed one snapshot later.
             "water_cauldron" | "lava_cauldron" => return Some(&Since(2681, "block ID")),
             "powder_snow_cauldron" => return Some(&Since(2682, "block ID")),
             _ => {}

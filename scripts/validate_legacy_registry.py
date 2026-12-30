@@ -700,7 +700,7 @@ def check_original(exe, mapping, blocks, client, classpath, explicit):
                 _, name, first, *_ = row.split()
                 assert int(first) in mapping, (name, "reserved target", first)
                 targets.append((name, int(first)))
-    assert len(targets) == len(dict(targets)) == 543
+    assert len(targets) == len(dict(targets)) == 545
     check_placements(exe, targets)
     with TemporaryDirectory() as tmp:
         world = Path(tmp) / "input"

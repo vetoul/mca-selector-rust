@@ -76,6 +76,11 @@ fn single_slab(state: u16) -> bool {
 
 pub(crate) fn replacement_state(source: u16, sources: &[u16], targets: &[u16]) -> Option<u16> {
     let &default = targets.first()?;
+    // Filling a cauldron by name must not drain an existing level 2 or 3
+    // back to 1. The broader historical target starts at 0 to empty it.
+    if default == 118 * 16 + 1 && targets.contains(&source) {
+        return Some(source);
+    }
     // A wall torch uses faces 1..=4. Only carry a face the target can
     // represent. A standing torch uses 5 and explicit mount changes must
     // still use the requested default. Prefer the target's lit/unlit ID.
@@ -88,7 +93,7 @@ pub(crate) fn replacement_state(source: u16, sources: &[u16], targets: &[u16]) -
             return Some(mounted);
         }
     }
-    // A grouped source (wooden_slab or stone_slab2) selects both halves.
+    // A grouped source selects both halves of a single slab.
     // An explicit _top source can still request a move to the lower half.
     if single_slab(source)
         && source & 8 != 0
