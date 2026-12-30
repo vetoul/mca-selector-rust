@@ -1,4 +1,4 @@
-//! Desktop browser for one chunk. Only materialize the current page of array rows.
+//! Desktop browser for one chunk. Keep tag selection separate from scroll position.
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use fastnbt::{Tag, Value};
@@ -16,7 +16,8 @@ mod picker;
 use array::Pick;
 use packed::{bit_count, packed_scope, packed_value, packing};
 
-const PAGE: usize = 10;
+#[path = "tag_scroll.rs"]
+mod scroll;
 pub(super) const SNBT_EXAMPLES: [(&str, &str); 5] = [
     ("String", r#""abc""#),
     ("Byte", "1b"),
@@ -201,7 +202,7 @@ struct Snapshot {
     layer: &'static str,
     path: Vec<String>,
     packing: Option<Packing>,
-    page: usize,
+    first: usize,
 }
 
 /// Snapshots before the cursor are undo targets. Those at and after
@@ -267,11 +268,10 @@ pub(super) struct Editor {
     clipboard: Option<tags::CopiedTag>,
     layer: &'static str,
     path: Vec<String>,
-    page: usize,
+    view: scroll::Table,
     selected: Option<String>,
     snbt: bool,
     marked: array::Rows,
-    page_keys: std::cell::OnceCell<Vec<String>>,
     prompt: Option<Prompt>,
     draft: Option<picker::Draft>,
 }
@@ -283,11 +283,10 @@ impl Editor {
             packing: None,
             layer,
             path: vec![],
-            page: 0,
+            view: Default::default(),
             selected: None,
             snbt: false,
             marked: Default::default(),
-            page_keys: Default::default(),
             prompt: None,
             draft: None,
             history: History::default(),
@@ -300,7 +299,7 @@ impl Editor {
             layer: self.layer,
             path: self.path.clone(),
             packing: self.packing,
-            page: self.page,
+            first: self.view.first,
         }
     }
 
@@ -353,7 +352,7 @@ impl Editor {
     }
     fn reset(&mut self) {
         self.packing = None;
-        self.page = 0;
+        self.view.reset(0);
         self.marked.clear();
         self.selected = None;
     }
@@ -408,9 +407,11 @@ impl Editor {
                 "Select a single row for this action"
             );
         }
-        // Only unchanged pages can reuse their visible row names.
-        if !matches!(tool, Tool::Copy) && !matches!(tool, Tool::Row(i) if self.page == i / PAGE) {
-            self.page_keys.take();
+        if !matches!(
+            tool,
+            Tool::Copy | Tool::Row(_) | Tool::Mark(..) | Tool::Page(_)
+        ) {
+            self.view.invalidate();
         }
         match tool {
             Tool::Layer(layer) => {
@@ -482,26 +483,8 @@ impl Editor {
                 return Ok(());
             }
             Tool::Page(step) => {
-                let root = self.doc.get(self.layer, &self.path)?;
-                let count = self.count(&root);
-                let page = self
-                    .page
-                    .saturating_add_signed(step)
-                    .min(count.saturating_sub(1) / PAGE);
-                if self.page == page {
-                    return Ok(());
-                }
-                self.page = page;
-                if self.marked.count > 1 {
-                    return Ok(());
-                }
-                if let Some(index) = self.marked.change_page(page) {
-                    return self.apply(Tool::Row(index), input);
-                }
-                if !matches!(root.as_ref(), Value::Compound(_)) {
-                    jump.clear();
-                }
-                self.selected = None;
+                let first = self.view.page(step);
+                return self.scroll_to(first, input);
             }
             Tool::Jump | Tool::FindNext => {
                 let root = self.doc.get(self.layer, &self.path)?;
@@ -525,7 +508,7 @@ impl Editor {
                 let root = self.doc.get(self.layer, &self.path)?;
                 let count = self.count(&root);
                 ensure!(index < count, "Row no longer available");
-                self.page = index / PAGE;
+                self.view.reveal(index, count);
                 if array::numeric(&root) {
                     let pick = match tool {
                         Tool::Mark(_, pick) => pick,
@@ -538,9 +521,9 @@ impl Editor {
                         text.clear();
                         return Ok(());
                     };
-                    // Ctrl-click can leave a single row on another page.
+                    // Ctrl-click can leave a single row outside the viewport.
                     if self.marked.count == 1 {
-                        self.page = active / PAGE;
+                        self.view.reveal(active, count);
                     }
                     *jump = active.to_string();
                     *name = jump.clone();
@@ -560,7 +543,7 @@ impl Editor {
                 }
                 let key = self
                     .rows(&root)
-                    .get(index % PAGE)
+                    .get(index - self.view.first)
                     .cloned()
                     .context("Row no longer available")?;
                 let value = tags::child(&root, &key)?;
@@ -622,8 +605,13 @@ impl Editor {
                 self.doc = previous.doc;
                 self.path = previous.path;
                 self.layer = previous.layer;
-                self.page = previous.page;
                 self.packing = previous.packing;
+                let count = self
+                    .doc
+                    .get(self.layer, &self.path)
+                    .map_or(0, |v| self.count(&v));
+                self.view
+                    .reset(previous.first.min(count.saturating_sub(self.view.capacity)));
                 self.marked.clear();
                 if let Some(layout) = self.packing {
                     *bits = layout.bits().to_string();
@@ -678,12 +666,14 @@ impl Editor {
                 self.marked.clear();
                 self.selected = None;
                 let count = self.count(self.doc.get(self.layer, &self.path)?.as_ref());
-                self.page = self.page.min(count.saturating_sub(1) / PAGE);
+                self.view.reset(
+                    self.view
+                        .first
+                        .min(count.saturating_sub(self.view.capacity)),
+                );
             }
         }
-        if !matches!(tool, Tool::Page(_)) {
-            jump.clear();
-        }
+        jump.clear();
         name.clear();
         text.clear();
         Ok(())
@@ -868,6 +858,17 @@ impl Studio {
             .text_size(px(14.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .when(state.view.grab.is_some(), |root| {
+                root.on_mouse_move(cx.listener(Self::drag_tag_scroll))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| s.end_tag_scroll(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| s.end_tag_scroll(cx)),
+                    )
+            })
             .child(top)
             .child(body)
             .child(
@@ -954,14 +955,13 @@ impl Studio {
             return button(cx, "Root", Action::Tag(Tool::Layer(state.layer)), true)
                 .into_any_element();
         };
-        let page = state.page;
         let count = state.count(&root);
         let crumbs = if state.path.is_empty() {
             tr("Root").to_owned()
         } else {
             format!("{}  /  {}", tr("Root"), state.path.join("  /  "))
         };
-        let mut table = div()
+        let table = div()
             .flex()
             .flex_col()
             .gap_1()
@@ -1006,7 +1006,9 @@ impl Studio {
         let compound = matches!(root.as_ref(), Value::Compound(_));
         let array = array::numeric(&root);
         let multiple = state.marked.count > 1;
-        let start = page * PAGE;
+        let visible = state.view.range(count);
+        let start = visible.start;
+        let mut body = state.table_body(count, cx);
         for (i, key) in state.rows(&root).iter().cloned().enumerate() {
             let index = start + i;
             let selected = if array {
@@ -1048,10 +1050,11 @@ impl Studio {
                         !compound && matches!(value.as_ref(), Value::List(_) | Value::Compound(_));
                     (tags::kind(&value).to_owned(), summary, nested)
                 };
-            table = table.child(
+            body = body.child(
                 row()
                     .id(("tag", index))
                     .h(px(36.))
+                    .flex_none()
                     .px_3()
                     .rounded_md()
                     .cursor_pointer()
@@ -1155,18 +1158,23 @@ impl Studio {
                     ),
             );
         }
-        table = table.child(div().flex_1()).child(
+        let table = table.child(body).child(
             row()
                 .mt_2()
-                .when(page > 0, |d| {
+                .flex_none()
+                .h(px(34.))
+                .when(start > 0, |d| {
                     d.child(button(cx, "Previous", Action::Tag(Tool::Page(-1)), false))
                 })
-                .child(div().text_color(rgb(MUTED)).child(format!(
-                    "{}  /  {}",
-                    page + 1,
-                    count.div_ceil(PAGE).max(1)
-                )))
-                .when((page + 1) * PAGE < count, |d| {
+                .when(count > state.view.capacity, |d| {
+                    let base = usize::from(compound);
+                    d.child(div().text_color(rgb(MUTED)).child(format!(
+                        "{} – {}",
+                        formatted((start + base) as u64),
+                        formatted((visible.end - 1 + base) as u64)
+                    )))
+                })
+                .when(visible.end < count, |d| {
                     d.child(button(cx, "Next", Action::Tag(Tool::Page(1)), false))
                 }),
         );
@@ -1691,7 +1699,7 @@ mod tests {
         view.read_with(cx, |s, _| {
             let e = s.inspector.as_ref().unwrap();
             assert_eq!(e.selected.as_deref(), Some("z"), "{}", s.status);
-            assert_eq!(e.page, 1);
+            assert_eq!(e.view.first, 11usize.saturating_sub(e.view.capacity));
         });
         cx.simulate_keystrokes("ctrl-n down tab");
         cx.simulate_input("123L");
@@ -1699,7 +1707,7 @@ mod tests {
         view.read_with(cx, |s, _| {
             let e = s.inspector.as_ref().unwrap();
             assert_eq!(e.path, ["sample", "z"]);
-            assert_eq!(e.page, 0);
+            assert_eq!(e.view.first, 0);
             assert_eq!(
                 *e.doc.get("region", &e.select_path().unwrap()).unwrap(),
                 Value::String("123L".into())
@@ -2453,12 +2461,12 @@ mod tests {
         input.bits = "7".into();
         editor.apply(Tool::Undo, &mut input)?;
         assert!(!editor.doc.dirty());
-        assert_eq!((editor.page, input.bits.as_str()), (3, "4"));
+        assert_eq!((editor.view.first, input.bits.as_str()), (28, "4"));
         editor.apply(Tool::Row(37), &mut input)?;
         assert_eq!(input.value, old);
         editor.apply(Tool::Raw, &mut input)?;
         editor.apply(Tool::Redo, &mut input)?;
-        assert_eq!(editor.page, 3);
+        assert_eq!(editor.view.first, 28);
         assert_eq!(editor.packing, Some(super::Packing::new(4, false)?));
         editor.apply(Tool::Row(37), &mut input)?;
         assert_eq!(input.value, new);

@@ -154,7 +154,7 @@ impl Editor {
                     self.path.clone_from(&draft.path);
                 }
                 self.cancel_creation(input);
-                self.page_keys.take();
+                self.view.invalidate();
                 return self.apply(Tool::Row(row), input);
             }
             _ => anyhow::bail!("Finish adding the tag first"),

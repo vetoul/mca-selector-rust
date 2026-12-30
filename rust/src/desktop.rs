@@ -1876,6 +1876,9 @@ impl Render for Studio {
             })
             .detach();
         }
+        if let Some(editor) = &mut self.inspector {
+            editor.fit_table();
+        }
         if let Some(editor) = &self.inspector {
             return self.tag_panel(editor, cx);
         }

@@ -1,4 +1,4 @@
-//! Navigation changes only the open container, page and input focus.
+//! Navigation changes only the open container, viewport and input focus.
 //! The NBT history and clipboard belong to the editor, not the cursor.
 use super::*;
 
@@ -39,17 +39,7 @@ pub(super) fn find(root: &Value, needle: &str, after: Option<&str>) -> Result<us
 
 impl Editor {
     pub(super) fn rows(&self, root: &Value) -> &[String] {
-        self.page_keys.get_or_init(|| {
-            let start = self.page * PAGE;
-            if self.packing.is_some() {
-                (start..self.count(root))
-                    .take(PAGE)
-                    .map(|i| i.to_string())
-                    .collect()
-            } else {
-                tags::keys(root, start, PAGE)
-            }
-        })
+        self.view.names(root, self.count(root))
     }
 
     pub(super) fn parent(&mut self, input: &mut Inputs) -> Result<()> {
@@ -68,17 +58,14 @@ impl Editor {
     fn cursor(&self, key: &str) -> Option<usize> {
         let root = self.doc.get(self.layer, &self.path).ok()?;
         let last = self.count(&root).checked_sub(1)?;
-        let first = self.page * PAGE;
-        let current = self.selected.as_ref().and_then(|name| {
-            self.rows(&root)
-                .iter()
-                .position(|n| n == name)
-                .map(|i| first + i)
-        });
+        let first = self.view.first;
+        let current = self.visible_selection(&root);
         Some(match key {
             "home" => 0,
             "end" => last,
-            "up" => current.map_or((first + PAGE - 1).min(last), |i| i.saturating_sub(1)),
+            "up" => current.map_or((first + self.view.capacity - 1).min(last), |i| {
+                i.saturating_sub(1)
+            }),
             "down" => current.map_or(first, |i| (i + 1).min(last)),
             _ => return None,
         })
@@ -116,7 +103,7 @@ impl Editor {
                     .selected
                     .as_deref()
                     .and_then(|k| k.parse().ok())
-                    .unwrap_or(self.page * PAGE);
+                    .unwrap_or(self.view.first);
                 Tool::Mark(active, Pick::All)
             }
             "c" if ctrl => Tool::Copy,
@@ -203,6 +190,11 @@ mod tests {
             .map(|n| format!("{{value:{n}}}"))
             .collect::<Vec<_>>()
             .join(",");
+        // Keep the final key and an F3 target more than a screen apart.
+        for i in 0..40 {
+            doc.change("region", &[], Mutation::Insert(&format!("zzA{i}"), "1"))
+                .unwrap();
+        }
         for key in ["z1", "z2", "z3"] {
             doc.change("region", &[], Mutation::Insert(key, "1"))
                 .unwrap();
@@ -219,58 +211,60 @@ mod tests {
             studio.inspector = Some(Editor::new(doc));
             studio
         });
-        let check = |v: &Studio, path: &[&str], page: usize, key: &str| {
+        let check = |v: &Studio, path: &[&str], key: &str| {
             let editor = v.inspector.as_ref().unwrap();
             assert!(!v.error, "{}", v.status);
             assert_eq!(editor.path, path);
-            assert_eq!(editor.page, page);
+            let start = editor.view.first;
             assert_eq!(editor.selected.as_deref(), Some(key));
             assert_eq!(v.tags.name, key);
             let root = editor.doc.get(editor.layer, &editor.path).unwrap();
-            assert!(editor.rows(&root).iter().any(|k| k == key));
+            let index = row_index(&root, key).unwrap();
+            assert!(editor.view.range(editor.count(&root)).contains(&index));
+            assert_eq!(editor.rows(&root)[index - start], key);
         };
         cx.simulate_keystrokes("end");
-        view.read_with(cx, |v, _| check(v, &[], 1, "zzList"));
+        view.read_with(cx, |v, _| check(v, &[], "zzList"));
         cx.simulate_keystrokes("right ctrl-f");
         cx.simulate_input("22");
         cx.simulate_keystrokes("enter up");
-        view.read_with(cx, |v, _| check(v, &["zzList"], 2, "21"));
+        view.read_with(cx, |v, _| check(v, &["zzList"], "21"));
         cx.simulate_keystrokes("enter down enter left home");
         view.read_with(cx, |v, _| {
-            check(v, &["zzList", "21"], 0, "value");
+            check(v, &["zzList", "21"], "value");
             assert!(v.editing.is_some());
         });
         cx.simulate_input("4");
         view.read_with(cx, |v, _| assert_eq!(v.tags.value, "421"));
         cx.simulate_keystrokes("escape left");
-        view.read_with(cx, |v, _| check(v, &["zzList"], 2, "21"));
+        view.read_with(cx, |v, _| check(v, &["zzList"], "21"));
         cx.simulate_keystrokes("up up");
-        view.read_with(cx, |v, _| check(v, &["zzList"], 1, "19"));
+        view.read_with(cx, |v, _| check(v, &["zzList"], "19"));
         cx.simulate_keystrokes("down backspace");
-        view.read_with(cx, |v, _| check(v, &[], 1, "zzList"));
+        view.read_with(cx, |v, _| check(v, &[], "zzList"));
         view.read_with(cx, |v, _| assert!(v.tags.index.is_empty()));
         cx.simulate_keystrokes("f2");
         cx.simulate_input("AAA");
         cx.simulate_keystrokes("enter home");
-        view.read_with(cx, |v, _| check(v, &[], 0, "AAA"));
+        view.read_with(cx, |v, _| check(v, &[], "AAA"));
         cx.simulate_keystrokes("ctrl-z end");
-        view.read_with(cx, |v, _| check(v, &[], 1, "zzList"));
+        view.read_with(cx, |v, _| check(v, &[], "zzList"));
         cx.simulate_keystrokes("ctrl-y home down ctrl-c ctrl-v");
         view.read_with(cx, |v, _| {
             let state = v.inspector.as_ref().unwrap();
-            check(v, &[], 0, "DataVersion1");
+            check(v, &[], "DataVersion1");
             assert_eq!(state.history.cursor, 2);
         });
         cx.simulate_keystrokes("ctrl-f");
         cx.simulate_input("pos");
         cx.simulate_keystrokes("enter");
-        view.read_with(cx, |v, _| check(v, &[], 0, "xPos"));
-        for (key, page) in [("yPos", 0), ("zPos", 1), ("xPos", 0)] {
+        view.read_with(cx, |v, _| check(v, &[], "xPos"));
+        for key in ["yPos", "zPos", "xPos"] {
             cx.simulate_keystrokes("f3");
-            view.read_with(cx, |v, _| check(v, &[], page, key));
+            view.read_with(cx, |v, _| check(v, &[], key));
         }
         cx.simulate_keystrokes("pagedown f3");
-        view.read_with(cx, |v, _| check(v, &[], 0, "xPos"));
+        view.read_with(cx, |v, _| check(v, &[], "xPos"));
         cx.simulate_keystrokes("ctrl-f");
         cx.simulate_input("missing");
         cx.simulate_keystrokes("enter");

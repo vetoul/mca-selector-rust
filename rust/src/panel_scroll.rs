@@ -30,15 +30,15 @@ pub(super) struct Drag {
 }
 
 #[derive(Clone, Copy)]
-struct Thumb {
-    top: f32,
-    height: f32,
+pub(super) struct Thumb {
+    pub(super) top: f32,
+    pub(super) height: f32,
     travel: f32,
     limit: f32,
 }
 
 impl Thumb {
-    fn new(view: f32, limit: f32, offset: f32) -> Option<Self> {
+    pub(super) fn new(view: f32, limit: f32, offset: f32) -> Option<Self> {
         if limit <= 0. || view <= 1. {
             return None;
         }
@@ -60,7 +60,7 @@ impl Thumb {
         )
     }
 
-    fn grab(self, y: f32) -> f32 {
+    pub(super) fn grab(self, y: f32) -> f32 {
         if (self.top..=self.top + self.height).contains(&y) {
             y - self.top
         } else {
@@ -68,8 +68,12 @@ impl Thumb {
         }
     }
 
+    pub(super) fn fraction(self, y: f32, grab: f32) -> f32 {
+        ((y - grab) / self.travel).clamp(0., 1.)
+    }
+
     fn offset(self, y: f32, grab: f32) -> f32 {
-        -self.limit * ((y - grab) / self.travel).clamp(0., 1.)
+        -self.limit * self.fraction(y, grab)
     }
 }
 

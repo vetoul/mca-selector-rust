@@ -35,14 +35,14 @@ impl Rows {
 
     /// Keep a single off-page row as an anchor for Shift/Ctrl, never an edit target.
     /// Return its index when paging back so the editor can reload the value.
-    pub fn change_page(&mut self, page: usize) -> Option<usize> {
+    pub fn change_view(&mut self, visible: Range<usize>) -> Option<usize> {
         debug_assert!(self.count <= 1);
         if self.count == 1 {
             let index = self.ranges[0].start;
             self.clear();
             self.parked = Some(index);
         }
-        self.parked.filter(|i| i / super::PAGE == page)
+        self.parked.filter(|i| visible.contains(i))
     }
 
     pub fn contains(&self, index: usize) -> bool {
@@ -111,7 +111,7 @@ impl Rows {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -155,7 +155,7 @@ mod tests {
         a.to_vec()
     }
 
-    fn array_view(
+    pub(in crate::desktop::tag_editor) fn array_view(
         cx: &mut gpui::TestAppContext,
     ) -> (
         tempfile::TempDir,
@@ -208,8 +208,8 @@ mod tests {
         cx.simulate_keystrokes("pagedown shift-down");
         view.read_with(cx, |s, _| {
             let e = s.inspector.as_ref().unwrap();
-            assert_eq!(e.marked.count, 11);
-            assert_eq!(e.marked.ranges[0], 0..11);
+            assert_eq!(e.marked.count, e.view.capacity + 1);
+            assert_eq!(e.marked.ranges[0], 0..e.view.capacity + 1);
         });
         cx.simulate_keystrokes("home pagedown");
         for count in [2, 1] {
@@ -224,8 +224,8 @@ mod tests {
                 let e = s.inspector.as_ref().unwrap();
                 assert_eq!(e.marked.count, count);
                 assert!(e.marked.contains(0));
-                assert_eq!(e.marked.contains(12), count == 2);
-                assert_eq!(e.page, count - 1);
+                assert_eq!(e.marked.contains(e.view.capacity + 2), count == 2);
+                assert_eq!(e.view.first, e.view.capacity * (count - 1));
                 assert!(!s.error && !e.dirty());
             });
         }
@@ -242,7 +242,7 @@ mod tests {
         cx.simulate_keystrokes("shift-down");
         view.read_with(cx, |s, _| {
             let e = s.inspector.as_ref().unwrap();
-            assert_eq!(e.marked.count, 11);
+            assert_eq!(e.marked.count, e.view.capacity + 1);
             assert!(e.can_set());
         });
     }
@@ -271,20 +271,21 @@ mod tests {
                 ..Default::default()
             },
         );
+        let step = view.read_with(cx, |s, _| s.inspector.as_ref().unwrap().view.capacity);
         for key in ["delete", "ctrl-x", "ctrl-v", "insert"] {
             cx.simulate_keystrokes(key);
             view.read_with(cx, |s, _| {
                 let e = s.inspector.as_ref().unwrap();
                 assert!(s.error && !e.dirty(), "{}", s.status);
-                assert_eq!(e.marked.count, 10);
-                assert_eq!(e.marked.ranges[0], 3..13);
+                assert_eq!(e.marked.count, step);
+                assert_eq!(e.marked.ranges[0], 3..step + 3);
             });
         }
         cx.simulate_keystrokes("enter ctrl-a");
         cx.simulate_input("-47L");
         cx.simulate_keystrokes("enter");
         let mut after = before.clone();
-        after[3..13].fill(-47);
+        after[3..step + 3].fill(-47);
         view.read_with(cx, |s, _| {
             assert!(!s.error, "{}", s.status);
             assert_eq!(words(s.inspector.as_ref().unwrap()), after);

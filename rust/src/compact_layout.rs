@@ -412,8 +412,47 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
                 }
                 previous = Some(frame);
             }
+            // Scroll the active packed field out of view and back with native
+            // GPUI input. A hidden cell must not receive an edit.
+            let position = studio
+                .read(cx)
+                .inspector
+                .as_ref()
+                .unwrap()
+                .table_bounds()
+                .center();
+            for (lines, expected) in [(-4., ""), (4., "1")] {
+                window.dispatch_event(
+                    ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Lines(point(0., lines)),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+                let s = studio.read(cx);
+                let editor = s.inspector.as_ref().unwrap();
+                ensure!(
+                    s.tags.index == expected
+                        && editor.can_set() != expected.is_empty()
+                        && !s.error
+                        && !editor.dirty(),
+                    "{}: field {} after {lines} lines",
+                    lang.code,
+                    s.tags.index
+                );
+                if lines < 0. {
+                    ensure!(
+                        previous.as_ref() != Some(&window.render_to_image()?),
+                        "No scroll in {}",
+                        lang.code
+                    );
+                }
+            }
             println!(
-                "{} verified clipboard, navigation and layer roots",
+                "{} verified scrolling, clipboard, navigation and layer roots",
                 lang.code
             );
             Ok(())

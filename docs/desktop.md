@@ -381,7 +381,11 @@ An inline `Custom` script runs between two groups of field changes. Within each 
 - To remove one record, return to its root, choose **Remove root** and check the layer and coordinates before confirming. **Esc** cancels. Other layers retain their data. Removing terrain can leave POI and entity records at that position.
 - **Ctrl+Z** and **Ctrl+Y** also work on missing layers. **Save copy** writes a new world. If the original record changed or another program filled the slot, reopen the source before editing again.
 
-Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. The editor shows 10 entries at a time. Press Enter or choose **Set value** to stage the edit.
+Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. Press Enter or choose **Set value** to stage the edit.
+
+In builds after v0.1.0, the tag table fits as many full rows as the window allows. Scroll with the wheel or touchpad, drag the scrollbar, or press **Page Up** or **Page Down** to move one screen. Finish editing a text field before scrolling the table. In v0.1.0, use **Previous** and **Next** to move through ten rows at a time.
+
+A single row that scrolls out of view stops being an edit target. For numeric arrays it still anchors a Shift-selection. Scrolling back brings the selected array value into the editor again. A selection of several array entries stays active across screens. Check the selected count before applying a batch edit.
 
 The selected type stays active by default. Entering `2` for a Long keeps it a Long. A matching suffix such as `2L` also works. For a String, type the exact text you want, including any spaces or quotation marks. Adding a sibling or appending a list item while a scalar is selected uses that same type.
 
