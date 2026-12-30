@@ -615,6 +615,12 @@ Build both CLIs using `cargo build --release --locked --no-default-features`. Ru
 python scripts/benchmark_radius.py $before $after radius.csv --cycles 6
 ```
 
+## Changing a single property on cave blocks
+
+Run `python scripts/benchmark_materials.py $cli $jar $assets cave.csv --cave` with a new CSV path and the [rust-anvil fixtures](testing.md#public-anvil-fixtures). Both programs receive the same six rules on fresh copies of `r.8.-9.mca`. They waterlog 439 amethyst clusters and buds, set the age of nine cave vines to 11 and move one grindstone from floor to ceiling. Each run uses one processing thread and one writer. Run zero warms up both programs. Subsequent runs alternate the order. Time includes process startup and the save. Java 2.9 rewrites its copy in place and Rust writes a separate output.
+
+All 449 blocks keep their original names, so checking only the names would miss a skipped edit. The script requires each requested property to change and reports how many blocks also retain their other properties, such as facing or berries. Outside the timed interval it checks the Rust output against every block in the 44 edited chunks and verifies the timestamps and the original bytes of the other 980 records.
+
 ## Keeping crops mature during block replacements
 
 We changed 58 wheat plants to carrots and 56 melon and pumpkin stems to potatoes in a [public region](testing.md#public-anvil-fixtures) with 1,024 chunks. Every target started at age 7. All three programs changed all 114 names. Only the [updated Rust build](https://github.com/vetoul/mca-selector-rust/commit/8d5351fb581bb145712feba05e86463dc22587a8) also preserved the ages.

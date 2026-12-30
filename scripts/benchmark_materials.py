@@ -1,4 +1,4 @@
-"""Measure building material or crop edits on copies of the pinned rust-anvil region.
+"""Measure building material, crop or cave edits on copies of the pinned rust-anvil region.
 
 Requires Python 3.10+, nbtlib, NumPy and a trusted MCA Selector 2.9 JAR.
 Time includes startup and writing. Check all target positions outside the timed interval.
@@ -31,6 +31,12 @@ class Workload(NamedTuple):
     def edits(self, target):
         if not self.placement:
             return {}
+        if self.placement == "cave":
+            if target == "cave_vines":
+                return dict(age="11")
+            if target == "grindstone":
+                return dict(face="ceiling")
+            return dict(waterlogged="true")
         if target == "quartz_slab":
             patch = dict(waterlogged="false")
             if self.placement == "complete":
@@ -55,6 +61,10 @@ class Workload(NamedTuple):
 
 BUILDING = Workload({"smooth_stone_slab": "quartz_slab", "prismarine_brick_slab": "quartz_slab",
                      "oak_fence": "spruce_fence"}, 13_816)
+# The pinned region has 439 dry crystals, nine age-25 vines and a floor grindstone.
+CAVE = Workload({name: name for name in ("amethyst_cluster", "small_amethyst_bud",
+                                          "medium_amethyst_bud", "large_amethyst_bud",
+                                          "cave_vines", "grindstone")}, 449, "cave")
 # Use distinct source and target sets. Java can apply overlapping rules in sequence.
 CROPS = Workload({"wheat": "carrots", "melon_stem": "potatoes", "pumpkin_stem": "potatoes"}, 114)
 
@@ -77,13 +87,16 @@ def expected_positions(source, workload):
                         assert state["Properties"] == {"age": "7"}
                     state["Name"] = targets[state["Name"]]
                     if workload.placement:
-                        state["Properties"].update(workload.edits(state["Name"].removeprefix("minecraft:")))
+                        edits = workload.edits(state["Name"].removeprefix("minecraft:"))
+                        if workload == CAVE:
+                            assert any(state["Properties"][k] != v for k, v in edits.items())
+                        state["Properties"].update(edits)
                     points.setdefault(slot, []).append((int(section["Y"]), indices, state))
     assert sum(len(indices) for rows in points.values() for _, indices, _ in rows) == workload.total
     return points
 
 
-def verify(path, points, total):
+def verify(path, points, workload):
     """Require all substitutions, count those that also retain the original properties."""
     count = changed = exact = 0
     for slot, _, raw in records(path):
@@ -96,12 +109,42 @@ def verify(path, points, total):
         for y, indices, expected in points[slot]:
             if y not in cache:
                 cache[y] = states(sections[y])
+            if workload == CAVE:
+                edits = workload.edits(expected["Name"].removeprefix("minecraft:"))
             for item in cache[y][indices]:
                 state = json.loads(item)
+                if workload == CAVE:
+                    # This edit keeps every block ID. A name match alone
+                    # would also count a program that skipped the whole edit.
+                    assert all(state["Properties"][k] == v for k, v in edits.items()), (slot, y, state)
                 changed += state["Name"] == expected["Name"]
                 exact += state == expected
-    assert count == 1024 and changed == total, (path, count, changed)
+    assert count == 1024 and changed == workload.total, (path, count, changed)
     return exact
+
+
+def verify_cave_region(source, path, points):
+    """Check unchanged records byte for byte and every block in edited chunks."""
+    def sections(raw):
+        entries = [s for s in parse(raw)["sections"] if "block_states" in s]
+        by_y = {int(s["Y"]): s for s in entries}
+        assert len(entries) == len(by_y) == 24
+        return by_y
+
+    for original, result in zip(records(source), records(path), strict=True):
+        slot, timestamp, raw = original
+        assert (slot, timestamp) == result[:2], slot
+        if slot not in points:
+            assert result[2] == raw, slot
+            continue
+        before, after = sections(raw), sections(result[2])
+        assert before.keys() == after.keys(), slot
+        for y, section in before.items():
+            expected = states(section)
+            for level, indices, target in points[slot]:
+                if level == y:
+                    expected[indices] = json.dumps(target, sort_keys=True)
+            assert np.array_equal(states(after[y]), expected), (slot, y)
 
 
 def trial(name, command, source, payload, points, workload):
@@ -118,10 +161,12 @@ def trial(name, command, source, payload, points, workload):
         ms, peak = timed(cmd, tmp, timeout=900)
         if dest != world:
             assert (world / relative).read_bytes() == payload
-        exact = verify(dest / relative, points, workload.total)
+        exact = verify(dest / relative, points, workload)
         assert source.read_bytes() == payload
         if name == "rust":
             assert exact == workload.total, (name, exact, workload.total)
+            if workload == CAVE:
+                verify_cave_region(source, dest / relative, points)
         return ms, peak, exact
 
 
@@ -141,7 +186,12 @@ def compare(args):
     commands["java"] = [java_runtime(), "-Xmx2g", "-jar", jar]
     order = list(commands)
     samples = {name: [] for name in order}
-    workload = CROPS if args.crops else BUILDING._replace(placement=args.placement)
+    if args.crops:
+        workload = CROPS
+    elif args.cave:
+        workload = CAVE
+    else:
+        workload = BUILDING._replace(placement=args.placement)
     points = expected_positions(source, workload)
     with args.csv.open("x", encoding="utf-8", newline="") as out:
         writer = csv.writer(out)
@@ -171,6 +221,7 @@ if __name__ == "__main__":
     parser.add_argument("csv", type=Path, help="New output file, run 0 is a warm-up")
     parser.add_argument("--previous", type=Path)
     features = parser.add_mutually_exclusive_group()
+    features.add_argument("--cave", action="store_true", help="Edit 439 amethysts, nine vines and a grindstone")
     features.add_argument("--crops", action="store_true", help="Replace 114 mature crops and stems")
     features.add_argument("--placement", choices=("partial", "complete"),
                           help="Specify one or all placement properties on each building material")
