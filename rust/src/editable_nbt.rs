@@ -69,33 +69,40 @@ pub(crate) fn check_script_root(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-// Scripts that only use scalar getters cannot distinguish a container from
-// an absent field. Still validate every skipped string and container header.
-// Return to fastnbt on nonstandard input so it decides the original outcome.
-pub(crate) fn script_scalars(bytes: &[u8]) -> Result<Value> {
+// Retain the compounds a typed getter can reach, including empty ones.
+// Validate skipped lists and arrays without allocating their contents.
+pub(crate) fn script_scalars(bytes: &[u8], nested: bool) -> Result<Value> {
     ensure!(bytes.len() <= LIMIT, "NBT exceeds 32 MiB");
     let (mut input, _) = Walk::with_strings(bytes, ScriptStrings)?;
-    let mut fields = HashMap::new();
-    let mut ignore = |_: &[u8], _: &str, _: usize| Ok(());
-    loop {
-        let tag = input.tag()?;
-        if tag == Tag::End {
-            break;
-        }
-        let key = input.text(&mut ignore)?;
-        match tag {
-            Tag::Compound | Tag::List | Tag::ByteArray | Tag::IntArray | Tag::LongArray => {
-                input.skip_value(tag)?;
-                // A duplicate key replaces the previous value in fastnbt.
-                fields.remove(&key);
+    let root = input.scalar_fields(nested, 0)?;
+    ensure!(input.bytes.is_empty(), "trailing NBT data");
+    Ok(root)
+}
+
+impl Walk<'_, ScriptStrings> {
+    fn scalar_fields(&mut self, nested: bool, depth: usize) -> Result<Value> {
+        ensure!(depth <= super::MAX_DEPTH, "NBT nesting limit exceeded");
+        let mut fields = HashMap::new();
+        let mut ignore = |_: &[u8], _: &str, _: usize| Ok(());
+        loop {
+            let tag = self.tag()?;
+            if tag == Tag::End {
+                return Ok(Value::Compound(fields));
             }
-            _ => {
-                fields.insert(key, input.value(tag, 1, &mut ignore)?);
-            }
+            let key = self.text(&mut ignore)?;
+            let value = match tag {
+                Tag::Compound if nested => self.scalar_fields(true, depth + 1)?,
+                Tag::Compound | Tag::List | Tag::ByteArray | Tag::IntArray | Tag::LongArray => {
+                    self.skip_values_at(tag, 1, depth + 1)?;
+                    // A duplicate name replaces the previous value in fastnbt.
+                    fields.remove(&key);
+                    continue;
+                }
+                _ => self.value(tag, depth + 1, &mut ignore)?,
+            };
+            fields.insert(key, value);
         }
     }
-    ensure!(input.bytes.is_empty(), "trailing NBT data");
-    Ok(Value::Compound(fields))
 }
 
 impl<'a, S: super::StringSink> Walk<'a, S> {
@@ -235,7 +242,7 @@ mod tests {
         });
         let bytes = fastnbt::to_bytes(&root)?;
         check_script_root(&bytes)?;
-        let Value::Compound(fields) = script_scalars(&bytes)? else {
+        let Value::Compound(fields) = script_scalars(&bytes, false)? else {
             unreachable!()
         };
         let Value::Compound(full) = root else {
@@ -246,15 +253,56 @@ mod tests {
             assert!(same_tags(&value, &full[&key]));
         }
         for end in 0..bytes.len() {
-            assert!(script_scalars(&bytes[..end]).is_err(), "end {end}");
+            assert!(script_scalars(&bytes[..end], false).is_err(), "end {end}");
             assert!(check_script_root(&bytes[..end]).is_err(), "end {end}");
         }
         let bad = bytes.windows(5).position(|w| w == b"value").unwrap();
         let mut broken = bytes;
         broken[bad] = 0xff;
         assert!(check_script_root(&broken).is_err());
-        assert!(script_scalars(&broken).is_err());
-        assert!(crate::script::Input::Scalars.read(&broken).is_err());
+        assert!(script_scalars(&broken, false).is_err());
+        assert!(
+            crate::script::Input::Scalars { nested: false }
+                .read(&broken)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn nested_scalar_projection_keeps_empty_compounds_and_validates_skipped_tags() -> Result<()> {
+        use fastnbt::nbt;
+        let root = nbt!({
+            "DataVersion": 2586,
+            "Level": {
+                "InhabitedTime": 901i64,
+                "Sections": [{"Y": 4i8, "name": "stone", "sky": [B; 2i8]}],
+                "Heightmaps": {"surface": [L; 3i64]},
+                "Biomes": [I; 1, 2],
+                "nested": {"value": "🌊", "flag": -1i8}
+            }
+        });
+        let bytes = fastnbt::to_bytes(&root)?;
+        let input = crate::script::Program::compile(
+            r#"def root = region; root.getCompoundTag("Level").getLong("InhabitedTime") > 900"#,
+        )?
+        .terrain_input();
+        let expected = nbt!({
+            "DataVersion": 2586,
+            "Level": {
+                "InhabitedTime": 901i64,
+                "Heightmaps": {},
+                "nested": {"value": "🌊", "flag": -1i8}
+            }
+        });
+        assert_eq!(*input.read(&bytes)?, expected);
+        for end in 0..bytes.len() {
+            assert!(script_scalars(&bytes[..end], true).is_err(), "end {end}");
+        }
+        let bad = bytes.windows(5).position(|w| w == b"stone").unwrap();
+        let mut broken = bytes;
+        broken[bad] = 0xff;
+        assert!(input.read(&broken).is_err());
         Ok(())
     }
 
@@ -267,19 +315,23 @@ mod tests {
             let Value::Compound(full) = fastnbt::from_bytes::<Value>(&bytes)? else {
                 unreachable!()
             };
-            let Value::Compound(map) = script_scalars(&bytes)? else {
+            let Value::Compound(map) = script_scalars(&bytes, false)? else {
                 unreachable!()
             };
             assert_eq!(map.get("k").and_then(Value::as_i64), full["k"].as_i64());
+            assert_eq!(script_scalars(&bytes, true)?, Value::Compound(full));
         }
         // A reserved prefix in a string can safely fall back to the full decoder.
         let root = fastnbt::nbt!({"deep": [{"text": "__fastnbt_long_array"}]});
         let bytes = fastnbt::to_bytes(&root)?;
         assert!(check_script_root(&bytes).is_err());
-        assert!(script_scalars(&bytes).is_err());
+        assert!(script_scalars(&bytes, false).is_err());
         let input = crate::script::Program::compile("x == 0")?.terrain_input();
         assert_eq!(*input.read(&bytes)?, root);
-        assert_eq!(*crate::script::Input::Scalars.read(&bytes)?, root);
+        assert_eq!(
+            *crate::script::Input::Scalars { nested: false }.read(&bytes)?,
+            root
+        );
         Ok(())
     }
 

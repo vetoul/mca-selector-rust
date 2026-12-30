@@ -298,6 +298,42 @@ fn direct_scalar_scripts_agree_with_full_tree_reads() -> Result<()> {
 }
 
 #[test]
+fn nested_getters_match_full_reads_across_layers_and_missing_keys() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = create(tmp.path())?;
+    for expr in [
+        r#"def root = data.region().getData(); def level = root.getCompoundTag("Level");
+            return level == null && root.getLong("InhabitedTime") == 245;"#,
+        r#"let h = region.getCompoundTag("Heightmaps"); h != null && h.getLongOrDefault("MOTION_BLOCKING", -1) == -1"#,
+        r#"let r = region.getCompoundOrDefault("Level", region); r.getInt("old") == 42"#,
+        r#"region.getCompoundTag("sections") == null && region.getCompoundTag("old") == null"#,
+        r#"var p = poi.getCompound("Sections"); p.getCompound("2").getBoolean("Valid") && entities.getCompoundTag("Entities") == null"#,
+    ] {
+        let full = format!("let n = region.size(); {expr}");
+        assert!(filter(&world, &full)?, "{full}");
+        assert!(filter(&world, expr)?, "{expr}");
+    }
+    for key in ["Level", "sections", "old"] {
+        for prefix in ["", "let n = region.size(); "] {
+            let expr = format!(r#"{prefix}region.getCompound("{key}").getInt("x") == 0"#);
+            let error = format!("{:#}", filter(&world, &expr).unwrap_err());
+            assert!(
+                error.contains(&format!("Missing or incompatible container tag {key}")),
+                "{error}"
+            );
+        }
+    }
+    for prefix in ["", "let n = region.size(); "] {
+        let expr = format!(
+            r#"{prefix}poi.getCompound("Sections").getCompound("2").getInt("Valid") + region.getInt("old")"#
+        );
+        let overlay = Overlay::preset(Metric::Script).with_data(&expr)?;
+        assert_eq!(overlay.read(&world.root, Region(0, 0))?[0], 43);
+    }
+    Ok(())
+}
+
+#[test]
 fn coordinate_scripts_keep_sidecars_and_occupied_chunk_errors() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let w = create(tmp.path())?;

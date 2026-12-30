@@ -67,6 +67,25 @@ def check_map(root, src, scope, tool, name, threshold, expected):
         return pixels.tobytes()
 
 
+def check_script_overlay(root, src, scope, rust, threshold, plain):
+    """Compare a native script with the built-in metric on both storage layouts."""
+    from PIL import Image
+
+    script = root / "activity.rhai"
+    script.write_text('def root = region.getCompoundOrDefault("Level", region);\n'
+                      'return root.getLong("InhabitedTime");\n', encoding="utf-8")
+    image = [*rust, "-m", "image", "-w", src, "-s", scope, "--process-threads", "1",
+             "--overlay-min-value", "0", "--overlay-max-value", str(2 * threshold)]
+    actual, expected = root / "script.png", root / "metric.png"
+    run(*image, "--overlay-type", "Script", "--overlay-script", script, "-o", actual)
+    run(*image, "--overlay-type", "InhabitedTime", "-o", expected)
+    with Image.open(actual) as a, Image.open(expected) as b:
+        assert a.size == b.size == (512, 512)
+        pixels = a.convert("RGBA").tobytes()
+        assert pixels != plain and pixels == b.convert("RGBA").tobytes()
+    print("Script matched all 262144 activity overlay pixels")
+
+
 def check_entity_filters(root, src, relative, rx, rz, rust, java):
     """Distinguish the 1.16 spawn placeholders from ordinary zero-length lists."""
     empty, live, placeholders, no_tiles = set(), set(), set(), set()
@@ -199,6 +218,7 @@ def verify(args, root, rust, java, dim, rx, rz, threshold, count, digest):
     expected = {f"{rx};{rz};{x};{z}" for x, z in coords}
     slots = {(z % 32) * 32 + x % 32 for x, z in coords}
     pixels = check_map(root, src, scope, rust, "rust", threshold, expected)
+    check_script_overlay(root, src, scope, rust, threshold, pixels)
     if java:
         reference = check_map(root, src, scope, java, "java", threshold, expected)
         assert reference == pixels, f"{relative} differs from Java"

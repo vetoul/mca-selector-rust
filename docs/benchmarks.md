@@ -32,6 +32,21 @@ python scripts/verify_scale_benchmark.py OUTPUT_DIRECTORY
 
 The [import test](https://github.com/vetoul/mca-selector-rust/blob/c130ff15acc4ace7f9af5c282560d625e16c12e1/scripts/benchmark_positions.py) moved 1,024 generated chunks containing 8,192 entities and 1,024 gateways one region east and one north. It checked timestamps and typed NBT outside the timed interval. Six timed runs per program used all launch orders with a previous Rust build. Java used a 1 GiB heap limit. Each run used a fresh destination.
 
+## Filtering older and newer chunks with one script
+
+A [mixed-version activity filter](testing.md#images-and-scripts) read `InhabitedTime` from `Level` or from the chunk root on two pinned rust-anvil regions. Each program selected exactly the 896 coordinates expected by an independent NBT reader out of 2,048 chunks. All source hashes matched after every run.
+
+| Windows CLI | Median elapsed | Median peak working set |
+| --- | ---: | ---: |
+| [Previous native engine](https://github.com/vetoul/mca-selector-rust/commit/df78b2469d0922f4b57361fcd88c9bb87ba6e2e1) | 137.8 ms | 20.7 MiB |
+| Native engine with nested scalar reads | 66.7 ms | 15.7 MiB |
+| Java 2.9 | 1,540.2 ms | 362.0 MiB |
+| Rust with trusted Groovy | 1,205.7 ms | Separate JVM |
+
+Each program ran once to warm up and eight more times in rotating order on the same four logical processors with one processing thread and one writer. Times include startup. The native engine can now skip allocating the section list when a script reads a field under `Level`. Scripts that inspect list contents still decode them.
+
+A control using only a top-level field on 16,384 generated chunks took 102.8 ms before and 108.1 ms after the change. These medians cover four runs per build. Both returned the same 1,634 matches. In 20 more pairs alternating just the two Rust executables, the medians were 108.1 and 105.7 ms. A filter reading packed block data took 186.7 and 183.4 ms, with 9,754 matches. Neither control showed a consistent speed difference.
+
 ## Large rectangle selections
 
 The [desktop history tests](testing.md#run-the-optional-windows-tests) start with a 256 × 256 region grid. Each run removes and restores ten progressively wider strips, then undoes and redoes all 20 edits. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/1dd510204f307b4ac512cf858059f7c97ce657cd) kept 128 bytes of chunk bits in every tree entry. The updated build allocates them on demand and reuses them during edits. A fully generated world also needs fewer bit counts.

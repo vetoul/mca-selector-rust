@@ -131,6 +131,8 @@ def trials(args, root, writer):
                 "trusted": [args.cli, *trusted]}
     if args.previous:
         commands["prior"] = [args.previous, *trusted]
+    if args.previous_native:
+        commands["prior-native"] = [args.previous_native]
     options = ["-m", "select", "-w", terrain, "--script", program, "--process-threads", "1",
                "--write-threads", "1"]
     names = list(commands)
@@ -142,7 +144,7 @@ def trials(args, root, writer):
         for slot, name in enumerate(names):
             output = root / f"{turn}-{name}.csv"
             elapsed, peak = run(commands[name] + options, output, env, expected,
-                                name in ("native", "java"))
+                                name in ("native", "java", "prior-native"))
             if snapshot(terrain) != original or program.read_bytes() != source:
                 raise RuntimeError(f"Input changed during {name}")
             writer.writerow([turn, slot, name, round(elapsed, 3), peak, len(expected)])
@@ -163,6 +165,7 @@ def main():
     parser.add_argument("jar", type=Path, help="trusted local MCA Selector 2.9 JAR")
     parser.add_argument("csv", type=Path, help="new output file for individual trials")
     parser.add_argument("--previous", type=Path, help="optional earlier Rust CLI with Groovy support")
+    parser.add_argument("--previous-native", type=Path, help="compare the previous CLI's native filter")
     inputs = parser.add_mutually_exclusive_group()
     parser.add_argument("--side", type=int)
     inputs.add_argument("--rust-anvil", type=Path, help="pinned rust-anvil assets directory")
@@ -182,6 +185,8 @@ def main():
     args.jar = args.jar.resolve(strict=True)
     if args.previous:
         args.previous = args.previous.resolve(strict=True)
+    if args.previous_native:
+        args.previous_native = args.previous_native.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="MCA script benchmark ") as tmp, \
             args.csv.open("x", encoding="utf-8", newline="") as file:
         writer = csv.writer(file)

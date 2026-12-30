@@ -38,7 +38,14 @@ In `-m select`, standalone scripts and inline `Custom` clauses can match empty s
 
 **Sum selection** counts each selected position in a saved region once, including positions with only entities or POI and those with no records. A callback error at a position without terrain contributes zero. Missing or damaged files required for a read can still stop the scan. To count positions without terrain, sum `if region == null { 1 } else { 0 }`. Without a CSV or query, a CLI script sum visits generated terrain only. Map and PNG overlays keep their terrain coverage.
 
-For a top-level field, use a direct getter such as `region.getLong("InhabitedTime")`. Native filters and overlays that only read scalar values can skip building nested lists, compounds and arrays. Use `region.getCompound("Level").getLong("InhabitedTime")` for older chunks that store the field under `Level`. Nested reads and edits still use the full tree.
+Read `region.getLong("InhabitedTime")` on newer chunks or `region.getCompound("Level").getLong("InhabitedTime")` on older ones. This filter handles either layout.
+
+```groovy
+def root = region.getCompoundOrDefault("Level", region);
+return root.getLong("InhabitedTime") >= 1200;
+```
+
+In builds from `main` after v0.1.0, native filters and overlays that use only typed scalar and compound getters can skip allocating lists and arrays. The reader still checks the skipped data. Calls such as `size()`, `containsKey()` and `getList()` keep the full tree, as do edit scripts.
 
 ## Editing across layers
 

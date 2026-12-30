@@ -268,7 +268,9 @@ pub(crate) const LAYERS: [&str; 3] = ["region", "entities", "poi"];
 pub(crate) enum Input {
     #[default]
     Full,
-    Scalars,
+    Scalars {
+        nested: bool,
+    },
     /// Retain the distinction between an occupied slot and a missing chunk.
     Present(Arc<Value>),
 }
@@ -280,8 +282,8 @@ impl Input {
         {
             return Ok(Arc::clone(marker));
         }
-        if matches!(self, Self::Scalars)
-            && let Ok(fields) = crate::nbt_wire::script_scalars(bytes)
+        if let Self::Scalars { nested } = self
+            && let Ok(fields) = crate::nbt_wire::script_scalars(bytes, *nested)
         {
             return Ok(Arc::new(fields));
         }
@@ -305,6 +307,7 @@ pub(crate) struct Program {
     region: Option<AST>,
     layers: [bool; 3],
     scalar_reads: bool,
+    nested_reads: bool,
     validate_only: bool,
     uniform_vacant: bool,
     pub(crate) edit_selected: bool,
@@ -343,6 +346,7 @@ impl Program {
             ast,
             layers: native.layers,
             scalar_reads: native.scalar_reads,
+            nested_reads: native.nested_reads,
             validate_only: native.validate_only,
             edit_selected: false,
             uniform_vacant: native.scalar_reads && !native.reads_position,
@@ -357,7 +361,9 @@ impl Program {
 
     pub(crate) fn sidecar_input(&self) -> Input {
         if self.scalar_reads {
-            Input::Scalars
+            Input::Scalars {
+                nested: self.nested_reads,
+            }
         } else {
             Input::Full
         }

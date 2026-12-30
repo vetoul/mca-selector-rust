@@ -158,12 +158,13 @@ pub(super) struct NativeBody {
     pub text: String,
     pub layers: [bool; 3],
     pub scalar_reads: bool,
+    pub nested_reads: bool,
     pub validate_only: bool,
     pub reads_position: bool,
 }
 
-// Conservative allowlist for direct reads. Unknown names, calls returning
-// child nodes, dynamic dispatch and user functions all use the complete tree.
+// A script with only typed scalar and compound getters cannot observe the
+// contents of lists or arrays. Other calls still need the complete tree.
 fn scalar_word(name: &str) -> bool {
     matches!(
         name,
@@ -221,6 +222,9 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
     // Leave nested block comments, escapes and interpolated strings to Rhai.
     let simple_tokens = !body.contains("/*") && !body.contains(['#', '\\', '`', '\'']);
     let mut scalar_reads = simple_tokens;
+    let mut nested_reads = false;
+    let mut locals = std::collections::HashSet::new();
+    let mut after_dot = false;
     fn word(input: &str) -> &str {
         let n = input
             .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
@@ -239,6 +243,7 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
         output.push_str(&rest[..rest.len() - next.len()]);
         rest = next;
         let Some(c) = rest.chars().next() else { break };
+        let member = std::mem::replace(&mut after_dot, c == '.');
         if matches!(c, '"' | '\'' | '\x60') {
             let mut it = rest[1..].char_indices();
             let mut end = rest.len();
@@ -273,7 +278,6 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
             rest = &rest[c.len_utf8()..];
             continue;
         }
-        scalar_reads &= scalar_word(name);
         reads_position |= matches!(name, "x" | "z" | "location");
         if let Some(i) = super::LAYERS.iter().position(|&layer| layer == name) {
             layers[i] = true;
@@ -284,6 +288,26 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
         rest = &rest[name.len()..];
         let next = rest.trim_start();
         let after = word(next);
+        if scalar_reads {
+            // Groovy wrappers often bind the root and Level to local names.
+            // A variable named "size" must never authorize a size() call,
+            // even with whitespace or line comments around the dot.
+            if matches!(
+                name,
+                "getCompound" | "getCompoundTag" | "getCompoundOrDefault"
+            ) {
+                nested_reads = true;
+            } else if !member
+                && matches!(name, "let" | "var" | "def")
+                && !after.is_empty()
+                && next[after.len()..].trim_start().starts_with('=')
+            {
+                locals.insert(after);
+            } else {
+                scalar_reads = scalar_word(name)
+                    || (!member && locals.contains(name) && !skip(rest)?.starts_with('('));
+            }
+        }
         let class = |s: &str| {
             matches!(
                 s,
@@ -323,6 +347,7 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
         validate_only: simple_tokens && !layers[0],
         layers,
         scalar_reads,
+        nested_reads,
         reads_position,
     })
 }
@@ -356,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn scalar_projection_requires_only_direct_getters() -> Result<()> {
+    fn scalar_projection_rejects_calls_that_can_inspect_skipped_tags() -> Result<()> {
         for body in [
             r#"return data.region().getData().getLong("InhabitedTime") < 1200"#,
             r#"region.getLongOrDefault("sections", -1) == -1"#,
@@ -367,7 +392,10 @@ mod tests {
             assert!(native_body(body)?.scalar_reads, "{body}");
         }
         for body in [
-            r#"region.getCompound("Level").getLong("InhabitedTime")"#,
+            "let size = 1; region.size() == size",
+            "def size = 1; region. // check\n size() == size",
+            "let size = 1; size // check\n (region) == size",
+            r#"let a = region.getCompound("Level"); a.containsKey("Sections")"#,
             r#"region.get("key").getValue()"#,
             r#"region.containsKey("sections")"#,
             r#"Fn("getList").call(region, "sections")"#,
@@ -377,6 +405,21 @@ mod tests {
             r#"region.getListTag("sections")"#,
         ] {
             assert!(!native_body(body)?.scalar_reads, "{body}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn typed_compound_reads_work_through_aliases() -> Result<()> {
+        for body in [
+            r#"region.getCompound("Level").getLong("InhabitedTime")"#,
+            r#"def root = data.region().getData(); def level = root.getCompoundTag("Level");
+               return level != null && level.getLong("InhabitedTime") >= 900;"#,
+            r#"var a = poi.getCompound("Sections"); a.getCompound("2").getBoolean("Valid")"#,
+            r#"let r = region.getCompoundOrDefault("Level", region); r.getInt("xPos") == x"#,
+        ] {
+            let native = native_body(body)?;
+            assert!(native.scalar_reads && native.nested_reads, "{body}");
         }
         Ok(())
     }
