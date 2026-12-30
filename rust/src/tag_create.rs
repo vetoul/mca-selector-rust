@@ -85,35 +85,29 @@ impl Document {
     ) -> Result<usize> {
         ensure!(parent.len() < 96, TagInputError::TooDeep);
         super::check_string_length(name)?;
-        let count = match self.get(layer, parent)?.as_ref() {
+        let row = match self.get(layer, parent)?.as_ref() {
             Value::Compound(fields) => {
                 ensure!(
                     !name.is_empty() && !fields.contains_key(name),
                     TagInputError::Name
                 );
-                fields.len()
+                fields.keys().filter(|key| key.as_str() < name).count()
             }
             _ => bail!("select a compound"),
         };
         // Defer allocating a potentially large array until the name is valid.
         let value = build()?;
+        super::validate(&value, parent.len() + 1)?;
         let layer = self.layer_mut(layer)?;
+        super::validate(&layer.value, 0)?;
         let bytes = nbt_wire::append_field(layer.bytes(), parent, name, &value)?;
-        let mut decoded = fastnbt::from_bytes::<Value>(&bytes)?;
-        super::validate(&decoded, 0)?;
-        let Value::Compound(fields) = super::container_mut(&mut decoded, parent)? else {
+        let Value::Compound(fields) =
+            super::container_mut(std::sync::Arc::make_mut(&mut layer.value), parent)?
+        else {
             bail!("compound changed type");
         };
-        ensure!(
-            fields.len() == count + 1
-                && fields
-                    .get(name)
-                    .is_some_and(|v| nbt_wire::same_tags(v, &value)),
-            "new field did not round-trip"
-        );
-        let row = fields.keys().filter(|key| key.as_str() < name).count();
+        fields.insert(name.to_owned(), value);
         layer.bytes = super::history_bytes(bytes);
-        layer.value = std::sync::Arc::new(decoded);
         Ok(row)
     }
 

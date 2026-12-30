@@ -8,13 +8,22 @@ from statistics import median
 from benchmark_process import measure_process
 
 
-def timings(exe):
+ARRAYS = [
+    ("benchmark_large_array_patch", ("set", "fill")),
+    ("benchmark_array_moves", ("drag", "shift")),
+    ("benchmark_packed_array_edits", ("individual", "batch")),
+]
+FIELDS = [
+    ("benchmark_scalar_patch", (
+        "rename", "remove", "n snbt", "n typed", "label snbt", "label typed",
+        "added snbt", "added typed",
+    )),
+]
+
+
+def timings(exe, benchmarks):
     result = {}
-    for name, labels in [
-        ("benchmark_large_array_patch", ("set", "fill")),
-        ("benchmark_array_moves", ("drag", "shift")),
-        ("benchmark_packed_array_edits", ("individual", "batch")),
-    ]:
+    for name, labels in benchmarks:
         # Separate processes so a larger fixture cannot hide the other peaks.
         raw, _, peak = measure_process(
             [str(exe), "--ignored", "--exact", name, "--nocapture", "--test-threads=1"]
@@ -40,6 +49,8 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--pairs", type=int, default=8)
+    parser.add_argument("--fields", action="store_true",
+                        help="Time named field edits with the shared large array fixture")
     args = parser.parse_args()
     if args.pairs < 2 or args.pairs % 2:
         parser.error("Use a positive even number of pairs for balanced order")
@@ -49,7 +60,7 @@ def main():
     samples = [[], []]
     for trial in range(args.pairs + 1):
         for index in (trial % 2, 1 - trial % 2):
-            result = timings(builds[index])
+            result = timings(builds[index], FIELDS if args.fields else ARRAYS)
             if trial:
                 samples[index].append(result)
     print(f"One warmup and {args.pairs} timed pairs, alternating order")

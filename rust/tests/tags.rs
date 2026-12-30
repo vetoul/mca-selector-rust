@@ -423,6 +423,85 @@ fn scalar_replacement_keeps_the_exact_bytes_around_the_selected_value() -> Resul
 }
 
 #[test]
+fn named_field_edits_keep_unrelated_duplicate_keys_and_raw_payloads() -> Result<()> {
+    // Two identically named sibling tags are not representable in a HashMap.
+    // They must survive a change elsewhere. The selected field is unambiguous.
+    let prefix = b"\x0a\0\x01R\x09\0\x01a\x0a\0\0\0\x01\x01\0\x01v\x01\x01\0\x01v\x02";
+    let data = b"\x09\0\x01z\x03\0\0\0\0\x05\0\x01f\x7f\xc0\0\x34\0";
+    let suffix = b"\x03\0\x01n\0\0\0\x0b\0\0";
+    let before = [prefix.as_slice(), b"\x0a\0\x03old", data, suffix].concat();
+    let renamed = [
+        prefix.as_slice(),
+        b"\x0a\0\x08\xc0\x80\xed\xa0\xbc\xed\xbc\x8d",
+        data,
+        suffix,
+    ]
+    .concat();
+    let removed = [prefix.as_slice(), suffix].concat();
+    check_raw_edit(&before, &renamed, |doc| {
+        assert!(doc.copy_tag("region", &path("a/0")).is_err());
+        let nested = doc.copy_tag("region", &path("a/0/old"))?;
+        assert!(nested.is_compound());
+        doc.change("region", &path("a/0/old"), Mutation::Rename("\0🌍"))
+    })?;
+    check_raw_edit(&renamed, &removed, |doc| {
+        doc.change("region", &path("a/0/\0🌍"), Mutation::Remove)
+    })?;
+    let appended = [
+        prefix.as_slice(),
+        b"\x03\0\x01n\0\0\0\x0c\x04\0\x03new\0\0\0\0\0\0\0\x07\0\0",
+    ]
+    .concat();
+    check_raw_edit(&removed, &appended, |doc| {
+        doc.change("region", &path("a/0/n"), Mutation::Set("12"))?;
+        doc.change("region", &path("a/0"), Mutation::Insert("new", "7L"))
+    })
+}
+
+#[test]
+fn ambiguous_field_edits_are_atomic() -> Result<()> {
+    let input = b"\x0a\0\0\x03\0\x01x\0\0\0\x01\x03\0\x01x\0\0\0\x02\x01\0\x01y\x05\0";
+    let mut expected = input.to_vec();
+    expected[input.len() - 2] = 6;
+    check_raw_edit(input, &expected, |doc| {
+        let original = doc.clone();
+        for op in [
+            Mutation::Rename("unique"),
+            Mutation::Remove,
+            Mutation::Set("5"),
+        ] {
+            let err = doc.change("region", &path("x"), op).unwrap_err();
+            assert!(err.to_string().contains("duplicate"), "{err}");
+            assert!(!doc.dirty());
+            assert_eq!(doc.get("region", &[])?, original.get("region", &[])?);
+        }
+        assert!(doc.copy_tag("region", &path("x")).is_err());
+        let safe = doc.copy_tag("region", &path("y"))?;
+        let snapshot = doc.copy_root("region")?;
+        doc.remove_root("region")?;
+        doc.paste_root("region", &snapshot)?;
+        assert!(!doc.dirty());
+        doc.create_root("poi")?;
+        assert!(doc.paste_tag("poi", &[], None, &snapshot).is_err());
+        doc.paste_tag("poi", &[], None, &safe)?;
+        assert_eq!(*doc.get("poi", &path("y"))?, nbt!(5i8));
+        doc.remove_root("poi")?;
+        assert!(!doc.dirty());
+        // A type change requires rebuilding the map, which cannot preserve
+        // both x entries. A same-type edit only replaces y's payload.
+        let err = doc
+            .change("region", &path("y"), Mutation::Set("6L"))
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref(),
+            Some(&mca_selector::tags::TagInputError::Lossy)
+        );
+        assert!(!doc.dirty());
+        doc.change_scalar("region", &path("y"), "6", None)
+    })
+}
+
+#[test]
 fn renamed_typed_empty_list_keeps_its_declared_type() -> Result<()> {
     check_raw_edit(
         b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\0\0",
@@ -1147,6 +1226,39 @@ fn benchmark_scalar_patch() -> Result<()> {
     let world = World::open(&src)?;
     let base = Document::open(&world, &selection())?;
     let parent = path("sections/0");
+    let field = path("sections/0/label");
+    let mut names = [vec![], vec![]];
+    for run in 0..=16 {
+        for i in [run % 2, 1 - run % 2] {
+            let mut doc = base.clone();
+            let mutation = if i == 0 {
+                Mutation::Rename("caption")
+            } else {
+                Mutation::Remove
+            };
+            let start = Instant::now();
+            doc.change("region", &field, mutation)?;
+            let elapsed = start.elapsed();
+            if run > 0 {
+                names[i].push(elapsed);
+            }
+            assert!(doc.get("region", &field).is_err());
+            assert_eq!(*base.get("region", &field)?, nbt!("hi"));
+            if i == 0 {
+                assert_eq!(*doc.get("region", &path("sections/0/caption"))?, nbt!("hi"));
+            }
+            if run == 0 {
+                let out = temp.path().join(format!("name-{i}"));
+                apply(&world, &selection(), Edit::Tags(&doc), &out)?;
+                let saved = Document::open(&World::open(&out)?, &selection())?;
+                assert_eq!(saved.get("region", &[])?, doc.get("region", &[])?);
+            }
+        }
+    }
+    for (label, mut samples) in ["rename", "remove"].into_iter().zip(names) {
+        samples.sort_unstable();
+        println!("{label} median {:?}", (samples[7] + samples[8]) / 2);
+    }
     for (key, raw, snbt, insert_type) in [
         ("n", "-42", "-42L", None),
         ("label", "new value", "\"new value\"", None),
@@ -1190,7 +1302,7 @@ fn benchmark_scalar_patch() -> Result<()> {
                 assert_eq!(saved.get("region", &[])?, pair[0].get("region", &[])?);
             }
         }
-        for (label, mut samples) in ["rebuild", "patch"].into_iter().zip(times) {
+        for (label, mut samples) in ["snbt", "typed"].into_iter().zip(times) {
             samples.sort_unstable();
             println!(
                 "{key} {label} median {:?} (range {:?} to {:?})",

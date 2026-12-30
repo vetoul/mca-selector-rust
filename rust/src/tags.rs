@@ -53,6 +53,9 @@ struct Layer {
     name: &'static str,
     value: Arc<Value>,
     bytes: Arc<Vec<u8>>,
+    // The compatibility decoder can display files with ambiguous fields.
+    // Never use its incomplete map to serialize the full record.
+    rebuild_error: Option<Arc<str>>,
 }
 
 // Share the encoder's allocation between history snapshots. Avoid retaining
@@ -67,6 +70,7 @@ impl Layer {
         let value = Value::Compound(Default::default());
         Ok(Self {
             name,
+            rebuild_error: None,
             bytes: history_bytes(fastnbt::to_bytes(&value)?),
             value: Arc::new(value),
         })
@@ -76,12 +80,20 @@ impl Layer {
         &self.bytes
     }
 
+    fn require_complete(&self) -> Result<()> {
+        if let Some(error) = &self.rebuild_error {
+            return Err(anyhow::Error::new(TagInputError::Lossy).context(error.to_string()));
+        }
+        Ok(())
+    }
+
     fn commit(
         &mut self,
         value: Value,
         edit: &ListEdit<'_>,
         incoming: Option<(&[u8], &ListEdit<'_>)>,
     ) -> Result<()> {
+        self.require_complete()?;
         validate(&value, 0)?;
         let encoded = crate::nbt_wire::encode_inputs(&value, self.bytes(), edit, incoming)?;
         self.value = Arc::new(value);
@@ -101,6 +113,7 @@ pub enum TagInputError {
     TooDeep,
     MixedList,
     Name,
+    Lossy,
 }
 
 impl std::fmt::Display for TagInputError {
@@ -113,6 +126,7 @@ impl std::fmt::Display for TagInputError {
             Self::TooDeep => "tag nesting exceeds 96 levels",
             Self::MixedList => "list entries must have a single tag type",
             Self::Name => "enter a unique name",
+            Self::Lossy => "cannot safely rewrite this record",
         })
     }
 }
@@ -386,27 +400,16 @@ fn container_mut<'a>(root: &'a mut Value, path: &[String]) -> Result<&'a mut Val
     }
     Ok(node)
 }
-fn edit_array<T: Copy>(
+fn resize_array<T: Copy>(
     mut a: Vec<T>,
     key: &str,
-    change: Mutation<'_>,
+    append: Option<&str>,
     convert: impl Fn(Value) -> Result<T>,
 ) -> Result<Vec<T>> {
-    match change {
-        Mutation::Insert(_, s) => a.push(convert(parse(s)?)?),
-        Mutation::Set(s) => {
-            let i = at(key, a.len())?;
-            a[i] = convert(parse(s)?)?;
-        }
-        Mutation::Remove => {
-            a.remove(at(key, a.len())?);
-        }
-        Mutation::Shift(by) => {
-            let i = at(key, a.len())?;
-            let j = shifted(i, by, a.len())?;
-            a.swap(i, j);
-        }
-        Mutation::Rename(_) => bail!("array entries cannot be renamed"),
+    if let Some(text) = append {
+        a.push(convert(parse(text)?)?);
+    } else {
+        a.remove(at(key, a.len())?);
     }
     Ok(a)
 }
@@ -415,116 +418,42 @@ fn shifted(i: usize, by: isize, len: usize) -> Result<usize> {
         .filter(|&n| n < len)
         .context("cannot move past the end")
 }
-fn insert_child<'p>(
-    node: &mut Value,
-    path: &'p [String],
-    name: &str,
-    value: impl FnOnce() -> Result<Value>,
-) -> Result<ListEdit<'p>> {
-    match node {
-        Value::Compound(map) => {
-            ensure!(
-                !name.is_empty() && !map.contains_key(name),
-                TagInputError::Name
-            );
-            map.insert(name.into(), value()?);
-            Ok(ListEdit::Unchanged)
-        }
-        Value::List(items) => {
-            items.push(value()?);
-            Ok(ListEdit::Entries {
-                parent: path,
-                from: items.len() - 1,
-                edit: IndexEdit::Insert,
-            })
-        }
-        _ => bail!("select a compound or list"),
-    }
-}
-fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Result<ListEdit<'p>> {
-    let (node, key) = if matches!(change, Mutation::Insert(..)) {
-        (container_mut(root, path)?, "")
-    } else {
-        let (key, parents) = path.split_last().context("select a tag")?;
-        (container_mut(root, parents)?, key.as_str())
+fn append_list<'p>(node: &mut Value, path: &'p [String], value: Value) -> Result<ListEdit<'p>> {
+    let Value::List(items) = node else {
+        bail!("select a compound or list")
     };
-    match node {
-        Value::Compound(map) => match change {
-            Mutation::Insert(name, text) => return insert_child(node, path, name, || parse(text)),
-            Mutation::Set(text) => {
-                let current = map.get_mut(key).context("missing tag")?;
-                *current = parse(text)?;
-            }
-            Mutation::Rename(name) => {
-                ensure!(
-                    !name.is_empty() && !map.contains_key(name),
-                    TagInputError::Name
-                );
-                let value = map.remove(key).context("missing tag")?;
-                map.insert(name.into(), value);
-                return Ok(ListEdit::keys(&path[..path.len() - 1], &[key], &[name]));
-            }
-            Mutation::Remove => {
-                map.remove(key).context("missing tag")?;
-            }
-            Mutation::Shift(_) => bail!("compound tags are unordered"),
-        },
-        Value::List(items) => match change {
-            Mutation::Insert(_, text) => return insert_child(node, path, "", || parse(text)),
-            Mutation::Set(text) => {
-                let i = at(key, items.len())?;
-                items[i] = parse(text)?;
-            }
-            Mutation::Remove => {
-                let i = at(key, items.len())?;
-                items.remove(i);
-                return Ok(ListEdit::Entries {
-                    parent: &path[..path.len() - 1],
-                    from: i,
-                    edit: IndexEdit::Remove,
-                });
-            }
-            Mutation::Shift(by) => {
-                let i = at(key, items.len())?;
-                let j = shifted(i, by, items.len())?;
-                items.swap(i, j);
-                return Ok(ListEdit::Entries {
-                    parent: &path[..path.len() - 1],
-                    from: i,
-                    edit: IndexEdit::Swap(j),
-                });
-            }
-            Mutation::Rename(_) => bail!("list entries cannot be renamed"),
-        },
-        _ => *node = updated_array(node, key, change)?,
-    }
-    Ok(ListEdit::Unchanged)
+    items.push(value);
+    Ok(ListEdit::Entries {
+        parent: path,
+        from: items.len() - 1,
+        edit: IndexEdit::Insert,
+    })
 }
 
-fn updated_array(node: &Value, key: &str, change: Mutation<'_>) -> Result<Value> {
+fn updated_array(node: &Value, key: &str, append: Option<&str>) -> Result<Value> {
     Ok(match node {
-        Value::ByteArray(a) => Value::ByteArray(fastnbt::ByteArray::new(edit_array(
+        Value::ByteArray(a) => Value::ByteArray(fastnbt::ByteArray::new(resize_array(
             a.to_vec(),
             key,
-            change,
+            append,
             |v| match v {
                 Value::Byte(n) => Ok(n),
                 _ => bail!("expected a byte such as 1b"),
             },
         )?)),
-        Value::IntArray(a) => Value::IntArray(fastnbt::IntArray::new(edit_array(
+        Value::IntArray(a) => Value::IntArray(fastnbt::IntArray::new(resize_array(
             a.to_vec(),
             key,
-            change,
+            append,
             |v| match v {
                 Value::Int(n) => Ok(n),
                 _ => bail!("expected an integer"),
             },
         )?)),
-        Value::LongArray(a) => Value::LongArray(fastnbt::LongArray::new(edit_array(
+        Value::LongArray(a) => Value::LongArray(fastnbt::LongArray::new(resize_array(
             a.to_vec(),
             key,
-            change,
+            append,
             |v| match v {
                 Value::Long(n) => Ok(n),
                 _ => bail!("expected a long such as 1L"),
@@ -567,10 +496,17 @@ impl Document {
             }
             let mut data = vec![];
             reader.decode(i, &mut Vec::new(), &mut data)?;
-            let value: Value = fastnbt::from_bytes(&data)?;
+            let (value, rebuild_error) = match crate::nbt_wire::editable(&data) {
+                Ok(value) => (value, None),
+                Err(error) => (
+                    fastnbt::from_bytes(&data)?,
+                    Some(Arc::from(error.to_string())),
+                ),
+            };
             ensure!(matches!(value, Value::Compound(_)), "invalid root tag");
             layers.push(Layer {
                 name,
+                rebuild_error,
                 value: Arc::new(value),
                 bytes: history_bytes(data),
             });
@@ -649,13 +585,17 @@ impl Document {
         child(parent, key)
     }
     pub fn change(&mut self, layer: &str, path: &[String], mutation: Mutation<'_>) -> Result<()> {
-        if matches!(mutation, Mutation::Shift(_) | Mutation::Set(_))
-            && let Some((key, parent)) = path.split_last()
-            && let Some(len) = array_len(self.get(layer, parent)?.as_ref())
-        {
-            let i = at(key, len)?;
-            match mutation {
+        let (key, parent) = if matches!(mutation, Mutation::Insert(..)) {
+            ("", path)
+        } else {
+            let (key, parent) = path.split_last().context("select a tag")?;
+            (key.as_str(), parent)
+        };
+        let node = self.get(layer, parent)?;
+        if let Some(len) = array_len(&node) {
+            let append = match mutation {
                 Mutation::Set(text) => {
+                    let i = at(key, len)?;
                     return self.fill_array(
                         layer,
                         parent,
@@ -664,12 +604,108 @@ impl Document {
                     );
                 }
                 Mutation::Shift(by) => {
+                    let i = at(key, len)?;
                     return self.swap_array(layer, parent, i, shifted(i, by, len)?);
                 }
-                _ => unreachable!(),
-            }
+                Mutation::Rename(_) => bail!("array entries cannot be renamed"),
+                Mutation::Insert(_, text) => Some(text),
+                Mutation::Remove => None,
+            };
+            return self.modify(layer, |root| {
+                let array = container_mut(root, parent)?;
+                *array = updated_array(array, key, append)?;
+                Ok(ListEdit::Unchanged)
+            });
         }
-        self.modify(layer, |root| update(root, path, mutation))
+        match mutation {
+            Mutation::Set(text) => {
+                let current = child(&node, key)?;
+                let value = parse(text)?;
+                if length(&value).is_none() && tag_type(&current) == tag_type(&value) {
+                    return self.replace_scalar(layer, path, value);
+                }
+                self.modify(layer, |root| {
+                    *container_mut(root, path)? = value;
+                    Ok(ListEdit::Unchanged)
+                })
+            }
+            Mutation::Insert(name, text) => {
+                if matches!(node.as_ref(), Value::Compound(_)) {
+                    return self
+                        .add_field(layer, parent, name, || parse(text))
+                        .map(|_| ());
+                }
+                self.modify(layer, |root| {
+                    append_list(container_mut(root, parent)?, parent, parse(text)?)
+                })
+            }
+            Mutation::Rename(_) | Mutation::Remove | Mutation::Shift(_) => match node.as_ref() {
+                Value::Compound(map) => {
+                    let name = match mutation {
+                        Mutation::Rename(name) => {
+                            ensure!(
+                                !name.is_empty() && !map.contains_key(name),
+                                TagInputError::Name
+                            );
+                            check_string_length(name)?;
+                            Some(name)
+                        }
+                        Mutation::Remove => None,
+                        _ => bail!("compound tags are unordered"),
+                    };
+                    let tag = tag_type(map.get(key).context("missing tag")?);
+                    self.edit_field(layer, path, tag, name)
+                }
+                Value::List(items) => {
+                    let i = at(key, items.len())?;
+                    let swap = match mutation {
+                        Mutation::Shift(by) => Some(shifted(i, by, items.len())?),
+                        Mutation::Remove => None,
+                        _ => bail!("list entries cannot be renamed"),
+                    };
+                    self.modify(layer, |root| {
+                        let Value::List(items) = container_mut(root, parent)? else {
+                            bail!("select a list")
+                        };
+                        let edit = if let Some(j) = swap {
+                            items.swap(i, j);
+                            IndexEdit::Swap(j)
+                        } else {
+                            items.remove(i);
+                            IndexEdit::Remove
+                        };
+                        Ok(ListEdit::Entries {
+                            parent,
+                            from: i,
+                            edit,
+                        })
+                    })
+                }
+                _ => bail!("this tag cannot hold child entries"),
+            },
+        }
+    }
+
+    fn edit_field(
+        &mut self,
+        layer: &str,
+        path: &[String],
+        tag: Tag,
+        name: Option<&str>,
+    ) -> Result<()> {
+        let (key, parent) = path.split_last().context("select a named tag")?;
+        let layer = self.layer_mut(layer)?;
+        let bytes = crate::nbt_wire::edit_field_name(layer.bytes(), path, tag, name)?;
+        let Value::Compound(fields) = container_mut(Arc::make_mut(&mut layer.value), parent)?
+        else {
+            bail!("select a compound");
+        };
+        let value = fields.remove(key).context("missing tag")?;
+        if let Some(name) = name {
+            fields.insert(name.into(), value);
+        }
+        layer.bytes = history_bytes(bytes);
+        Ok(())
     }
 
     pub fn set_bits(
@@ -695,6 +731,7 @@ impl Document {
         change: impl FnOnce(&mut Value) -> Result<ListEdit<'p>>,
     ) -> Result<()> {
         let layer = self.layer_mut(layer)?;
+        layer.require_complete()?;
         let mut value = layer.value.as_ref().clone();
         let edit = change(&mut value)?;
         layer.commit(value, &edit, None)
@@ -765,6 +802,7 @@ fn history_reuses_full_buffers_and_detaches_only_on_success() -> Result<()> {
         name: "region",
         value: Arc::new(value.clone()),
         bytes: history_bytes(data),
+        rebuild_error: None,
     };
     let original = layer.clone();
     assert_eq!(layer.bytes.as_ptr(), allocation);

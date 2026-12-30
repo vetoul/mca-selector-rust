@@ -22,7 +22,12 @@ fn text(bytes: &[u8], expected: &str) -> bool {
     bytes == expected.as_bytes() || bytes == cesu8::to_java_cesu8(expected).as_ref()
 }
 
-fn matches_value(cursor: &mut Walk<'_>, tag: Tag, value: &Value, depth: usize) -> Result<bool> {
+pub(super) fn matches_value(
+    cursor: &mut Walk<'_>,
+    tag: Tag,
+    value: &Value,
+    depth: usize,
+) -> Result<bool> {
     ensure!(depth <= super::MAX_DEPTH, "NBT nesting limit exceeded");
     Ok(match (tag, value) {
         (Tag::Byte, Value::Byte(n)) => cursor.take()? == n.to_be_bytes(),

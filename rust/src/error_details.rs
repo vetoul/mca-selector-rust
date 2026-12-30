@@ -221,6 +221,7 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
             TooDeep => "Keep the full tag tree within 96 levels.",
             MixedList => "Use the same tag type for every item in the list.",
             Name => "Enter a tag name that is not already in use.",
+            Lossy => "This edit could discard tag data. See Details.",
         };
         return format!("{}\n{error:#}", tr(hint));
     }
@@ -869,6 +870,7 @@ mod tests {
                 (TooDeep, "96"),
                 (MixedList, ""),
                 (Name, ""),
+                (Lossy, ""),
             ] {
                 let error = anyhow::Error::new(problem).context("世界 {tag} · Save CSV");
                 let display = job_error(&error);

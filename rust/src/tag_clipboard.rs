@@ -1,7 +1,8 @@
 //! A private clipboard for one open NBT editor. Keep a child in a one-key
 //! compound to retain declared types of empty lists. A whole record already
 //! owns its encoded bytes and can share them with the clipboard and history.
-use super::{Document, IndexEdit, Layer, ListEdit, child, container_mut};
+use super::{Document, IndexEdit, Layer, ListEdit, array_len, child, container_mut, tag_type};
+use crate::nbt_wire;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
@@ -87,19 +88,33 @@ impl Document {
     }
 
     pub fn copy_tag(&self, layer: &str, path: &[String]) -> Result<CopiedTag> {
-        let (key, parent) = path.split_last().context("select a tag to copy")?;
-        let parent = self.get(layer, parent)?;
+        let (key, parent_path) = path.split_last().context("select a tag to copy")?;
+        let parent = self.get(layer, parent_path)?;
         let name = matches!(parent.as_ref(), Value::Compound(_)).then(|| key.clone());
-        let value = child(&parent, key)?.into_owned();
-        let compound = matches!(value, Value::Compound(_));
-        let wrapper = Value::Compound(HashMap::from([(String::new(), value)]));
+        let value = child(&parent, key)?;
+        let compound = matches!(value.as_ref(), Value::Compound(_));
         let source = self
             .layers
             .iter()
             .find(|l| l.name == layer)
             .context("layer absent")?;
-        let edit = ListEdit::graft(path, &wrapper, &[String::new()])?;
-        let bytes = crate::nbt_wire::encode_edit(&wrapper, source.bytes(), &edit)?;
+        let bytes = if let Some(len) = array_len(&parent) {
+            // Array elements have no tag header of their own. In a record
+            // with duplicate names, verify the array path before using it.
+            if source.rebuild_error.is_some() {
+                nbt_wire::array_payload(source.bytes(), parent_path, tag_type(&parent), len)?;
+            }
+            fastnbt::to_bytes(&HashMap::from([("", value.as_ref())]))?
+        } else {
+            let bytes = nbt_wire::wrap_child(source.bytes(), path, tag_type(&value))?;
+            if source.rebuild_error.is_some() {
+                // An unrelated duplicate outside this subtree need not
+                // prevent copying a field. A duplicate inside it would be
+                // lost when pasting into another container.
+                nbt_wire::editable(&bytes).context(super::TagInputError::Lossy)?;
+            }
+            bytes
+        };
         Ok(CopiedTag(Contents::Child {
             name,
             bytes,
@@ -118,11 +133,14 @@ impl Document {
     ) -> Result<usize> {
         let key = [String::new()];
         let (name, item, source) = match &tag.0 {
-            Contents::Root(root) => (
-                "Unknown",
-                root.value.as_ref().clone(),
-                Some((root.bytes(), &[][..])),
-            ),
+            Contents::Root(root) => {
+                root.require_complete()?;
+                (
+                    "Unknown",
+                    root.value.as_ref().clone(),
+                    Some((root.bytes(), &[][..])),
+                )
+            }
             Contents::Child { name, bytes, .. } => {
                 let item = unwrap_child(bytes)?;
                 let source = matches!(item, Value::Compound(_) | Value::List(_))

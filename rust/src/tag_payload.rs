@@ -1,13 +1,13 @@
 //! Locate one tag in an existing record without re-encoding its parents.
 //! Walk the entire record so duplicate keys and trailing data are rejected.
-use super::Walk;
+use super::{Walk, verify::matches_value};
 use anyhow::{Context, Result, bail, ensure};
-use fastnbt::Tag;
+use fastnbt::{Tag, Value};
 use std::ops::Range;
 
 /// Copy unchanged spans directly into the history buffer. The caller validates
 /// the replacement against the decoded tag before publishing this revision.
-pub(crate) fn replace_payload(input: &[u8], span: Range<usize>, payload: &[u8]) -> Result<Vec<u8>> {
+fn replace_payload(input: &[u8], span: Range<usize>, payload: &[u8]) -> Result<Vec<u8>> {
     if span.len() == payload.len() {
         let mut bytes = input.to_vec();
         bytes[span].copy_from_slice(payload);
@@ -28,19 +28,41 @@ pub(crate) fn append_field(
     input: &[u8],
     parent: &[String],
     name: &str,
-    value: &fastnbt::Value,
+    value: &Value,
 ) -> Result<Vec<u8>> {
+    ensure!(!super::array_marker(name), crate::tags::TagInputError::Name);
     let span = locate(input, parent, Tag::Compound, None)?;
     let end = span.end - 1;
     // Let fastnbt handle modified UTF-8, scalar widths and nested payloads.
     // Strip the anonymous root header and its terminator from this single field.
     let field = fastnbt::to_bytes(&std::collections::HashMap::from([(name, value)]))?;
-    let (body, root_name) = Walk::new(&field)?;
+    let (mut body, root_name) = Walk::new(&field)?;
     ensure!(
         root_name.is_empty() && body.bytes.len() > 1 && body.bytes.last() == Some(&0),
         "invalid field encoding"
     );
-    replace_payload(input, end..end, &body.bytes[..body.bytes.len() - 1])
+    let encoded = &body.bytes[..body.bytes.len() - 1];
+    let tag = body.tag()?;
+    ensure!(
+        cesu8::from_java_cesu8(body.string()?)? == name
+            && matches_value(&mut body, tag, value, 0)?
+            && body.bytes == [0],
+        "new field did not round-trip"
+    );
+    replace_payload(input, end..end, encoded)
+}
+
+/// Copy one payload verbatim, including any empty list declarations.
+/// The clipboard uses an unnamed root compound with one empty-string key.
+pub(crate) fn wrap_child(input: &[u8], path: &[String], tag: Tag) -> Result<Vec<u8>> {
+    let payload = locate(input, path, tag, None)?;
+    let size = payload.len() + 7;
+    ensure!(size <= crate::region::LIMIT, "edited NBT exceeds 32 MiB");
+    let mut bytes = Vec::with_capacity(size);
+    bytes.extend([Tag::Compound.into(), 0, 0, tag.into(), 0, 0]);
+    bytes.extend_from_slice(&input[payload]);
+    bytes.push(Tag::End.into());
+    Ok(bytes)
 }
 
 pub(crate) fn array_payload(
@@ -66,7 +88,7 @@ pub(crate) fn list_element_type(input: &[u8], path: &[String]) -> Result<Option<
     Ok((tag != Tag::End).then_some(tag))
 }
 
-pub(crate) fn scalar_payload(input: &[u8], path: &[String], expected: Tag) -> Result<Range<usize>> {
+fn scalar_payload(input: &[u8], path: &[String], expected: Tag) -> Result<Range<usize>> {
     ensure!(
         matches!(
             expected,
@@ -77,15 +99,79 @@ pub(crate) fn scalar_payload(input: &[u8], path: &[String], expected: Tag) -> Re
     locate(input, path, expected, None)
 }
 
+/// Validate the original record and read the replacement back in isolation.
+/// A scalar is self-contained, even in a list without a per-item tag byte.
+pub(crate) fn replace_scalar(
+    input: &[u8],
+    path: &[String],
+    tag: Tag,
+    payload: &[u8],
+    value: &Value,
+) -> Result<Vec<u8>> {
+    let span = scalar_payload(input, path, tag)?;
+    let start = span.start;
+    let bytes = replace_payload(input, span, payload)?;
+    let mut cursor = Walk {
+        bytes: &bytes[start..start + payload.len()],
+        path: Vec::new(),
+        check_strings: true,
+        strings: (),
+    };
+    ensure!(
+        matches_value(&mut cursor, tag, value, 0)? && cursor.bytes.is_empty(),
+        "edited scalar did not round-trip"
+    );
+    Ok(bytes)
+}
+
+/// A compound entry is a type byte, a length-prefixed key and a payload.
+/// For a rename keep the payload verbatim, including nested list headers.
+/// Record the key position while walking: its original encoding can differ
+/// in length from a freshly encoded string.
+pub(crate) fn edit_field_name(
+    input: &[u8],
+    path: &[String],
+    tag: Tag,
+    new_name: Option<&str>,
+) -> Result<Vec<u8>> {
+    let (payload, name_start) = locate_named(input, path, tag, None)?;
+    let start = name_start.context("select a named tag")?;
+    let Some(name) = new_name else {
+        return replace_payload(input, start - 1..payload.end, &[]);
+    };
+    ensure!(!super::array_marker(name), crate::tags::TagInputError::Name);
+    let raw = cesu8::to_java_cesu8(name);
+    let size = u16::try_from(raw.len()).context("NBT string too long")?;
+    let mut key = Vec::with_capacity(2 + raw.len());
+    key.extend(size.to_be_bytes());
+    key.extend_from_slice(&raw);
+    let bytes = replace_payload(input, start..payload.start, &key)?;
+    ensure!(
+        cesu8::from_java_cesu8(&bytes[start + 2..start + key.len()])? == name,
+        "renamed field did not round-trip"
+    );
+    Ok(bytes)
+}
+
 fn locate(
     input: &[u8],
     path: &[String],
     expected: Tag,
     count: Option<usize>,
 ) -> Result<Range<usize>> {
+    Ok(locate_named(input, path, expected, count)?.0)
+}
+
+fn locate_named(
+    input: &[u8],
+    path: &[String],
+    expected: Tag,
+    count: Option<usize>,
+) -> Result<(Range<usize>, Option<usize>)> {
     ensure!(path.len() <= 96, "tag nesting exceeds 96 levels");
     let (mut cursor, _) = Walk::new(input)?;
-    let target = Target {
+    let mut target = Target {
+        name_start: None,
         expected,
         count,
         size: input.len(),
@@ -95,17 +181,23 @@ fn locate(
         cursor.bytes.is_empty(),
         "unexpected data following NBT root"
     );
-    Ok(span)
+    Ok((span, target.name_start))
 }
 
 struct Target {
+    name_start: Option<usize>,
     expected: Tag,
     count: Option<usize>,
     size: usize,
 }
 
 impl Target {
-    fn locate(&self, cursor: &mut Walk<'_>, kind: Tag, path: &[String]) -> Result<Range<usize>> {
+    fn locate(
+        &mut self,
+        cursor: &mut Walk<'_>,
+        kind: Tag,
+        path: &[String],
+    ) -> Result<Range<usize>> {
         let Some((key, rest)) = path.split_first() else {
             ensure!(kind == self.expected, "tag type changed");
             // Array patches exclude the fixed count. A string replacement
@@ -134,9 +226,16 @@ impl Target {
                     if next == Tag::End {
                         return found.context("missing tag path");
                     }
+                    let name_start = self.size - cursor.bytes.len();
                     let name = cursor.string()?;
                     if cesu8::from_java_cesu8(name)? == key.as_str() {
-                        ensure!(found.is_none(), "duplicate tag on edit path");
+                        if found.is_some() {
+                            return Err(anyhow::Error::new(crate::tags::TagInputError::Lossy)
+                                .context("duplicate tag on edit path"));
+                        }
+                        if rest.is_empty() {
+                            self.name_start = Some(name_start);
+                        }
                         found = Some(self.locate(cursor, next, rest)?);
                     } else {
                         cursor.skip_value(next)?;

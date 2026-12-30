@@ -47,6 +47,23 @@ Changing an array element used to decode the whole NBT record again. The editor 
 
 The first four rows use a 131,072-word array in a generated 5 MiB record. Each launch times 16 pairs after warmup. The packed tests use two ranges of 512 five-bit fields in a 256-word array and 12 pairs per launch. Timings exclude drawing, fixture setup and verification of the saved copies. Peak working set includes setup, editing and verification. The medians show no consistent memory change. Set and fill went from 58.51 to 58.22 MiB, moves from 50.48 to 50.60 MiB and packed edits from 6.68 to 6.70 MiB.
 
+### Named fields in the same record
+
+The editor now writes the changed field directly into a new copy of the record. In [ten alternating pairs](testing.md#desktop-workflows) on Windows, all eight operations were faster in every pair. Both Rust builds used the same benchmark with desktop features enabled.
+
+| In-memory operation | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/9eb8d4a62c0b0094ecba770bcc82db9e5287a881) | Updated Rust |
+| --- | ---: | ---: |
+| Rename a field | 4.44 ms | 1.77 ms |
+| Remove a field | 4.45 ms | 1.75 ms |
+| Change a Long using typed input | 2.92 ms | 1.72 ms |
+| Change a Long using SNBT | 4.30 ms | 1.72 ms |
+| Grow a String using typed input | 2.96 ms | 1.75 ms |
+| Grow a String using SNBT | 4.44 ms | 1.76 ms |
+| Add a Long using typed input | 2.99 ms | 1.71 ms |
+| Add a Long using SNBT | 4.41 ms | 1.72 ms |
+
+Each launch took 16 samples per operation on a generated 5 MiB record. The table shows the median of the per-launch medians. The timer excludes setup, drawing, saving and reopening. Median peak working set for the entire test process, including setup and verification, fell from 58.58 to 55.20 MiB.
+
 ## Player locations and beds
 
 The [player benchmark](testing.md#filters-and-versioned-data) selects the union of player locations and personal spawn points on four generated 1.12.2 regions. Each run reads the same gzip files. Both Rust builds read the two positions together. The updated reader processes up to four groups of 32 files concurrently and reuses a gzip decoder within each group. Longer records still use the streaming decoder.

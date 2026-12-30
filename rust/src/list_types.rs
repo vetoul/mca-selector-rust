@@ -42,11 +42,6 @@ pub(crate) enum ListEdit<'p> {
         source: &'p [String],
         target: Vec<Destination>,
     },
-    Keys {
-        parent: &'p [String],
-        from: Vec<Vec<u8>>,
-        to: Vec<Vec<u8>>,
-    },
 }
 
 fn matches(path: &[Step<'_>], parent: &[String]) -> bool {
@@ -58,20 +53,6 @@ fn matches(path: &[Step<'_>], parent: &[String]) -> bool {
 }
 
 impl<'p> ListEdit<'p> {
-    pub(crate) fn keys(parent: &'p [String], from: &[&str], to: &[&str]) -> Self {
-        let encode = |names: &[&str]| {
-            names
-                .iter()
-                .map(|s| cesu8::to_java_cesu8(s).into_owned())
-                .collect()
-        };
-        Self::Keys {
-            parent,
-            from: encode(from),
-            to: encode(to),
-        }
-    }
-
     /// Keep only lists under source and place them under the new path.
     pub(crate) fn graft(source: &'p [String], root: &Value, path: &[String]) -> Result<Self> {
         Ok(Self::Graft {
@@ -149,19 +130,6 @@ impl<'p> ListEdit<'p> {
                 }
             }
             Self::Records(records, incoming) => return records.remap(path, *incoming),
-            Self::Keys { parent, from, to } if matches(path, parent) => {
-                if path[parent.len()..]
-                    .iter()
-                    .copied()
-                    .take(from.len())
-                    .eq(from.iter().map(|s| Step::Key(s)))
-                {
-                    path.splice(
-                        parent.len()..parent.len() + from.len(),
-                        to.iter().map(|s| Step::Key(s)),
-                    );
-                }
-            }
             Self::Entries { parent, from, edit } if matches(path, parent) => {
                 let Some(Step::Index(index)) = path.get_mut(parent.len()) else {
                     return true;

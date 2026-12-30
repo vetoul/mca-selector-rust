@@ -1,7 +1,7 @@
 //! Type-preserving input for the desktop editor. SNBT replacements continue
 //! to use Mutation::Set and can explicitly change a compound field's type.
 use super::*;
-use crate::nbt_wire::{replace_payload, same_tags, scalar_payload};
+use crate::nbt_wire::replace_scalar;
 use fastnbt::Tag;
 
 #[derive(Debug, Clone, Copy)]
@@ -105,19 +105,23 @@ impl Document {
                 return Ok(());
             }
             return self.modify(layer, |root| {
-                insert_child(container_mut(root, parent)?, parent, name, || Ok(value))
+                append_list(container_mut(root, parent)?, parent, value)
             });
         }
 
+        self.replace_scalar(layer, path, value)
+    }
+
+    pub(super) fn replace_scalar(
+        &mut self,
+        layer: &str,
+        path: &[String],
+        value: Value,
+    ) -> Result<()> {
         let layer = self.layer_mut(layer)?;
         let bytes = patch_scalar(layer.bytes(), path, &value)?;
-        let mut decoded = fastnbt::from_bytes::<Value>(&bytes)?;
-        ensure!(
-            same_tags(container_mut(&mut decoded, path)?, &value),
-            "edited scalar did not round-trip"
-        );
-        layer.bytes = super::history_bytes(bytes);
-        layer.value = Arc::new(decoded);
+        *container_mut(Arc::make_mut(&mut layer.value), path)? = value;
+        layer.bytes = history_bytes(bytes);
         Ok(())
     }
 }
@@ -126,12 +130,7 @@ impl Document {
 /// Keep the name, list headers, key order and every sibling byte untouched.
 fn patch_scalar(input: &[u8], path: &[String], value: &Value) -> Result<Vec<u8>> {
     let replace = |tag, payload: &[u8]| -> Result<Vec<u8>> {
-        let span = scalar_payload(input, path, tag)?;
-        ensure!(
-            tag == Tag::String || span.len() == payload.len(),
-            "numeric width changed"
-        );
-        replace_payload(input, span, payload)
+        replace_scalar(input, path, tag, payload, value)
     };
     match value {
         Value::Byte(v) => replace(Tag::Byte, &v.to_be_bytes()),

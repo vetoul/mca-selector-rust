@@ -413,6 +413,10 @@ On a tab with no record, **Paste root** (**Ctrl+V** or **Insert**) creates one f
 
 The tag clipboard stays inside the open editor and works across terrain, POI and entity tabs. It clears when you leave the editor. In a text field, shortcuts use the system clipboard as usual. Duplicate names get the first available number, such as `Items1`. An unnamed list or array item pasted into a compound gets the name `Unknown`. Lists with a declared type reject other types even when empty.
 
+Some nonstandard NBT records contain two fields with the same name in one compound. The editor shows only one of them. In v0.1.0, renaming or removing another field can discard a repeated entry. Keep a backup and check edited copies before using them.
+
+Builds after v0.1.0 preserve unrelated bytes when you rename, remove or add a named field, or change a scalar without changing its type. The editor blocks ambiguous edits and operations that would lose hidden entries. You can still copy an unambiguous field or the entire record.
+
 You can change several numeric array entries at once.
 
 1. Open a byte, int or long array. Click a row, then **Shift-click** another to select a range. **Ctrl-click** adds or removes individual rows. **Shift+↑** and **Shift+↓** extend a range across pages. With the table focused, **Ctrl+A** selects the entire array, including any spare packed fields.
