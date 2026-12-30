@@ -19,7 +19,7 @@ A native Windows map editor for **Minecraft Java Edition**. Find chunks on a ter
 
 [Build from source](docs/development.md) · [Benchmarks](docs/benchmarks.md) · [Testing](docs/testing.md)
 
-Each download includes guides for that version. [Report a bug](https://github.com/vetoul/mca-selector-rust/issues/new) with your Minecraft version, the steps to reproduce it, and what you expected to happen. Pull requests are welcome.
+Each download includes guides for that version. [Report a bug](https://github.com/vetoul/mca-selector-rust/issues/new?template=bug.yml) with steps to reproduce it. Pull requests are welcome.
 
 An independent Rust rewrite of [Querz’s MCA Selector](https://github.com/Querz/mcaselector), built with GPUI, wgpu, Rayon, SQLite and [conic-worldmap](https://github.com/conic-apps/conic-worldmap).
 [MIT license](LICENSE) · [Credits and third-party notices](docs/credits.md)

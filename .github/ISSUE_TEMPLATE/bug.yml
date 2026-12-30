@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a problem with the Rust version of MCA Selector.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please test on a copy and keep your original world untouched.
+        This report will be public. Remove personal paths, server addresses and private coordinates from screenshots or logs.
+  - type: input
+    id: app-version
+    attributes:
+      label: MCA Selector version
+      description: Press F1 in the editor or run mca-selector-cli.exe --version.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: minecraft
+    attributes:
+      label: Minecraft Java Edition version
+      description: Include any mods or data packs that affect the world. Leave blank for startup issues.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce the problem?
+      description: Include the exact filter or command if relevant. If it happens in the sample world, start there.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the error message if there was one. No world upload is needed.
+    validations:
+      required: true

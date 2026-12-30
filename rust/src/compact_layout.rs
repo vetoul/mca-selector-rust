@@ -183,11 +183,13 @@ fn help_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf
             window.draw(cx).clear(cx);
             let s = studio.read(cx);
             ensure!(s.sidebar == Sidebar::Help && !s.busy);
-            ensure!(
-                (tr(help::GESTURES) == help::GESTURES) == (index == 0),
-                "Missing gesture instructions for {}",
-                lang.code
-            );
+            for message in [help::GESTURES, help::REPORT_BUG, help::DISCLAIMER] {
+                ensure!(
+                    (tr(message) == message) == (index == 0),
+                    "Missing help text for {}: {message}",
+                    lang.code
+                );
+            }
             ensure!(matches!(s.updates, Updates::Idle));
             let scroll = s.panel_scroll(ScrollPanel::Help);
             let height = scroll.bounds().size.height;

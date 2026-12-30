@@ -3,6 +3,9 @@
 use super::*;
 
 const REPO: &str = "https://github.com/vetoul/mca-selector-rust";
+pub(super) const REPORT_BUG: &str = "Report a bug";
+pub(super) const DISCLAIMER: &str =
+    "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.";
 pub(super) const GESTURES: &str = "Pan with two fingers. Pinch or use the wheel to zoom.";
 
 #[cfg(windows)]
@@ -87,6 +90,13 @@ fn link(
         .child(title.into())
 }
 
+fn report_url(version: &str) -> String {
+    // The only dynamic field is a Cargo version. Preserve the '+' in build
+    // metadata when GitHub decodes form query parameters.
+    let version = version.replace('+', "%2B");
+    format!("{REPO}/issues/new?template=bug.yml&app-version={version}")
+}
+
 fn guide(name: &'static str, file: &'static str) -> impl IntoElement {
     link(file, tr(name), move |cx| {
         if let Some(path) = std::env::current_exe()
@@ -166,26 +176,54 @@ impl Studio {
         #[cfg(windows)]
         let card = card.child(self.version_check(cx));
 
-        let content = div().flex().flex_col().p_4().gap_2().text_size(px(13.))
+        let links = row()
+            .flex_wrap()
+            .gap_3()
+            .child(guide("User guide", "desktop.md"))
+            .child(guide("Credits", "credits.md"))
+            .child(link("repo", "GitHub ↗", |cx| cx.open_url(REPO)))
+            .child(link("report-bug", format!("{} ↗", tr(REPORT_BUG)), |cx| {
+                cx.open_url(&report_url(env!("CARGO_PKG_VERSION")))
+            }));
+        let content = div()
+            .flex()
+            .flex_col()
+            .p_4()
+            .gap_2()
+            .text_size(px(13.))
             .child(card)
-            .child(row().flex_wrap().gap_3().child(guide("User guide", "desktop.md"))
-                .child(guide("Credits", "credits.md"))
-                .child(link("repo", "GitHub ↗", |cx| cx.open_url(REPO))))
+            .child(links)
             .child(label("Shortcuts"))
             .child(div().text_color(rgb(MUTED)).child(tr(GESTURES)))
             .child(div().flex().flex_col().gap_1().children(
                 bindings(self.map.java_keys).into_iter().map(|(name, key)| {
-                    row().justify_between()
+                    row()
+                        .justify_between()
                         .child(div().flex_1().min_w_0().child(tr(name)))
-                        .child(div().flex_none().text_size(px(12.)).px_2().py(px(2.))
-                            .rounded(px(4.)).bg(rgb(EDGE)).child(key))
-                })
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .px_2()
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(rgb(EDGE))
+                                .child(key),
+                        )
+                }),
             ))
-            .child(div().mt_1().pt_2().border_t_1().border_color(rgb(EDGE))
-                .text_color(rgb(MUTED)).text_size(px(11.))
-                .child("MIT  ·  © 2026 MCA Selector Rust contributors")
-                .child(div().child("Querz / MCA Selector  ·  conic-worldmap"))
-                .child(div().mt_1().child("Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.")));
+            .child(
+                div()
+                    .mt_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(EDGE))
+                    .text_color(rgb(MUTED))
+                    .text_size(px(11.))
+                    .child("MIT  ·  © 2026 MCA Selector Rust contributors")
+                    .child(div().child("Querz / MCA Selector  ·  conic-worldmap"))
+                    .child(div().mt_1().child(tr(DISCLAIMER))),
+            );
         self.titled_panel(ScrollPanel::Help, "About", Action::Help, content, cx)
     }
 }
@@ -193,6 +231,18 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_report_includes_only_the_form_and_version() {
+        for (version, field) in [("0.1.0", "0.1.0"), ("0.1.0+dev", "0.1.0%2Bdev")] {
+            assert_eq!(
+                report_url(version),
+                format!(
+                    "https://github.com/vetoul/mca-selector-rust/issues/new?template=bug.yml&app-version={field}"
+                )
+            );
+        }
+    }
 
     #[test]
     fn help_keeps_shortcuts_in_sync_with_key_preference() {
