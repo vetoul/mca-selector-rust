@@ -32,6 +32,9 @@ mod coordinates;
 mod dimension_picker;
 #[path = "draft_text.rs"]
 mod draft_text;
+#[cfg(all(windows, test))]
+#[path = "file_workflows.rs"]
+mod file_workflows;
 use draft_text::DraftText;
 #[path = "error_details.rs"]
 mod error_details;

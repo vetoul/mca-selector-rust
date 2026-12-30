@@ -66,7 +66,7 @@ if sys.platform == "win32":
     owner = api(user, "GetWindowThreadProcessId", win.DWORD, win.HWND, ct.POINTER(win.DWORD))
     caption = api(user, "GetWindowTextW", ct.c_int, win.HWND, win.LPWSTR, ct.c_int)
     post = api(user, "PostMessageW", win.BOOL, win.HWND, win.UINT, win.WPARAM, win.LPARAM)
-    ping = api(user, "SendMessageTimeoutW", ct.c_ssize_t, win.HWND, win.UINT, win.WPARAM,
+    send_timeout = api(user, "SendMessageTimeoutW", ct.c_ssize_t, win.HWND, win.UINT, win.WPARAM,
                win.LPARAM, win.UINT, win.UINT, ct.POINTER(ct.c_size_t))
     scan_code = api(user, "MapVirtualKeyW", win.UINT, win.UINT, win.UINT)
     create_process = api(kernel, "CreateProcessW", win.BOOL, win.LPCWSTR, win.LPWSTR,
@@ -154,7 +154,7 @@ class Editor:
         if not self.owns(window):
             return "editor window changed"
         # WM_NULL with SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, only on failure.
-        if not ping(window, 0, 0, 0, 0x22, 500, None):
+        if not send_timeout(window, 0, 0, 0, 0x22, 500, None):
             return "editor did not answer WM_NULL"
         return "editor answered WM_NULL"
 
