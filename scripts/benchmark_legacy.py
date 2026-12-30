@@ -14,6 +14,7 @@ SEARCHES = (
     ("stone", ALL),
     ("diamond_block", b""),
     ('"stone,lilac"', ALL),
+    ('"stone,granite,diorite,andesite"', ALL),
 )
 
 

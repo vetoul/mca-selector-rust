@@ -66,7 +66,7 @@ struct Storage<'a> {
 }
 
 /// Only the block predicates determine how much of a numeric palette to read.
-/// Biomes and entity lists can still be requested alongside a single block.
+/// Biomes and entity lists can still be requested alongside block searches.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Projection {
     blocks: Option<Blocks>,
@@ -76,7 +76,7 @@ pub(super) struct Projection {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Blocks {
     All,
-    Single { id: u8, metadata: u16 },
+    Selected(legacy::Membership),
 }
 
 impl Projection {
@@ -86,26 +86,17 @@ impl Projection {
 
     pub(super) fn require_blocks(&mut self, op: super::Op, names: &[String]) {
         use super::Op;
-        // A second predicate can depend on a different state, even across
-        // separate OR branches. Never let a later test narrow the search.
-        let search = if self.blocks.is_none()
-            && matches!(op, Op::All | Op::Any | Op::None)
-            && let [name] = names
-            && name.starts_with("minecraft:")
-            && !legacy::tiles::needs_record(name)
-            && let [first, rest @ ..] = legacy::variants(name)
-            && let Ok(id) = u8::try_from(first >> 4)
-            && !legacy::tiles::relevant(first >> 4)
-            && rest.iter().all(|state| state >> 4 == first >> 4)
+        // Collect every predicate, including separate OR branches. Once
+        // full coverage is needed, later tests cannot narrow the search.
+        let blocks = self
+            .blocks
+            .get_or_insert(Blocks::Selected(Default::default()));
+        if let Blocks::Selected(wanted) = blocks
+            && (!matches!(op, Op::All | Op::Any | Op::None)
+                || !names.iter().all(|name| wanted.add(name)))
         {
-            let metadata = rest
-                .iter()
-                .fold(1 << (first & 15), |bits, state| bits | (1 << (state & 15)));
-            Blocks::Single { id, metadata }
-        } else {
-            Blocks::All
-        };
-        self.blocks = Some(search);
+            *blocks = Blocks::All;
+        }
     }
 }
 
@@ -207,8 +198,8 @@ impl<'a> Palettes<'a> {
             for (y, data) in numeric {
                 // Validate every section and the tile index above, even
                 // if the requested block occurs in the first section.
-                if let Some(Blocks::Single { id, metadata }) = projection.blocks {
-                    if palette.find_state(&data, y, &edges, id, metadata) {
+                if let Some(Blocks::Selected(wanted)) = &projection.blocks {
+                    if palette.find_states(&data, y, &edges, &tiles, wanted) {
                         break;
                     }
                 } else {
@@ -366,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn only_one_block_membership_test_can_use_a_partial_palette() -> anyhow::Result<()> {
+    fn partial_palettes_require_bounded_membership_tests() -> anyhow::Result<()> {
         for text in [
             "Palette contains stone",
             "Palette !contains granite",
@@ -375,6 +366,11 @@ mod tests {
             "!(Palette intersects granite)",
             "!(Palette !intersects stone)",
             "Palette contains stone AND #TileEntities > 0",
+            "Palette intersects redstone_torch",
+            "Palette intersects \"stone,grass_block\"",
+            "Palette contains granite OR Palette contains stone",
+            "!(Palette !intersects granite AND Palette contains stone)",
+            "Palette contains granite AND !(Palette contains dirt OR Palette contains stone)",
             "xPos < 4 OR !(Palette contains granite AND Entities contains pig)",
         ] {
             for query in [
@@ -383,24 +379,19 @@ mod tests {
                 format!("Biome contains plains OR !({text})"),
             ] {
                 let plan = Query::parse(&query)?.needs.palettes;
-                assert!(
-                    matches!(plan.blocks, Some(Blocks::Single { id: 1, .. })),
-                    "{query}"
-                );
+                assert!(matches!(plan.blocks, Some(Blocks::Selected(_))), "{query}");
                 assert_eq!(plan.biomes, query.contains("Biome"), "{query}");
             }
         }
         for text in [
             "Palette = stone",
             "Palette != stone",
-            "Palette contains \"stone,grass_block\"",
-            "Palette contains redstone_torch",
             "Palette contains flower_pot",
             "Palette contains skull",
-            "Palette contains granite OR Palette contains stone",
-            "!(Palette !intersects granite AND Palette contains stone)",
             "Palette = dirt OR Palette contains stone",
-            "Palette contains granite AND !(Palette contains dirt OR Palette contains stone)",
+            "Palette contains granite AND Palette = dirt",
+            "Palette contains \"stone,granite,dirt,gold_block,iron_ore\"",
+            "Palette contains stone AND Palette contains skull",
         ] {
             assert_eq!(Query::parse(text)?.needs.palettes, BLOCKS, "{text}");
             let mixed = format!("({text}) AND Biome contains forest");
@@ -544,7 +535,7 @@ mod tests {
         ] {
             let query = Query::parse(&format!("Palette contains {name}"))?;
             let projection = query.needs.palettes;
-            assert!(matches!(projection.blocks, Some(Blocks::Single { .. })));
+            assert!(matches!(projection.blocks, Some(Blocks::Selected(_))));
             for n in [1, 2, 7, 8, 9, 10, 4095, 4096] {
                 for (wanted, extended) in
                     [(false, false), (true, false), (false, true), (true, true)]
@@ -586,6 +577,68 @@ mod tests {
     }
 
     #[test]
+    fn membership_across_sections_matches_the_complete_palette() -> anyhow::Result<()> {
+        // High IDs before low ones, two variants sharing an ID, and a
+        // second section in reverse Y order. Exercise both metadata nibbles.
+        let targets = [
+            ("black_concrete", 251u8 as i8, 15),
+            ("stone", 1, 0),
+            ("granite", 1, 1),
+            ("gold_block", 41, 0),
+        ];
+        let queries = [
+            r#"Palette contains "black_concrete,stone,granite,gold_block""#,
+            r#"Palette !intersects "stone,black_concrete" OR !(Palette contains granite AND Palette contains gold_block)"#,
+        ];
+        for text in queries {
+            let plan = Query::parse(text)?.needs.palettes;
+            assert!(matches!(plan.blocks, Some(Blocks::Selected(_))));
+            for mask in 0..16 {
+                for extended in [false, true] {
+                    let row = |y: usize| {
+                        let mut ids = vec![0i8; 4096];
+                        let mut meta = vec![0i8; 2048];
+                        let mut high = vec![0i8; 2048];
+                        for (n, &(_, id, variant)) in targets.iter().enumerate() {
+                            if n / 2 != y {
+                                continue;
+                            }
+                            if extended {
+                                // Earlier occurrences have matching low bytes
+                                // and metadata but are outside vanilla's IDs.
+                                ids[n] = id;
+                                legacy::put_nibble(&mut meta, n, variant);
+                                legacy::put_nibble(&mut high, n, 1);
+                            }
+                            if mask & (1 << n) != 0 {
+                                ids[4092 + n] = id;
+                                legacy::put_nibble(&mut meta, 4092 + n, variant);
+                            }
+                        }
+                        nbt!({"Y": y as i8, "Blocks": ByteArray::new(ids),
+                            "Data":ByteArray::new(meta), "Add":ByteArray::new(high)})
+                    };
+                    let bytes = fastnbt::to_bytes(&nbt!({"Level":{"Sections":[row(1),row(0)]}}))?;
+                    for projection in [plan, BLOCKS] {
+                        let p = Palettes::read(&bytes, projection, Lists::Skip)
+                            .unwrap()
+                            .numeric
+                            .unwrap();
+                        for (n, (name, _, _)) in targets.iter().enumerate() {
+                            assert_eq!(
+                                p.contains_name(name),
+                                mask & (1 << n) != 0,
+                                "{text}, {name}, {mask}, {extended}, {projection:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn early_match_checks_later_sections_and_skips_modded_ids() -> anyhow::Result<()> {
         let query = Query::parse("Palette contains stone")?;
         let search = query.needs.palettes;
@@ -599,6 +652,11 @@ mod tests {
             Palettes::read(&bytes, search, Lists::Skip).map(|p| p.numeric.unwrap())
         };
         let stone = section(0, 1, 4096, 0);
+        let both = Query::parse("Palette contains stone AND Palette contains grass_block")?;
+        let invalid = fastnbt::to_bytes(&nbt!({"Level":{"Sections":[
+            stone.clone(), section(1, 2, 4096, 0), section(2, 3, 4095, 0)
+        ]}}))?;
+        assert!(Palettes::read(&invalid, both.needs.palettes, Lists::Skip).is_none());
         let extra = section(2, 1, 4096, 0x11);
         assert!(read(vec![stone.clone(), section(1, 2, 4095, 0)]).is_none());
         assert!(!read(vec![extra.clone()]).unwrap().contains_name("stone"));

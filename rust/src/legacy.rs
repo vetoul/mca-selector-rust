@@ -432,6 +432,12 @@ impl<'a> Section<'a> {
     // The first occurrence had the wrong variant. Search only this ID
     // instead of building the entire palette for a single membership test.
     fn find_metadata(&self, start: usize, id: u8, wanted: u16) -> Option<u16> {
+        // Entire stone sections commonly use only metadata zero. A
+        // nonzero variant cannot occur anywhere in this case, even if
+        // every block has the requested ID.
+        if wanted & 1 == 0 && self.data == [0; 2048] {
+            return None;
+        }
         let groups = self.blocks.as_chunks::<8>().0;
         let metadata = self.data.as_chunks::<4>().0;
         let mut previous = None;
@@ -532,6 +538,48 @@ impl PlantEdges {
     }
 }
 
+/// A match on any of these metadata values is enough for this name.
+/// Two names may share an ID but require different metadata.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Probe {
+    id: u8,
+    metadata: u16,
+}
+
+/// Bound the number of searches per section. Longer lists are better
+/// served by one complete scan. An empty metadata mask ends the list.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Membership([Probe; 4]);
+
+impl Membership {
+    pub(crate) fn add(&mut self, name: &str) -> bool {
+        let states = variants(name);
+        if !name.starts_with("minecraft:") || states.is_empty() || tiles::needs_record(name) {
+            return false;
+        }
+        // A name such as redstone_torch can cover more than one ID.
+        for group in states.chunk_by(|a, b| a >> 4 == b >> 4) {
+            let id = group[0] >> 4;
+            if tiles::relevant(id) || id > u16::from(u8::MAX) {
+                return false;
+            }
+            let probe = Probe {
+                id: id as u8,
+                metadata: group
+                    .iter()
+                    .fold(0, |mask, state| mask | (1 << (state & 15))),
+            };
+            if !self.0.contains(&probe) {
+                let Some(slot) = self.0.iter_mut().find(|p| p.metadata == 0) else {
+                    return false;
+                };
+                *slot = probe;
+            }
+        }
+        true
+    }
+}
+
 /// One 16-bit metadata mask per numeric ID. Ordinary worlds need just
 /// 512 bytes. Allocate space for the additional ID bits only on demand.
 #[derive(Default)]
@@ -598,36 +646,54 @@ impl Palette {
         })
     }
 
-    /// A single block membership test needs only one matching state.
-    /// The caller has already excluded IDs resolved by a block entity.
-    pub(crate) fn find_state(
+    /// Keep matching states across sections. Only stop when every group
+    /// has a hit, including groups requested by separate OR branches.
+    pub(crate) fn find_states(
         &mut self,
         data: &Section<'_>,
         y: Option<i32>,
         edges: &PlantEdges,
-        id: u8,
-        metadata: u16,
+        tiles: &Tiles,
+        wanted: &Membership,
     ) -> bool {
-        let Some(i) = memchr::memchr(id, bytemuck::cast_slice(data.blocks)) else {
-            return false;
-        };
-        let state = edges.resolve(data, y, i, data.state(i));
-        let bit = 1 << (state & 15);
-        let hit = if state >> 4 == u16::from(id) && metadata & bit != 0 {
-            bit
-        } else if data.add.is_some() || id == PLANT_ID {
-            // High bits and plant neighbors can distinguish identical groups.
-            self.extend(data, y, edges, &Tiles::default());
-            return self.by_id[usize::from(id)] & metadata != 0;
-        } else {
-            let Some(bit) = data.find_metadata(i, id, metadata) else {
-                return false;
+        let mut complete = true;
+        for &Probe { id, metadata } in &wanted.0 {
+            if metadata == 0 {
+                break;
+            }
+            let index = usize::from(id);
+            if self
+                .by_id
+                .get(index)
+                .is_some_and(|bits| bits & metadata != 0)
+            {
+                continue;
+            }
+            let Some(i) = memchr::memchr(id, bytemuck::cast_slice(data.blocks)) else {
+                complete = false;
+                continue;
             };
-            bit
-        };
-        self.by_id.resize(usize::from(id) + 1, 0);
-        self.by_id[usize::from(id)] = hit;
-        true
+            let state = edges.resolve(data, y, i, data.state(i));
+            let bit = 1 << (state & 15);
+            let hit = if state >> 4 == u16::from(id) && metadata & bit != 0 {
+                bit
+            } else if data.add.is_some() || id == PLANT_ID {
+                // High bits and plant neighbors can distinguish identical
+                // groups. Scan the section once for all remaining probes.
+                self.extend(data, y, edges, tiles);
+                return false;
+            } else if let Some(bit) = data.find_metadata(i, id, metadata) {
+                bit
+            } else {
+                complete = false;
+                continue;
+            };
+            if index >= self.by_id.len() {
+                self.by_id.resize(index + 1, 0);
+            }
+            self.by_id[index] |= hit;
+        }
+        complete
     }
 
     pub fn extend(

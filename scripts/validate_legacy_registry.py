@@ -43,6 +43,19 @@ def registry(path):
 
 
 def check_filters(root, cmd, names, states, registry):
+    # Exercise short membership queries separately from the full-palette
+    # paths below. Keep adjacent metadata variants together in registry order.
+    # Unnamed metadata in the historical-name test remains a negative control.
+    present = list(dict.fromkeys(registry[state] for state in states if registry[state] is not None))
+    for start in range(0, len(present), 4):
+        group = present[start:start + 4]
+        expected = {i for i, state in enumerate(states) if registry[state] in group}
+        out = root / f"short-{start}.csv"
+        query = 'Palette intersects "' + ",".join(group) + '"'
+        run(*cmd, "-m", "select", "-q", query, "-o", out)
+        actual = rows(out)
+        assert actual == expected, (group, sorted(actual ^ expected)[:20])
+
     # Give each name a unique bit pattern. Checking both halves of every
     # split catches extra matches as well as missed ones, without launching
     # a new process for each name. Modded controls must never match.

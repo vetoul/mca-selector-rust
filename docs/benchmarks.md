@@ -196,7 +196,7 @@ In a separate rotation with the two Rust builds above and [an earlier build](htt
 
 ### Combined searches on Minecraft 1.12 terrain
 
-With one block membership test, a combined search can stop collecting block IDs after the first match. Multiple block tests, exact palettes and blocks identified by block entities still use the complete palette.
+The editor can stop searching a chunk after it finds a match for each requested group of numeric block states. It tracks up to four groups, including names with the same ID and different metadata, such as stone and granite. Exact palette comparisons, longer searches and names that need a block entity still use the complete palette.
 
 These filters ran on 4,096 copies of the [FastAnvil 1.12 chunk](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.12.chunk). Each editor read the same four generated regions with one worker and one writer. The table shows median Windows times including startup. After a warmup, six runs covered all launch orders. Java used JDK 24 and a 1 GiB heap limit. All output coordinates matched and the input hashes stayed unchanged.
 
@@ -207,6 +207,23 @@ These filters ran on 4,096 copies of the [FastAnvil 1.12 chunk](https://github.c
 | `Palette contains "iron_ore" AND #TileEntities = 0` | 4,096 | 165 ms | 95 ms | 1,025 ms |
 
 Median peak working set was about 13.5 MiB for both Rust builds and 372–393 MiB for Java. The repeated chunk gives either all matches or none. For a mixed result, run `python scripts/benchmark_biome_filters.py $previous $current $jar --blocks --side 2 --csv results.csv`. Its `legacy-combined` case checks all 512 expected matches for forest and gold across 4,096 generated chunks.
+
+### Searching for several numeric blocks
+
+On a generated 1.12 world with 4,096 chunks, the three multi-block queries took 22–24% less time than in the [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/5b4fc8969ed10f47e809f3f9b7bfca611e2c6b86). The single-block control changed by less than 1%. All three programs selected exactly the expected coordinates and the input hashes stayed unchanged.
+
+| Query | Matches | Previous Rust | Updated Rust | Java 2.9 |
+| --- | ---: | ---: | ---: | ---: |
+| Gold block | 1,024 | 61.3 ms | 61.1 ms | 1,191.5 ms |
+| Stone and gold block | 1,024 | 79.3 ms | 60.9 ms | 1,344.8 ms |
+| Stone and granite | 2,048 | 80.1 ms | 61.0 ms | 1,612.4 ms |
+| Granite or gold block | 2,560 | 84.7 ms | 65.8 ms | 1,738.0 ms |
+
+These are Windows CLI medians including startup. Each program used one worker and one writer on the same four logical processors. We ran one warmup and six timed rounds covering every launch order. Median peak working set ranged from 14.1 to 14.4 MiB across both Rust builds and 422 to 488 MiB for Java on JDK 24 with a 1 GiB heap limit.
+
+The fixture contains mostly stone. One granite block in section 13 marks even X coordinates. A gold block in section 14 marks every fourth Z coordinate. To repeat the test, run `python scripts/benchmark_biome_filters.py $previous $current $jar --legacy-membership --side 2 --csv results.csv`.
+
+On the repeated FastAnvil sample above, stone and lilac went from 156.8 to 84.6 ms. Stone, granite, diorite and andesite went from 156.2 to 84.5 ms. Both searches finished sooner in every one of 24 alternating pairs. The single-name controls for stone and lilac changed by less than 1%. Use `python scripts/benchmark_legacy.py $previous $current target/bench-legacy --runs 24` with the [generated sample](#reproduce-the-cli-benchmarks).
 
 ## Finding fully generated chunks after an activity search
 
