@@ -16,11 +16,20 @@ enum Layout {
 
 /// Clearing a modern section leaves its biome grid and any extension tags
 /// in place. Only the packed block indices and their palette are replaced.
-pub(crate) fn clear_blocks(section: &mut Tags, version: i64) -> Result<()> {
+pub(crate) fn clear_blocks(section: &mut Tags, version: i64) -> Result<bool> {
     ensure!(
         matches!(Layout::storage(section)?, None | Some(Layout::Nested)),
         "cannot clear mixed block storage"
     );
+    // Lighting rows and extension-only records have no blocks to clear.
+    if !crate::heights::has_terrain(section) {
+        return Ok(false);
+    }
+    write_air(section, version)?;
+    Ok(true)
+}
+
+fn write_air(section: &mut Tags, version: i64) -> Result<()> {
     let states = section
         .entry("block_states".into())
         .or_insert_with(|| Value::Compound(Tags::new()));
@@ -77,7 +86,7 @@ impl Layout {
                 tags.insert("Palette".into(), nbt!([{"Name":"minecraft:air"}]));
             }
             Self::Nested => {
-                clear_blocks(tags, version)?;
+                write_air(tags, version)?;
                 // Retain either stored grid. Only supply a default when this
                 // section has no biome data for the active generation stage.
                 if !tags.contains_key("biomes") {

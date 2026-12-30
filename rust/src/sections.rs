@@ -1,6 +1,6 @@
 //! Inclusive vertical section ranges and the records tied to each section.
 use crate::{
-    heights::Span,
+    heights::{SavedSections, Span, has_terrain},
     nbt_wire::{Records, SectionEdits},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -195,6 +195,34 @@ impl Sections {
         }
         Ok(Self { ranges, shift })
     }
+    /// Limit an open or overlapping source range before shifting it. The same
+    /// restriction applies to the overwritten terrain, actors, POIs and starts.
+    pub(crate) fn clipped(&self, valid: std::ops::Range<i32>) -> Result<Option<Self>> {
+        if self
+            .ranges
+            .iter()
+            .all(|&(lo, hi)| lo >= valid.start && hi < valid.end)
+        {
+            return Ok(None);
+        }
+        let ranges: Vec<_> = self
+            .ranges
+            .iter()
+            .map(|&(lo, hi)| (lo.max(valid.start), hi.min(valid.end - 1)))
+            .filter(|(lo, hi)| lo <= hi)
+            .collect();
+        ensure!(
+            !ranges.is_empty(),
+            "no selected source sections inside the saved build range {}..={}",
+            valid.start,
+            valid.end - 1
+        );
+        Ok(Some(Self {
+            ranges,
+            shift: self.shift,
+        }))
+    }
+
     pub fn all(&self) -> bool {
         self.ranges.contains(&(i32::MIN, i32::MAX))
     }
@@ -278,6 +306,11 @@ impl Sections {
         } else {
             None
         };
+        let build = if layer == "region" && role == Role::Source && span.version >= 2834 {
+            SavedSections::read(t)?.range()
+        } else {
+            None
+        };
         for &name in LISTS {
             let Some(value) = t.get_mut(name) else {
                 continue;
@@ -296,27 +329,39 @@ impl Sections {
             for (old, mut entry) in std::mem::take(items).into_iter().enumerate() {
                 let y = index(&entry, name)?;
                 let keep = self.included(y, role);
-                if !keep {
-                    changed = true;
-                    // Per-section biomes predate the move from Level.Sections
-                    // to root sections. Only an explicit clear preserves them.
-                    let nested = name == "sections"
-                        || (name == "Sections"
-                            && matches!(&entry,
-                            Value::Compound(tags) if tags.contains_key("block_states")
-                                || tags.contains_key("biomes") || tags.contains_key("noise_biomes")));
-                    if role != Role::Clear || !nested {
-                        continue;
-                    }
-                }
                 if matches!(name, "sections" | "Sections") {
+                    let Value::Compound(section) = &mut entry else {
+                        bail!("invalid section")
+                    };
+                    if !keep {
+                        // Per-section biomes predate the move out of Level.Sections.
+                        // A lighting row has no blocks to clear. Keep its position
+                        // and extensions without creating air outside the world.
+                        let modern =
+                            name == "sections" || span.version >= 2834 || has_terrain(section);
+                        if role != Role::Clear || !modern {
+                            changed = true;
+                            continue;
+                        }
+                        changed |= crate::blocks::clear_blocks(section, span.version)?;
+                    }
                     ensure!(
                         moves.len() == 1 || seen.insert(y),
                         "duplicate terrain section {y}"
                     );
-                    let Value::Compound(section) = &mut entry else {
-                        bail!("invalid section")
-                    };
+                    if let Some(range) = &build {
+                        let target = y.checked_add(dy).context("section overflow")?;
+                        if !range.contains(&target) || !range.contains(&y) {
+                            if crate::heights::light_marker(section) {
+                                continue;
+                            }
+                            bail!(
+                                "section {y} shifted to {target} outside saved build range {}..={}",
+                                range.start,
+                                range.end - 1
+                            );
+                        }
+                    }
                     if let Some(limits) = &legacy_limits
                         && !limits.contains(&y.checked_add(dy).context("section overflow")?)
                     {
@@ -334,9 +379,17 @@ impl Sections {
                             )?),
                         );
                     }
-                    if !keep {
-                        crate::blocks::clear_blocks(section, span.version)?;
-                    }
+                } else if !keep {
+                    changed = true;
+                    continue;
+                } else if let Some(range) = &build
+                    && !matches!(name, "Entities" | "entities")
+                {
+                    let target = y.checked_add(dy).context("section overflow")?;
+                    ensure!(
+                        range.contains(&target),
+                        "{name} shifted outside saved build range"
+                    );
                 }
                 moves[old] = Some(items.len() as u32);
                 items.push(entry);
@@ -435,8 +488,24 @@ impl Sections {
             }
             return Ok(());
         }
+        let destination_range = if layer == "region" && span.version >= 2834 {
+            SavedSections::read(d)?.range()
+        } else {
+            None
+        };
         for &name in LISTS {
             if let Some(Value::List(mut entries)) = s.remove(name) {
+                if let Some(range) = &destination_range
+                    && !matches!(name, "Entities" | "entities")
+                {
+                    for entry in &entries {
+                        let y = index(entry, name)?;
+                        ensure!(
+                            range.contains(&y),
+                            "incoming {name} section {y} outside destination build range"
+                        );
+                    }
+                }
                 let target = d.entry(name.into()).or_insert_with(|| Value::List(vec![]));
                 // retain validated all destination tags, including the
                 // empty Level.Entities placeholder.

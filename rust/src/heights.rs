@@ -435,6 +435,18 @@ pub(crate) struct SavedSections {
 }
 
 impl SavedSections {
+    pub(crate) fn checked_range(min: i32, layers: usize) -> Result<std::ops::Range<i32>> {
+        ensure!(
+            i8::try_from(min).is_ok() && (1..=256).contains(&layers) && min + layers as i32 <= 128,
+            "build height outside section range"
+        );
+        Ok(min..min + layers as i32)
+    }
+
+    pub(crate) fn range(self) -> Option<std::ops::Range<i32>> {
+        Some(self.min?..self.end?)
+    }
+
     pub(crate) fn read(body: &Tags) -> Result<Self> {
         let min = match body.get("yPos") {
             Some(value) => {
@@ -455,9 +467,7 @@ impl SavedSections {
                 rows.len() <= 256 && rows.iter().all(|row| matches!(row, Value::List(_))),
                 "invalid PostProcessing"
             );
-            let end = min + rows.len() as i32;
-            ensure!(end <= 128, "build height outside section range");
-            Some(end)
+            Some(Self::checked_range(min, rows.len())?.end)
         } else {
             None
         };

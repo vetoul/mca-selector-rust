@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import zipfile
 
@@ -254,7 +255,69 @@ def check_dimensions(exe, command, root):
     print("Minecraft reopened the original and copied sites in all three dimensions.")
 
 
-def check_lighting_borders(exe, command, root):
+def check_section_borders(exe, command, root, src, selection):
+    original = (src / REGION).read_bytes()
+    before = list(records(src / REGION))
+
+    def edited(folder):
+        after = list(records(folder / REGION))
+        assert after[0][:2] == before[0][:2] and after[1:] == before[1:]
+        assert (src / REGION).read_bytes() == original
+        return parse(after[0][2])
+
+    # Clearing only light must leave even the compressed chunk untouched.
+    for end, scope in [("low", ":-5"), ("high", "20:")]:
+        dst = root / end
+        run(exe, "-m", "change", "-w", src, "-s", selection, "-o", dst,
+            "--fields", f"DeleteSections={scope}")
+        assert list(records(dst / REGION)) == before
+
+    cleared = root / "cleared"
+    run(exe, "-m", "change", "-w", src, "-s", selection, "-o", cleared,
+        "--fields", "DeleteSections=:,ForceBlend=1")
+    empty = edited(cleared)
+    assert empty["blending_data"] == n.Compound(min_section=n.Int(-4), max_section=n.Int(20))
+    rows = {int(s["Y"]): s for s in empty["sections"]}
+    assert set(rows) == set(range(-5, 21))
+    for y in (-5, 20):
+        assert set(rows[y]) == {"Y"}
+    for y in range(-4, 20):
+        assert list(rows[y]["biomes"]["palette"]) == ["minecraft:desert"]
+        assert rows[y]["block_states"] == n.Compound(palette=n.List([n.Compound({"": n.String("minecraft:air")})]))
+    simulate(command, root / "reload-cleared", "cleared", cleared / REGION)
+
+    def paste(base, dst, scope, shift):
+        return [exe, "-m", "import", "-w", base, "--source-world", src,
+                "--source-selection", selection, "--sections=" + scope, "--y-offset", str(shift),
+                "--overwrite", "-o", dst]
+
+    # Preserve the original edge when moving the last section back into the world.
+    top, both = root / "top", root / "both"
+    run(*paste(src, top, "19:", -1))
+    top_bytes = (top / REGION).read_bytes()
+    run(*paste(top, both, ":-4", 1))
+    assert (top / REGION).read_bytes() == top_bytes
+    copied = edited(both)
+    sections = {int(s["Y"]): s for s in copied["sections"]}
+    for row in parse(before[0][2])["sections"]:
+        y = int(row["Y"])
+        if y in (-4, 19):
+            for pos in (y, y + (1 if y < 0 else -1)):
+                for key in ("block_states", "biomes"):
+                    assert canonical(sections[pos][key]) == canonical(row[key])
+    simulate(command, root / "reload-copied", "pasted", both / REGION)
+
+    for i, (scope, shift) in enumerate([("19", 1), ("-4", -1), ("20", -1), ("-5", 1), (":", 1)]):
+        dst = root / f"invalid-{i}"
+        result = subprocess.run(paste(src, dst, scope, shift), capture_output=True, timeout=90)
+        assert result.returncode and b"saved build range" in result.stderr, result.stderr[-400:]
+        assert not dst.exists()
+        assert (src / REGION).read_bytes() == original
+    print(f"Minecraft verified cleared and copied borders. Five unsafe pastes rejected, "
+          f"all {len(before) - 1} neighboring records and the source preserved.")
+
+
+def check_lighting_borders(exe, command, root, *, sections_only=False):
     capture = simulate(command, root / "capture", "borders")
     original = capture.read_bytes()
     src, dst = root / "source", root / "edited"
@@ -262,6 +325,8 @@ def check_lighting_borders(exe, command, root):
     shutil.copyfile(capture, src / REGION)
     selection = root / "center.csv"
     selection.write_text("0;0;0;0\n", encoding="ascii")
+    if sections_only:
+        return check_section_borders(exe, command, root, src, selection)
     in_place = exe.suffix.lower() == ".jar"
     if in_place:
         shutil.copytree(src, dst)
@@ -384,6 +449,8 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--dimensions", action="store_true",
                        help="Also test chest edits and shifted imports across three dimensions in a disposable save")
+    group.add_argument("--section-borders", action="store_true",
+                       help="Test vertical pastes and section clears at both build limits")
     group.add_argument("--light-borders", action="store_true",
                        help="Only test forced biome changes with glowstone at both build limits")
     group.add_argument("--blending", action="store_true",
@@ -394,8 +461,9 @@ def main():
     command = [args.java, "-Xmx2g", "-Djava.awt.headless=true", "-cp",
                classpath(args.minecraft, "26.4.1"), Path(__file__).resolve().with_name("ControlTickCheck.java")]
     with tempfile.TemporaryDirectory(prefix="mca-control-ticks-") as directory:
-        if args.light_borders:
-            return check_lighting_borders(args.exe.resolve(), command, Path(directory))
+        if args.light_borders or args.section_borders:
+            return check_lighting_borders(args.exe.resolve(), command, Path(directory),
+                                          sections_only=args.section_borders)
         if args.blending:
             client = args.minecraft / "versions/26.4.1/26.4.1.jar"
             return check_blending(args.exe.resolve(), command, Path(directory), client)

@@ -79,6 +79,7 @@ impl Transfer<'_> {
         // Fold results into the final index a region at a time. The total
         // scratch storage depends on the worker count, not the world size.
         let targets = &self.targets;
+        let structures = &self.structures;
         let output = Mutex::new(&mut self.copies);
         from.regions
             .par_iter()
@@ -120,13 +121,29 @@ impl Transfer<'_> {
                                 standalone.set(i, true);
                             }
                         }
+                        if entities.is_empty() {
+                            continue;
+                        }
+                        // When the paste overlaps its own source, two chunks can
+                        // contribute different height limits to the same position.
+                        let slices = sections.map(|slice| {
+                            let coord = r.chunk(i);
+                            let at = |source| {
+                                structures
+                                    .as_ref()
+                                    .map_or(slice, |plan| plan.for_source(source, slice))
+                            };
+                            let incoming = (!retained && overwritten.contains(i))
+                                .then(|| at((coord.0 - offset.0, coord.1 - offset.1)));
+                            (at(coord), incoming)
+                        });
                         for actor in &entities {
-                            if let Some(slice) = sections {
+                            if let Some((source, incoming)) = slices {
                                 let y = sections::index(actor, "Entities")?;
-                                if !slice.contains(y)
-                                    || (!retained
-                                        && overwritten.contains(i)
-                                        && slice.contains(y.saturating_sub(slice.shift)))
+                                if !source.contains(y)
+                                    || incoming.is_some_and(|slice| {
+                                        slice.contains(y.saturating_sub(slice.shift))
+                                    })
                                 {
                                     continue;
                                 }

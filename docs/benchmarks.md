@@ -1392,6 +1392,10 @@ On 4,096 generated chunks, copying section 3 down to section 2 took a median **1
 
 Every output retained section 3, added the expected section 2 and matched the chunk timestamps, slots, block states, biomes and remaining fields. The check accepts Java’s extra empty tick and block entity lists and differences in section ordering. A second test shifts upward. This fixture stores only one terrain section per chunk. Rust copied all 4,096 sections up to section 4, while Java 2.9 kept only the original sections. The upward case is excluded from the timing comparison.
 
+After adding build-height checks, the same downward test took a median 230 ms in Rust, 178 ms in the [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/c9f5ebe32d51cb4bbeddbf47bbed0a01739c815c) and 3,196 ms in Java 2.9. All 21 outputs, including warmups, passed verification. Each round reversed the order of the three programs. The upward check again copied all 4,096 sections in both Rust builds and zero in Java.
+
+Timings varied on this shared PC. In a second comparison restricted to the same eight logical processors, each Rust build was faster in eight of 16 alternating pairs after two warmup pairs. The medians were 280 ms with checks and 274 ms without. The median of the paired time ratios was 1.003. This fixture has one stored section per chunk and no saved upper limit. The [custom-height test](testing.md) measures correctness separately.
+
 Run `python scripts/benchmark_sections.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with nbtlib and NumPy. To include an earlier Rust build in the same trials, add `--baseline PATH_TO_PREVIOUS_CLI`.
 
 ## Desktop tile generation

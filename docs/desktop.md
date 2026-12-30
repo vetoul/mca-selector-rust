@@ -294,6 +294,8 @@ In the placement panel, a switch with its knob on the right is on. Click either 
 3. Review the notice above **Save import**. Moving a command block leaves the command text unchanged. Check absolute coordinates before running the copied world. **Reset offset** restores the original position on all three axes.
 4. Once the count is above zero, choose **Save import** or press **Ctrl+V** again to save a new world. If the count is zero, try moving the preview to empty terrain or check **Limit to selection**. **Cancel** or **Esc** returns to the other tools.
 
+**Moving sections vertically in v0.1.0?** Enter both ends of the source range and check that the moved sections fit. In a standard modern Overworld, use `19` to copy the top section down one step. With **Overwrite**, `19:` can erase the original top section. [Check earlier imports](cli.md#check-older-edits).
+
 If the panel shows **Outside world limits**, move the preview inward or choose **Reset offset**. A horizontal move must keep every selected chunk between −1,875,000 and +1,874,999 on both axes. **Go to** accepts block coordinates from −30,000,000 through +29,999,999. A server can set a smaller playable area.
 
 On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting between native windows. Large selections use a short summary in place of the CSV. The editor stores the latest source path, dimension, region masks and a summary of file metadata in `%LOCALAPPDATA%\MCA Selector\clipboard.sqlite`. Source paths are never read from clipboard text. Keep the source world available and closed.

@@ -136,6 +136,62 @@ fn merges_vertical_structure_pieces_and_prunes_missing_sources() -> Result<()> {
 }
 
 #[test]
+fn shifted_open_range_keeps_edge_starts_and_references_across_regions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let pair = |name: &str, x: i32| -> Result<World> {
+        let path = temp.path().join(name);
+        let dir = path.join("region");
+        fs::create_dir_all(&dir)?;
+        let mut writer = Writer::create(&dir.join(Region::at(x, 0).0.name()))?;
+        for i in x..x + 2 {
+            let structures = match i {
+                -2 => nbt!({"starts":{"Village":{"id":"Village","BB":[I;-32,1,0,-30,4,2]}}}),
+                -1 => nbt!({"References":{"Village":[L;4294967294i64]}}),
+                _ => nbt!({"starts":{}}),
+            };
+            let chunk = nbt!({"DataVersion":3465,"yPos":0,"xPos":i,"zPos":0,
+                "PostProcessing":[[],[],[]],"sections":[{"Y":0i8,"biomes":{"palette":["minecraft:plains"]}}],
+                "structures":structures});
+            writer.push(
+                Region::at(i, 0).1,
+                37,
+                &encode(&fastnbt::to_bytes(&chunk)?)?,
+            )?;
+        }
+        writer.finish()?;
+        World::open(&path)
+    };
+    let src = pair("src", 0)?;
+    let dst = pair("dst", -2)?;
+    let selected = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let slice = Sections::parse(":0", 1)?;
+    let out = temp.path().join("out");
+    apply(
+        &dst,
+        &selected,
+        Edit::Paste {
+            source: &src,
+            overwrite: true,
+            offset: (-2, 0),
+            destination: None,
+            sections: Some(&slice),
+            structure_links: Some(LinkScope::Nearby),
+        },
+        &out,
+    )?;
+    for slot in [30, 31] {
+        let before = read(&dst.root, slot)?;
+        let after = read(&out, slot)?;
+        let key = if slot == 30 { "starts" } else { "References" };
+        assert_eq!(get(&after, key), get(&before, key));
+    }
+    Ok(())
+}
+
+#[test]
 fn broken_structure_aborts_without_publication() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let base = temp.path();

@@ -8,7 +8,7 @@ use crate::{
     region::Reader,
     relocate::Transfer,
     sections::Sections,
-    selection::Selection,
+    selection::{Region, Selection},
     structures::{canonical, packed},
     world::World,
 };
@@ -16,6 +16,10 @@ use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{IntArray, LongArray, Value};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+
+#[path = "section_limits.rs"]
+mod limits;
+use limits::{Input, Limits, RegionSlices};
 
 type Tags = HashMap<String, Value>;
 type Starts = HashMap<i64, Vec<String>>;
@@ -25,9 +29,11 @@ enum Side {
     Destination,
 }
 
+#[derive(Default)]
 pub(crate) struct Plan {
     import: Starts,
     remove: Starts,
+    limits: Limits,
 }
 
 impl Plan {
@@ -38,9 +44,30 @@ impl Plan {
         progress: &crate::operations::WriteProgress,
     ) -> Result<Self> {
         let from = transfer.origins(progress)?;
-        let import = index(transfer.source, &from, slice, Side::Source, progress)?;
-        let remove = index(world, &transfer.targets, slice, Side::Destination, progress)?;
-        Ok(Self { import, remove })
+        let mut plan = Self::default();
+        let (import, limits) = index(transfer.source, &from, slice, None, progress)?;
+        plan.import = import;
+        plan.limits = limits;
+        plan.remove = index(
+            world,
+            &transfer.targets,
+            slice,
+            Some((transfer, &plan)),
+            progress,
+        )?
+        .0;
+        Ok(plan)
+    }
+
+    pub fn for_source<'a>(&'a self, source: (i32, i32), requested: &'a Sections) -> &'a Sections {
+        if self.limits.is_empty() {
+            return requested;
+        }
+        let (region, slot) = Region::at(source.0, source.1);
+        self.limits
+            .get(&region)
+            .and_then(|groups| groups.iter().find(|(mask, _)| mask.contains(slot)))
+            .map_or(requested, |(_, slice)| slice)
     }
 
     pub fn imports(&self, id: i64, key: &str) -> bool {
@@ -67,9 +94,14 @@ fn index(
     world: &World,
     which: &Selection,
     slice: &Sections,
-    side: Side,
+    destination: Option<(&Transfer, &Plan)>,
     progress: &crate::operations::WriteProgress,
-) -> Result<Starts> {
+) -> Result<(Starts, Limits)> {
+    let side = if destination.is_some() {
+        Side::Destination
+    } else {
+        Side::Source
+    };
     let dir = &world.layers.region;
     let regions = which
         .regions
@@ -77,12 +109,13 @@ fn index(
         .map(|(&region, selected)| -> Result<_> {
             progress.check()?;
             let mut out = Vec::new();
+            let mut limits = RegionSlices::default();
             let Some(mask) = world.regions.get(&region) else {
-                return Ok(out);
+                return Ok((region, out, None));
             };
             let included = mask.intersect(**selected);
             if included.is_empty() {
-                return Ok(out);
+                return Ok((region, out, None));
             }
             let mut file = Reader::open(dir, region)?;
             let (mut buf, mut data) = (Vec::new(), Vec::new());
@@ -93,9 +126,17 @@ fn index(
             for slot in file.scan_order(included) {
                 progress.check()?;
                 let (_, bytes) = file.decode_view(slot, &mut buf, &mut data)?;
-                let names = crate::structures::raw_starts(bytes)?;
+                let input = Input::read(bytes)?;
+                let slice = match destination {
+                    Some((transfer, plan)) => {
+                        plan.for_source(transfer.origin(region.chunk(slot)), slice)
+                    }
+                    None => limits
+                        .source(slot, input.range, slice)
+                        .with_context(|| format!("source chunk {:?}", region.chunk(slot)))?,
+                };
                 let mut affected = vec![];
-                for (key, mut start) in names {
+                for (key, mut start) in input.starts {
                     if invalid(&start) {
                         continue;
                     }
@@ -109,10 +150,18 @@ fn index(
                     out.push((packed(region.chunk(slot)), affected));
                 }
             }
-            Ok(out)
+            Ok((region, out, limits.finish()))
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(regions.into_iter().flatten().collect())
+    let mut starts = Starts::new();
+    let mut limits = Limits::new();
+    for (region, names, clipped) in regions {
+        starts.extend(names);
+        if let Some(groups) = clipped {
+            limits.insert(region, groups);
+        }
+    }
+    Ok((starts, limits))
 }
 
 fn bounds(value: &Value) -> Result<[i32; 6]> {

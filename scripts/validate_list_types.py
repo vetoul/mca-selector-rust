@@ -186,7 +186,14 @@ def check_palette(root, exe, version):
     result = parse(record)
     assert result.root_name == "palette"
     rows = result.get("Level", result)[key]
-    assert len(rows) == (2 if not wrapped else 1)
+    # 21w37a already uses per-section storage under Level.Sections.
+    # Clearing an extension-only row must not create a block palette or
+    # discard the element type of the mod's empty list.
+    assert len(rows) == (2 if nested else 1), version
+    if nested:
+        marker, = (item for item in rows if int(item["Y"]) == 1)
+        assert canonical(marker) == canonical(removed), (version, marker)
+        assert marker["marker"].subtype is nbt.Float
     row, = (item for item in rows if int(item["Y"]) == 0)
     storage = row.get("block_states", row)
     actual = storage["palette" if nested else "Palette"]

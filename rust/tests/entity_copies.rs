@@ -228,6 +228,54 @@ fn vertical_paste_indexes_only_the_selected_vehicle_and_its_passengers() -> Resu
 }
 
 #[test]
+fn copying_a_bottom_section_up_preserves_the_original_entity_and_changes_the_copy_id() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("src");
+    let out = temp.path().join("out");
+    let uuid = nbt!([I;1,2,3,4]);
+    let mob = nbt!({"id":"minecraft:sheep","Pos":[0.5,1.0,0.5],"UUID":uuid.clone()});
+    put(
+        &base,
+        "region",
+        0,
+        nbt!({"DataVersion":3465,"xPos":0,"zPos":0,"yPos":0,
+        "PostProcessing":[[],[],[]],"sections":[{"Y":-1i8,"SkyLight":[B;1]},
+        {"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:stone"}]}}]}),
+    )?;
+    put(
+        &base,
+        "entities",
+        0,
+        nbt!({"DataVersion":3465,"Position":[I;0,0],"Entities":[mob.clone()]}),
+    )?;
+    let source = World::open(&base)?;
+    let mut one = Selection::default();
+    one.set(0, 0, true);
+    let slice = Sections::parse(":0", 1)?;
+    apply(
+        &source,
+        &one,
+        Edit::Paste {
+            structure_links: None,
+            source: &source,
+            offset: (0, 0),
+            destination: None,
+            sections: Some(&slice),
+            overwrite: true,
+        },
+        &out,
+    )?;
+    let result = actors(&out, 0)?;
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0], mob);
+    assert_ne!(key(&result[1]), &uuid);
+    assert_eq!(list(&result[1], "Pos")[1], nbt!(17.0));
+    assert_eq!(actors(&base, 0)?, [mob]);
+    Ok(())
+}
+
+#[test]
 fn legacy_uuid_halves_and_leash_references_preserve_long_tags() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("base");

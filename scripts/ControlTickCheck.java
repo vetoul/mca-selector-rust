@@ -1,6 +1,7 @@
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -256,7 +257,7 @@ public final class ControlTickCheck {
         server.halt(false);
     }
 
-    private void lightingBorders(GameTestServer server, boolean edited) {
+    private void lightingBorders(GameTestServer server, String mode) {
         ServerLevel level = server.overworld();
         if (start < 0) {
             level.setChunkForced(0, 0, true);
@@ -264,21 +265,25 @@ public final class ControlTickCheck {
             start = level.getGameTime();
         }
         long elapsed = level.getGameTime() - start;
-        for (int y : new int[] {level.getMinY(), level.getMaxY()}) {
+        int min = level.getMinY(), max = level.getMaxY();
+        int[] positions = mode.equals("pasted")
+                ? new int[] {min, min + 16, max - 16, max} : new int[] {min, max};
+        for (int y : positions) {
             var pos = new BlockPos(8, y, 8);
-            if (elapsed == 0 && !edited) {
+            if (elapsed == 0 && mode.equals("borders")) {
                 level.setBlockAndUpdate(pos, Blocks.GLOWSTONE.defaultBlockState());
             }
             if (elapsed < 12) continue;
-            if (!level.getBlockState(pos).is(Blocks.GLOWSTONE)
-                    || level.getBrightness(LightLayer.BLOCK, pos) != 15
-                    || !level.getBiome(pos).is(edited ? Biomes.FOREST : Biomes.DESERT)) {
+            boolean cleared = mode.equals("cleared");
+            if (!level.getBlockState(pos).is(cleared ? Blocks.AIR : Blocks.GLOWSTONE)
+                    || level.getBrightness(LightLayer.BLOCK, pos) != (cleared ? 0 : 15)
+                    || !level.getBiome(pos).is(mode.equals("relit") ? Biomes.FOREST : Biomes.DESERT)) {
                 throw new AssertionError(pos + " block=" + level.getBlockState(pos)
                         + " light=" + level.getBrightness(LightLayer.BLOCK, pos) + " biome=" + level.getBiome(pos));
             }
         }
         if (elapsed < 12) return;
-        System.out.println("CONTROL_OK " + (edited ? "relit" : "borders") + " " + elapsed);
+        System.out.println("CONTROL_OK " + mode + " " + elapsed);
         server.halt(false);
     }
 
@@ -346,7 +351,7 @@ public final class ControlTickCheck {
         int[] delays = Arrays.stream(args).skip(1).mapToInt(Integer::parseInt).toArray();
         var worlds = LevelStorageSource.createDefault(Files.createDirectories(Path.of("simulations")));
         var storage = worlds.createAccess("run");
-        if (mode.equals("original") || mode.equals("edited") || mode.equals("relit")) {
+        if (List.of("original", "edited", "relit", "pasted", "cleared").contains(mode)) {
             Path regions = Files.createDirectories(storage.getDimensionPath(Level.OVERWORLD).resolve("region"));
             Files.copy(Path.of("fixture.mca"), regions.resolve("r.0.0.mca"));
         }
@@ -358,7 +363,7 @@ public final class ControlTickCheck {
                 try {
                     switch (mode) {
                         case "blending" -> terrain(test);
-                        case "borders", "relit" -> check.lightingBorders(test, mode.equals("relit"));
+                        case "borders", "relit", "pasted", "cleared" -> check.lightingBorders(test, mode);
                         case "populate", "intact", "trapped", "shifted" -> check.sites(test, mode);
                         case "capture", "original", "edited" -> check.tick(test, mode, delays);
                         default -> throw new AssertionError("Unknown simulation " + mode);

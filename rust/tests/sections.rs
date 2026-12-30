@@ -171,6 +171,102 @@ fn partial_section_merge_preserves_unselected_data_in_all_layers() -> Result<()>
     Ok(())
 }
 #[test]
+fn open_ranges_shift_only_real_source_rows_in_every_layer() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dst = create(&tmp.path().join("dst"), "destination", true)?;
+    for sidecars in [true, false] {
+        let source = create(
+            &tmp.path().join(format!("src-{sidecars}")),
+            "import",
+            sidecars,
+        )?;
+        for (scope, dy, row) in [("1:", -1, 4i16), (":-1", 1, 2i16)] {
+            let slice = Sections::parse(scope, dy)?;
+            let out = tmp.path().join(format!("out-{dy}-{sidecars}"));
+            apply(
+                &dst,
+                &selected(),
+                Edit::Paste {
+                    source: &source,
+                    offset: (0, 0),
+                    destination: None,
+                    overwrite: true,
+                    sections: Some(&slice),
+                    structure_links: None,
+                },
+                &out,
+            )?;
+            let chunk = read(&out, "region", 0)?;
+            let terrain = list(&chunk, "sections");
+            assert_eq!(terrain.len(), 3);
+            for (index, name) in ["destination", "import", "destination"].iter().enumerate() {
+                assert_eq!(get(&terrain[index], "source"), Some(&nbt!(*name)));
+            }
+            assert_eq!(
+                list(&chunk, "PostProcessing"),
+                &[nbt!([2i16]), nbt!([row]), nbt!([4i16])]
+            );
+            for key in ["block_entities", "fluid_ticks"] {
+                let entries = list(&chunk, key);
+                assert_eq!(entries.len(), 3);
+                assert_eq!(get(&entries[0], "y"), Some(&nbt!(-2)));
+                assert_eq!(get(&entries[1], "y"), Some(&nbt!(19)));
+                assert_eq!(get(&entries[2], "id"), Some(&nbt!("import")));
+            }
+            let actors = read(&out, "entities", 0)?;
+            let entries = list(&actors, "Entities");
+            assert_eq!(entries.len(), 2 + usize::from(sidecars));
+            assert_eq!(list(&entries[0], "Pos")[1], nbt!(-0.5));
+            assert_eq!(list(&entries[1], "Pos")[1], nbt!(19.0));
+            let poi = read(&out, "poi", 0)?;
+            let slots = get(&poi, "Sections").unwrap();
+            for edge in ["-1", "1"] {
+                assert_eq!(
+                    get(&list(get(slots, edge).unwrap(), "Records")[0], "id"),
+                    Some(&nbt!("destination"))
+                );
+            }
+            assert_eq!(get(slots, "0").is_some(), sidecars);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn modern_vertical_pastes_reject_lost_terrain_and_nonexistent_source_heights() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = create(&tmp.path().join("world"), "source", true)?;
+    let before = fs::read(world.base.join("region/r.0.0.mca"))?;
+    for (i, (scope, shift)) in [("1", 1), ("-1", -1), ("2", -1), ("-2", 1), (":", 1)]
+        .into_iter()
+        .enumerate()
+    {
+        let slice = Sections::parse(scope, shift)?;
+        for x in [0, 32] {
+            let out = tmp.path().join(format!("rejected-{i}-{x}"));
+            let err = apply(
+                &world,
+                &selected(),
+                Edit::Paste {
+                    source: &world,
+                    offset: (x, 0),
+                    destination: None,
+                    overwrite: true,
+                    sections: Some(&slice),
+                    structure_links: None,
+                },
+                &out,
+            )
+            .unwrap_err();
+            assert!(format!("{err:#}").contains("saved build range"), "{err:#}");
+            assert!(!out.exists());
+            assert_eq!(fs::read(world.base.join("region/r.0.0.mca"))?, before);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn partial_import_can_create_chunks_and_remove_only_targeted_sidecar_data() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dst = create(&tmp.path().join("dst"), "dst", true)?;

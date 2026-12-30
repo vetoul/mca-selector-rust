@@ -417,6 +417,16 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         };
         let origin = reader.pos.chunk(j);
         let destination = r.chunk(i);
+        // Sidecars can be absent from the source, so use the transfer's
+        // origin even when cutting an existing destination record in place.
+        let sections = if let (Some(requested), Some(plan)) = (sections, transfer)
+            && (slots[i].is_some() || cut.contains(i))
+            && let Some(slices) = &plan.structures
+        {
+            Some(slices.for_source(plan.origin(destination), requested))
+        } else {
+            sections
+        };
         let change = match edit {
             Edit::Change(c) if selected.contains(i) => Some(*c),
             _ => None,
