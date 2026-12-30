@@ -401,16 +401,44 @@ async fn gesture_views(
         ..Default::default()
     }
     .to_platform_input();
+    // Repeat the same pan with Ctrl+left, ending at the same hover point.
+    // No move between down and up, and Ctrl is released before the button.
+    let drag = |sign: f32| {
+        vec![
+            MouseDownEvent {
+                position: position - point(px(sign * 192.), px(sign * -96.)),
+                button: MouseButton::Left,
+                modifiers: Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+        ]
+    };
     let mut frames = Vec::new();
-    for (event, scale, x, z) in [
-        (start, 6., 0., 0.),
-        (pan(1.), 6., -32., 16.),
-        (pinch(1.), 12., -29., 14.),
-        (pinch(-0.5), 6., -32., 16.),
-        (pan(-1.), 6., 0., 0.),
+    for (events, scale, x, z) in [
+        (vec![start], 6., 0., 0.),
+        (vec![pan(1.)], 6., -32., 16.),
+        (vec![pinch(1.)], 12., -29., 14.),
+        (vec![pinch(-0.5)], 6., -32., 16.),
+        (vec![pan(-1.)], 6., 0., 0.),
+        (drag(1.), 6., -32., 16.),
+        (drag(-1.), 6., 0., 0.),
     ] {
         let expected = cx.update_window(handle, |root, win, cx| {
-            win.dispatch_event(event, cx);
+            for event in events {
+                win.dispatch_event(event, cx);
+            }
             root.downcast::<Studio>()
                 .unwrap()
                 .update(cx, |s, _| s.visible.get(s.camera, &world).len())
@@ -444,7 +472,11 @@ async fn gesture_views(
         frames[0] != frames[1] && frames[1] != frames[2],
         "Expected visible motion: {frames:?}"
     );
-    println!("Verified five pan and pinch frames {frames:?}");
+    ensure!(
+        frames[1] == frames[5] && frames[0] == frames[6],
+        "Ctrl+drag and touchpad frames differ: {frames:?}"
+    );
+    println!("Verified pan, pinch and Ctrl+drag frames {frames:?}");
     cx.update_window(handle, |root, win, cx| {
         let studio = root.downcast::<Studio>().unwrap();
         check_drag_frames(studio, win, cx, position)

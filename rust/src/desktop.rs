@@ -405,7 +405,7 @@ struct Studio {
     pointer: PointerMode,
     include_empty: bool,
     drag: Option<Rect>,
-    pan_drag: Option<(MouseButton, (f64, f64))>,
+    pan_drag: Option<map_gestures::PanDrag>,
     hover: Option<(i32, i32)>,
     filter: filter_panel::Filter,
     builder: Option<rule_builder::Builder>,
@@ -622,8 +622,8 @@ impl Studio {
     // Windows reports just one pressed button on movement, even when
     // several are held. Keep the owner until its own release arrives.
     fn map_button(&self) -> Option<MouseButton> {
-        if let Some((button, _)) = self.pan_drag {
-            return Some(button);
+        if let Some(drag) = &self.pan_drag {
+            return Some(drag.button);
         }
         if self.grab.is_some() {
             return Some(MouseButton::Left);
@@ -1484,19 +1484,7 @@ impl Studio {
         if self.world.is_none() {
             return;
         }
-        if self.camera.region_mode()
-            && e.modifiers.control
-            && e.button == MouseButton::Left
-            && self.tools.offset.is_none()
-        {
-            self.camera.reset_zoom(Some(self.hit(p)));
-            self.hover = None;
-            cx.notify();
-            return;
-        }
-        if self.pointer == PointerMode::Pan || e.button == MouseButton::Middle {
-            self.pan_drag = Some((e.button, p));
-        } else {
+        if !self.start_pan_drag(e, p) {
             let cell = self.hit(p);
             if let Some((dx, dz)) = self.tools.offset {
                 if e.button == MouseButton::Left {
@@ -1584,11 +1572,7 @@ impl Studio {
         }
         // Windows can deliver the last position only on button-up. The root
         // also receives releases over panels, where the last preview wins.
-        let bounds = self.bounds.get();
-        if self.world.is_some() && bounds.contains(&e.position) {
-            self.track_map_pointer(viewport::local(e.position, bounds));
-        }
-        self.pan_drag = None;
+        self.finish_map_pointer(e.position);
         self.grab = None;
         let result = if let Some(stroke) = self.stroke.take() {
             if stroke.rejected() {
@@ -1654,7 +1638,9 @@ impl Studio {
                 || self.height_picker.preview.take().is_some())
         {
             cx.notify();
-        } else if k.key == "escape" && (self.drag.is_some() || self.stroke.is_some()) {
+        } else if k.key == "escape"
+            && (self.drag.is_some() || self.stroke.is_some() || self.pan_drag.is_some())
+        {
             self.cancel_map_gesture();
         } else if self.png.is_some() || self.dimension_picker.is_some() {
             // Modified keys must neither confirm the chooser nor run a map

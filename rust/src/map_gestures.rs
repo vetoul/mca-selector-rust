@@ -40,11 +40,56 @@ impl Gesture {
     }
 }
 
+pub(super) struct PanDrag {
+    pub(super) button: MouseButton,
+    anchor: (f64, f64),
+    // Only a Ctrl+click in the overview can zoom. A keyboard or wheel
+    // change to the camera while the button is held invalidates that click.
+    click_view: Option<viewport::Camera>,
+}
+
 impl Studio {
+    pub(super) fn start_pan_drag(&mut self, e: &MouseDownEvent, p: (f64, f64)) -> bool {
+        let shortcut = e.button == MouseButton::Left && e.modifiers.control;
+        if !shortcut && e.button != MouseButton::Middle && self.pointer != PointerMode::Pan {
+            return false;
+        }
+        let zoom = shortcut && self.camera.region_mode() && self.tools.offset.is_none();
+        self.pan_drag = Some(PanDrag {
+            button: e.button,
+            anchor: p,
+            click_view: zoom.then_some(self.camera),
+        });
+        true
+    }
+
+    pub(super) fn finish_map_pointer(&mut self, position: Point<Pixels>) {
+        let bounds = self.bounds.get();
+        if self.world.is_some() && bounds.contains(&position) {
+            self.track_map_pointer(viewport::local(position, bounds));
+            if let Some(drag) = &self.pan_drag
+                && drag.click_view.is_some()
+            {
+                // Resolve the original press only once, after ruling out
+                // a drag. Picking can search nearby sparse region markers.
+                self.camera.reset_zoom(Some(self.hit(drag.anchor)));
+                self.hover = None;
+            }
+        }
+        self.pan_drag = None;
+    }
+
     pub(super) fn track_map_pointer(&mut self, p: (f64, f64)) -> bool {
-        if let Some((button, (x, y))) = self.pan_drag {
-            Gesture::Pan(p.0 - x, p.1 - y).apply(&mut self.camera, p);
-            self.pan_drag = Some((button, p));
+        if let Some(drag) = &mut self.pan_drag {
+            let dx = p.0 - drag.anchor.0;
+            let dy = p.1 - drag.anchor.1;
+            if drag.click_view == Some(self.camera) && dx * dx + dy * dy < 16. {
+                // Retain the press point through small pointer jitter.
+                return false;
+            }
+            drag.click_view = None;
+            drag.anchor = p;
+            Gesture::Pan(dx, dy).apply(&mut self.camera, p);
             self.hover = Some(self.camera.chunk_at(p));
         } else {
             let cell = self.hit(p);
@@ -257,6 +302,119 @@ mod tests {
         view.read_with(cx, |s, _| assert_eq!(s.undo.len(), 2));
         cx.simulate_keystrokes("ctrl-z");
         view.read_with(cx, |s, _| assert_eq!(s.count, 5));
+    }
+
+    fn ctrl() -> Modifiers {
+        Modifiers {
+            control: true,
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn ctrl_drag_pans_without_painting_or_repositioning_a_paste(cx: &mut TestAppContext) {
+        use MouseButton::{Left, Right};
+        let (_tmp, view, cx) = setup(cx);
+        let a = view.read_with(cx, |s, _| s.bounds.get().center());
+        let end = a + point(px(24.), px(-12.));
+        cx.simulate_mouse_down(a, Left, Default::default());
+        cx.simulate_mouse_up(a, Left, Default::default());
+        for (mode, offset) in [
+            (PointerMode::Select, None),
+            (PointerMode::Brush, None),
+            (PointerMode::Select, Some((7, -9))),
+        ] {
+            let before = view.update(cx, |s, _| {
+                s.pointer = mode;
+                s.tools.offset = offset;
+                s.camera
+            });
+            cx.simulate_mouse_down(a, Left, ctrl());
+            // Ctrl may be released before the mouse. Other buttons and
+            // their releases must not convert this drag into a selection.
+            cx.simulate_mouse_down(a, Right, Default::default());
+            cx.simulate_mouse_up(a, Right, Default::default());
+            cx.simulate_mouse_up(end, Left, Default::default());
+            view.read_with(cx, |s, _| {
+                close(s.camera.x, before.x - 2.);
+                close(s.camera.z, before.z + 1.);
+                close(s.camera.scale, before.scale);
+                assert!(s.pointer == mode && s.map_button().is_none());
+                assert_eq!(s.tools.offset, offset);
+                assert_eq!(s.count, 1);
+                assert!(s.selected.contains(16, 16));
+                assert_eq!(s.undo.len(), 1);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn overview_ctrl_click_uses_the_press_point_and_drag_never_zooms(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        view.update(cx, |s, _| s.camera.scale = 2.);
+        let left = MouseButton::Left;
+        let a = view.read_with(cx, |s, _| s.bounds.get().center());
+        let b = a + point(px(3.), px(0.));
+        let c = a + point(px(12.), px(-6.));
+        cx.simulate_mouse_down(a, left, ctrl());
+        cx.simulate_mouse_move(b, left, ctrl());
+        view.read_with(cx, |s, _| {
+            close(s.camera.scale, 2.);
+            close(s.camera.x, 16.5);
+        });
+        cx.simulate_mouse_move(c, left, ctrl());
+        view.read_with(cx, |s, _| {
+            close(s.camera.x, 10.5);
+            close(s.camera.z, 19.5);
+        });
+        cx.simulate_mouse_up(a, left, ctrl());
+        view.read_with(cx, |s, _| close(s.camera.scale, 2.));
+        // Windows can coalesce all motion into the release.
+        cx.simulate_mouse_down(a, left, ctrl());
+        cx.simulate_mouse_up(c, left, ctrl());
+        view.read_with(cx, |s, _| {
+            close(s.camera.x, 10.5);
+            close(s.camera.z, 19.5);
+            close(s.camera.scale, 2.);
+        });
+        cx.simulate_mouse_down(c, left, ctrl());
+        cx.simulate_mouse_up(c + point(px(3.), px(0.)), left, ctrl());
+        view.read_with(cx, |s, _| {
+            close(s.camera.scale, 16.);
+            close(s.camera.x, 16.5);
+            close(s.camera.z, 16.5);
+            assert!(s.hover.is_none() && s.map_button().is_none());
+            assert!(s.undo.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn overview_zoom_requires_an_uninterrupted_ctrl_click_on_the_map(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        let bounds = view.update(cx, |s, _| {
+            s.camera.scale = 2.;
+            s.bounds.get()
+        });
+        let a = bounds.center();
+        let left = MouseButton::Left;
+        cx.simulate_mouse_down(a, left, ctrl());
+        cx.simulate_mouse_up(point(bounds.left() - px(2.), a.y), left, ctrl());
+        view.read_with(cx, |s, _| close(s.camera.scale, 2.));
+        cx.simulate_mouse_down(a, left, ctrl());
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(a, left, ctrl());
+        view.read_with(cx, |s, _| close(s.camera.scale, 2.));
+        cx.simulate_mouse_down(a, left, ctrl());
+        cx.simulate_event(ScrollEvent {
+            position: a,
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(a, left, ctrl());
+        view.read_with(cx, |s, _| {
+            close(s.camera.scale, 2. * 0.144_f64.exp());
+            assert!(s.map_button().is_none() && s.undo.is_empty());
+        });
     }
 
     #[gpui::test]

@@ -107,7 +107,8 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Left drag, right drag | Add or subtract chunks. Below four pixels per chunk, a new drag selects whole regions. Changing zoom during a drag or brush stroke keeps its starting mode until you release the button. |
 | Select empty chunks | Include positions without terrain in rectangles and brush strokes. This is off when you open a world. |
 | B or Shift + left or right drag | B toggles the brush. Paint or erase a continuous freehand stroke. Esc cancels the stroke. |
-| Mouse wheel, middle drag | Zoom around the pointer, pan |
+| Mouse wheel | Zoom around the pointer |
+| Middle drag or Ctrl + left drag | Pan without changing the selection, the active tool or the placement of pasted chunks. |
 | Precision touchpad | Pan with two fingers. Pinch or hold Ctrl while scrolling to zoom around the pointer. |
 | Horizontal wheel or Shift+wheel | Pan horizontally |
 | WASD or arrow keys | Hold to pan, combine directions to move diagonally, hold Shift for double speed |
@@ -268,7 +269,7 @@ Under **View → Style → Selection**, choose separate highlight colors for chu
 
 **View → Map → Save screenshot** captures the current frame at display resolution. It can include partial previews during loading. The app reads only its own GPU scene and crops away the toolbar and sidebar. **Save PNG** exports the selected terrain at the resolution you choose. This PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The background pattern and low-detail view only affect the desktop and screenshots.
 
-The map samples terrain and activity at up to 16 blocks per pixel across as many as 8,192 visible regions. Above this limit or below eight pixels per region, the map switches to a coverage image capped at 4 MiB. Fit includes even widely separated outposts. On sparse maps, blue marks occupied regions and green marks selected regions. In region mode, Ctrl+click a location or hover over it and press Ctrl+0 to jump to 100% zoom. Zoom in to 64 visible regions or fewer for full detail and structure markers.
+The map samples terrain and activity at up to 16 blocks per pixel across as many as 8,192 visible regions. Above this limit or below eight pixels per region, the map switches to a coverage image capped at 4 MiB. Fit includes even widely separated outposts. On sparse maps, blue marks occupied regions and green marks selected regions. In region mode, Ctrl+click a location or hover over it and press Ctrl+0 to jump to 100% zoom. In builds after v0.1.0, Ctrl+click zooms when you release the button. Dragging instead pans the map, even if you release Ctrl first. Zoom in to 64 visible regions or fewer for full detail and structure markers.
 
 **View → World** lets you build or clear the terrain cache for selected regions. With no selection, it applies to the active dimension. The SQLite cache holds up to 2,048 detail tiles and 8,192 small previews. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
 

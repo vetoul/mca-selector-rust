@@ -6,7 +6,7 @@ const REPO: &str = "https://github.com/vetoul/mca-selector-rust";
 pub(super) const REPORT_BUG: &str = "Report a bug";
 pub(super) const DISCLAIMER: &str =
     "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.";
-pub(super) const GESTURES: &str = "Pan with two fingers. Pinch or use the wheel to zoom.";
+pub(super) const GESTURES: &str = "Hold Ctrl and drag with the left button or pan with two fingers. Pinch or use the wheel to zoom.";
 
 #[cfg(windows)]
 #[derive(Default)]
