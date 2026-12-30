@@ -57,6 +57,34 @@ def render(cmd, world, png, cache):
         return pixels.reshape(16, 32, 16, 4).transpose(1, 0, 2, 3).reshape(512, 16, 4)
 
 
+def wood_colors(jar, registry, texture):
+    """Resolve all six species by name, independently of numeric block order."""
+    def face(model, side):
+        model = json.loads(jar.read(f'assets/minecraft/models/block/{model}.json'))
+        return texture(model['textures'][side].removeprefix('blocks/'))
+
+    result = {}
+    for wood in ('oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak'):
+        plank = face(wood + '_planks', 'all')
+        bark = face(wood + '_log', 'side')
+        end = face(wood + '_log', 'end')
+        prefix = 'minecraft:' + wood + '_'
+        before = len(result)
+        for key, state in registry.items():
+            if not state.startswith(prefix):
+                continue
+            kind, _, props = state[len(prefix):].partition('[')
+            if kind in ('planks', 'fence', 'fence_gate', 'stairs', 'slab'):
+                color = plank
+            elif kind in ('log', 'wood'):
+                color = end if 'axis=y' in props else bark
+            else:
+                continue
+            result[tuple(map(int, key.split(':')))] = color
+        assert len(result) - before == 33, wood
+    return result
+
+
 def colors(args):
     source = args.checkout / 'src/main/resources/mapping/java_1_9/colors.csv'
     rows = checked(source, '90d6b006ab01d4095418fc297255d3440e7d528e').splitlines()
@@ -89,7 +117,7 @@ def colors(args):
         for axis in (4, 8):
             special[216, axis] = texture('bone_block_side')
         assert special.keys() <= missing
-        return missing, special, dyed
+        return missing, special, dyed, wood_colors(jar, registry, texture)
 
 
 def cached_views(cache):
@@ -99,7 +127,7 @@ def cached_views(cache):
 
 
 def verify(root, args):
-    missing, special, dyed = colors(args)
+    missing, special, dyed, wood = colors(args)
     src = root / 'world'
     (src / REGION).parent.mkdir(parents=True)
     original = sample()
@@ -114,13 +142,19 @@ def verify(root, args):
         old = render([args.baseline.resolve()], src, root / 'old.png', cache)
         old_keys = cached_views(cache)
         assert len(old_keys) == 1
-        assert all(tuple(old[key]) == (0, 0, 0, 255) for key in missing)
     cmd = [args.exe.resolve()]
     current = render(cmd, src, root / 'surface.png', cache)
     if args.baseline:
         assert cached_views(cache) - old_keys, 'old color cache reused'
     warm = render(cmd, src, root / 'warm.png', cache)
     assert np.array_equal(current, warm)
+    for i, y in enumerate((63, 48, 64, 47, 52, 61, 63, 47, 48, 64)):
+        layer = render([*cmd, '--render-layer-only', '--render-height', str(y)],
+                       src, root / f'layer-{i}.png', cache)
+        if 48 <= y <= 63:
+            assert np.array_equal(layer, current), y
+        else:
+            assert not layer.any(), y
     # The two halves share low bytes. The second half uses modded IDs
     # 256..511, which should never inherit vanilla colors or transparency.
     assert np.all(current[256:] == (0, 0, 0, 255))
@@ -142,15 +176,29 @@ def verify(root, args):
         assert expected[key][:3].any(), key
     for key, rgba in dyed.items():
         expected[key] = rgba
+    # Sixteen powered gates were absent from the reference. Their unpowered
+    # variants had the wrong species, so copying that base color was insufficient.
+    inherited = expected.copy()
+    for key, rgba in wood.items():
+        expected[key] = rgba
+    wood_fixes = {key for key in wood if tuple(inherited[key]) != wood[key]}
+    assert len(wood_fixes) == 42 and len(wood_fixes & missing) == 16
+    assert np.count_nonzero(np.any(expected != reference[:256], axis=2)) == 204
     diff = np.argwhere(np.any(current[:256] != expected, axis=2))
     assert not len(diff), [(i, m, current[i, m], expected[i, m]) for i, m in diff[:10]]
     if args.baseline:
         changed = {tuple(k) for k in np.argwhere(np.any(old != current, axis=2))}
         transparent = {(i, m) for i in (0, 166, 217) for m in range(1, 16)}
-        assert changed == missing | dyed.keys() | transparent
-        print('Exactly 223 pixels changed from the baseline, including 45 transparency fixes')
+        if np.array_equal(old[:256], inherited):
+            assert changed == wood_fixes
+            print('Exactly 42 wood pixels changed from the baseline')
+        else:
+            assert all(tuple(old[key]) == (0, 0, 0, 255) for key in missing)
+            assert changed == missing | dyed.keys() | transparent | wood_fixes
+            print('Exactly 249 pixels changed from the baseline, including 45 transparency fixes')
     assert (src / REGION).read_bytes() == original
-    print('Verified 161 missing colors, 17 light blue variants, 3918 Java controls and 4096 extended IDs')
+    print('Verified 161 missing colors, 17 light blue variants, 3892 Java controls and 4096 extended IDs')
+    print('Verified 198 wood states and 81920 layer pixels')
     print('Warm export matched and all generated input bytes stayed unchanged')
     if args.baseline:
         print('Verified upgrade from an older populated SQLite tile cache')
@@ -163,7 +211,7 @@ def main():
     for arg in ('exe', 'checkout', 'registry', 'client', 'jar'):
         parser.add_argument(arg, type=Path)
     parser.add_argument('--javafx', help='JavaFX module path')
-    parser.add_argument('--baseline', type=Path, help='previous Rust CLI with the original numeric colors')
+    parser.add_argument('--baseline', type=Path, help='Rust CLI before the wood or initial numeric color corrections')
     args = parser.parse_args()
     with TemporaryDirectory(prefix='numeric-map-') as temp:
         verify(Path(temp).resolve(), args)
