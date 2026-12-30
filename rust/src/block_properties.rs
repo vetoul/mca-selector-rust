@@ -30,55 +30,8 @@ const ZERO_TO_FIFTEEN: &[&str] = &[
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
 ];
 
-// Remaining multi-property states with no conversion between materials.
-// Restrict inheritance to known IDs. Single-property blocks and custom
-// placements still take a complete literal state. The vanilla registry
-// test exercises every multi-property ID and catches new families.
-fn has_placement_settings(id: &str) -> bool {
-    let Some(name) = id.strip_prefix("minecraft:") else {
-        return false;
-    };
-    matches!(
-        name,
-        "moving_piston"
-            | "chiseled_bookshelf"
-            | "creaking_heart"
-            | "jukebox"
-            | "light"
-            | "turtle_egg"
-            | "dried_ghast"
-            | "sea_pickle"
-            | "grindstone"
-            | "lectern"
-            | "bell"
-            | "sculk_sensor"
-            | "calibrated_sculk_sensor"
-            | "sculk_shrieker"
-            | "decorated_pot"
-            | "crafter"
-            | "trial_spawner"
-            | "vault"
-            | "icicle"
-            | "sulfur_spike"
-            | "ice_crystal"
-            | "amethyst_cluster"
-            | "large_amethyst_bud"
-            | "medium_amethyst_bud"
-            | "small_amethyst_bud"
-            | "mangrove_propagule"
-            | "shelf_mushroom"
-            | "pitcher_crop"
-            | "cave_vines"
-            | "pink_petals"
-            | "wildflowers"
-            | "leaf_litter"
-            | "big_dripleaf"
-            | "big_dripleaf_stem"
-            | "small_dripleaf"
-            | "pale_moss_carpet"
-            | "straw_bed"
-    ) || (name.ends_with("_coral_wall_fan") && crate::heights::known_block(id))
-}
+#[path = "placement_properties.rs"]
+mod placement;
 
 #[derive(Clone, Copy)]
 pub(super) enum PropertyEdit {
@@ -86,6 +39,8 @@ pub(super) enum PropertyEdit {
     // A vanilla state without a special transition. Keep stored fields and
     // matching scheduled updates, but recompute light and heights as needed.
     Vanilla,
+    CreakingHeart,
+    JukeboxPlaylist,
     Door(doors::Patch),
     Note(notes::Patch),
     BedOccupancy,
@@ -124,6 +79,17 @@ impl PropertyEdit {
         };
         if edits.is_empty() {
             return Ok(Self::Literal);
+        }
+        // Incompatible replacements and custom IDs request a literal state.
+        if change == BlockChange::Same
+            && let Some(schema) = placement::schema(to, edits)
+        {
+            Self::validate(to, edits, schema)?;
+            return Ok(match to {
+                "minecraft:creaking_heart" => Self::CreakingHeart,
+                "minecraft:jukebox" if edits.contains_key("playlist_mode") => Self::JukeboxPlaylist,
+                _ => Self::Vanilla,
+            });
         }
         if change == BlockChange::Same && to == "minecraft:structure_block" {
             return super::structure_blocks::Mode::parse(edits).map(Self::Structure);
@@ -325,14 +291,13 @@ impl PropertyEdit {
                         ("waterlogged", FLAG),
                     ],
                 ),
-                // Property names can change between versions, e.g. the
-                // creaking heart's active flag became a three-way state.
-                Some((Family::Head(_), _)) if change == BlockChange::Same => {
-                    return Ok(Self::Vanilla);
+                Some((Family::Head(_), true)) if change == BlockChange::Same => {
+                    (Self::Vanilla, &[("facing", HORIZONTAL), ("powered", FLAG)])
                 }
-                _ if change == BlockChange::Same && has_placement_settings(to) => {
-                    return Ok(Self::Vanilla);
-                }
+                Some((Family::Head(_), false)) if change == BlockChange::Same => (
+                    Self::Vanilla,
+                    &[("rotation", ZERO_TO_FIFTEEN), ("powered", FLAG)],
+                ),
                 _ => return Ok(Self::Literal),
             },
         };
@@ -639,6 +604,12 @@ impl PropertyEdit {
     }
 
     pub(super) fn check_version(self, version: i64) -> Result<()> {
+        if matches!(self, Self::JukeboxPlaylist) {
+            ensure!(
+                version == 0 || version > 5023,
+                "jukebox playlist_mode is unavailable through Minecraft 26.3, got DataVersion {version}"
+            );
+        }
         if let Self::Rail { edits_water: true } = self {
             ensure!(
                 version == 0 || version >= 2681,
@@ -679,6 +650,9 @@ impl PropertyEdit {
     }
 
     pub(super) fn merge(self, original: &mut Tags, edits: &Tags) -> Result<()> {
+        if matches!(self, Self::CreakingHeart) {
+            placement::check_heart(original, edits)?;
+        }
         if matches!(self, Self::Chest)
             && !edits.contains_key("type")
             && let Some(facing) = edits.get("facing").and_then(Value::as_str)
@@ -750,6 +724,10 @@ impl PropertyEdit {
 #[cfg(test)]
 #[path = "sign_properties_tests.rs"]
 mod sign_tests;
+
+#[cfg(test)]
+#[path = "placement_properties_tests.rs"]
+mod placement_tests;
 
 #[cfg(test)]
 #[path = "mechanism_properties_tests.rs"]

@@ -338,6 +338,26 @@ class VanillaCheck {
         return ticks;
     }
 
+    private void verifyPlacements(int batches) throws IOException {
+        int total = 0;
+        for (int i = 0; i < batches; i++) {
+            var root = Path.of("placements", Integer.toString(i));
+            var before = states(root.resolve("before.tsv"), read(root.resolve("input/region"), false));
+            var chunk = read(root.resolve("edited/region"), false);
+            var expected = root.resolve("after.tsv");
+            var after = states(expected, chunk);
+            check(before.keySet().equals(after.keySet()) && !before.isEmpty(), root);
+            for (var pos : before.keySet()) check(before.get(pos) != after.get(pos), pos);
+            var saved = Files.createDirectory(root.resolve("resaved"));
+            try (var file = region(saved); var output = file.getChunkDataOutputStream(origin)) {
+                NbtIo.write(chunk.write(), output);
+            }
+            check(after.equals(states(expected, read(saved, false))), root);
+            total += after.size();
+        }
+        System.out.println("Minecraft reopened " + total + " placement edits");
+    }
+
     private void verifyMaterials(Path root) throws IOException {
         var original = read(root.resolve("control"), true);
         var control = states(root.resolve("before.tsv"), original);
@@ -1093,6 +1113,14 @@ class VanillaCheck {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
+            if (args.length == 1 && args[0].equals("--placements")) {
+                test.generateHeights();
+                return;
+            }
+            if (args.length == 2 && args[0].equals("--verify-placements")) {
+                test.verifyPlacements(Integer.parseInt(args[1]));
+                return;
+            }
             if (args.length > 1 && args[0].equals("--materials")) {
                 for (int i = 1; i < args.length; i++) {
                     check(args[i].matches("(materials|doors|buildings|mechanisms|attachments|notes|rails)-[0-9]{3,4}"), args[i]);

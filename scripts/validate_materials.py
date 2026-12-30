@@ -398,7 +398,9 @@ def layout(version):
 
 def make_section(version, y, mapping, entries):
     indices, metadata = bytearray(4096), bytearray(2048)
-    modern = version >= 5141
+    # The installed 26.3, 26.4 and 26.4.1 clients all read id/properties.
+    # Classic Name/Properties entries decode as air at these data versions.
+    modern = version >= 5009
     air = n.Compound({"": n.String("minecraft:air")}) if modern else n.Compound(Name=n.String("minecraft:air"))
     palette = n.List[n.Compound]([air])
     for (x, height, z), source, props, bits in entries:
@@ -458,7 +460,7 @@ def replacements(version):
     return rules
 
 
-def material_region(version, entries, *, pending=()):
+def material_chunk(version, entries, *, pending=()):
     ys = sorted({pos[1] // 16 for pos, *_ in entries})
     sections = n.List([make_section(version, y, {}, entries) for y in ys])
     body = n.Compound(xPos=n.Int(0), zPos=n.Int(0))
@@ -471,8 +473,12 @@ def material_region(version, entries, *, pending=()):
         body = n.Compound(Level=body)
     else:
         body.update(sections=sections, block_entities=n.List[n.Compound](), yPos=n.Int(-4))
+    return n.File(dict(body, DataVersion=n.Int(version)))
+
+
+def material_region(version, entries, *, pending=()):
     buf = io.BytesIO()
-    n.File(dict(body, DataVersion=n.Int(version))).write(buf)
+    material_chunk(version, entries, pending=pending).write(buf)
     return bytes(fixture(buf.getvalue(), 0, 0))
 
 
@@ -1009,7 +1015,7 @@ def verify_water_edits(exe, root, version, entries, original):
             attrs = props | attrs
         if props.get("powered") == "true" and attrs.get("powered") == "false":
             unpowered.add(pos)
-        expected = dict(id=block, properties=attrs) if version >= 5141 else dict(Name=block, Properties=attrs)
+        expected = dict(id=block, properties=attrs) if version >= 5009 else dict(Name=block, Properties=attrs)
         assert actual == expected, (version, pos, actual, expected)
         checked += 1
         if props.get("waterlogged") == "true":

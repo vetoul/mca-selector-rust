@@ -269,11 +269,15 @@ def generate(root, exe, factory, version):
     # RegionFile can repair malformed headers on open. Give it its own copy.
     (case / "control").mkdir()
     (case / "control" / REGION.name).write_bytes(source)
+    write_states(case, before, after)
+    return sample
+
+
+def write_states(case, before, after):
     for label, states in (("before", before), ("after", after)):
         with (case / f"{label}.tsv").open("w", encoding="utf-8") as out:
             for pos, (name, properties) in states.items():
                 print(*pos, name, *(f"{k}={v}" for k, v in properties.items()), sep="\t", file=out)
-    return sample
 
 
 def generate_materials(root, exe, release):
@@ -1079,6 +1083,16 @@ def verify(args):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         client = args.minecraft / "versions" / args.version / (args.version + ".jar")
+        if args.placements:
+            from validate_placements import generate_placements
+            run_client(root, [*command, "--placements"])
+            exe = args.exe.resolve()
+            version = DATA_VERSIONS[args.version]
+            check_partial_states(root / "heights", exe, version)
+            batches, count = generate_placements(root, exe, version, write_states)
+            log = run_client(root, [*command, "--verify-placements", str(batches)])
+            assert f"Minecraft reopened {count} placement edits" in log
+            return
         if args.compasses:
             generate_compasses(root, args.exe.resolve(), args.version)
             return run_client(root, [*command, "--compasses"])
@@ -1189,6 +1203,7 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--placements", action="store_true", help="Edit and reopen placement properties using the installed block registry")
     fixture.add_argument("--materials", action="store_true", help="Load and resave block state replacements")
     fixture.add_argument("--signs", action="store_true", help="Load and resave partial sign edits and water ticks")
     fixture.add_argument("--storage", action="store_true", help="Load and resave storage swaps and partial block entity edits")
