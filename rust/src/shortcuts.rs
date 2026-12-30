@@ -138,6 +138,30 @@ mod tests {
         (temp, view, cx)
     }
 
+    fn worker_command(view: &Entity<Studio>, cx: &mut VisualTestContext, key: &str) {
+        // Let the worker finish before advancing
+        // the simulated event loop. Map reads are parked by java_map.
+        let (tx, rx) = async_channel::unbounded();
+        let previous = view.update(cx, |s, _| std::mem::replace(&mut s.tx, tx));
+        cx.simulate_keystrokes(key);
+        if key == "ctrl-o" {
+            // Consent to open another world, then cancel in the file dialog.
+            // The unsaved selection must survive unless a world actually opens.
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer("Discard selection");
+            cx.run_until_parked();
+        }
+        view.update(cx, |s, cx| {
+            assert!(s.busy, "{key}");
+            s.tx = previous;
+            s.inbox.push_back(rx.recv_blocking().unwrap());
+            s.poll(cx);
+            assert!(!s.busy && !s.error, "{key}: {}", s.status);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn java_copy_and_paste_across_windows(cx: &mut TestAppContext) {
         // The test platform owns its clipboard, but publication also opens
@@ -164,25 +188,8 @@ mod tests {
         };
         assert_eq!(std::env::var_os("LOCALAPPDATA"), Some(dir));
 
-        fn command(view: &Entity<Studio>, cx: &mut VisualTestContext, key: &str) {
-            // Let the actual copy/restore worker finish before advancing
-            // the simulated event loop. Map reads are parked by java_map.
-            let (tx, rx) = async_channel::unbounded();
-            let previous = view.update(cx, |s, _| std::mem::replace(&mut s.tx, tx));
-            cx.simulate_keystrokes(key);
-            view.update(cx, |s, cx| {
-                assert!(s.busy, "{key}");
-                s.tx = previous;
-                s.inbox.push_back(rx.recv_blocking().unwrap());
-                s.poll(cx);
-                assert!(!s.busy && !s.error, "{key}: {}", s.status);
-                cx.notify();
-            });
-            cx.run_until_parked();
-        }
-
         let (_source, first, a) = java_map(cx);
-        command(&first, a, "ctrl-c");
+        worker_command(&first, a, "ctrl-c");
         let owner = first.read_with(a, |s, _| s.world.as_ref().unwrap().base.clone());
         assert!(owner.ends_with("world"));
         let (_dest, second, b) = java_map(cx);
@@ -192,7 +199,7 @@ mod tests {
             s.camera.x = 32.5;
             s.camera.z = 3.5;
         });
-        command(&second, b, "ctrl-v");
+        worker_command(&second, b, "ctrl-v");
         second.read_with(b, |s, _| {
             let clip = s.tools.clipboard.as_ref().unwrap();
             assert_eq!(clip.source_base(), owner);
@@ -214,6 +221,65 @@ mod tests {
             assert_eq!(s.count, 1);
             assert!(s.selected.contains(1, 2));
         });
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    #[ignore = "requires Python and native Windows file dialogs on a private desktop"]
+    fn java_file_dialogs_cancel_without_losing_selection(cx: &mut TestAppContext) {
+        // RFD creates native dialogs on worker threads. The driver runs this
+        // test on a private desktop and closes only the expected child dialogs.
+        const CHILD: &str = "MCA_SELECTOR_DIALOG_DESKTOP";
+        let Some(dir) = std::env::var_os(CHILD) else {
+            let driver = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../scripts/verify_dialogs.py");
+            let status = std::process::Command::new("python")
+                .args(["-B", "-X", "utf8"])
+                .arg(driver)
+                .arg(std::env::current_exe().unwrap())
+                .status()
+                .unwrap();
+            assert!(status.success(), "dialog check failed: {status}");
+            return;
+        };
+        assert_eq!(std::env::var_os("LOCALAPPDATA").as_ref(), Some(&dir));
+        let root = std::path::PathBuf::from(dir);
+        assert_eq!(std::env::current_dir().unwrap(), root);
+        let (_temp, view, cx) = java_map(cx);
+        let (world, selection) = view.update(cx, |s, _| {
+            let mut pair = Selection::default();
+            pair.set(1, 2, true);
+            pair.set(2, 3, true);
+            s.change(pair);
+            let world = s.world.clone().unwrap();
+            s.tools.saves_folder = Some(world.base.clone().into());
+            (world, s.selected.clone())
+        });
+        for key in [
+            "ctrl-o",
+            "ctrl-shift-i",
+            "ctrl-i",
+            "ctrl-e",
+            "ctrl-shift-e",
+            "ctrl-d",
+            "ctrl-m",
+        ] {
+            worker_command(&view, cx, key);
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.status, "Ready", "{key}");
+                assert!(s.scan.is_none() && s.writing.is_none(), "{key}");
+                assert!(
+                    s.opening_from.is_none() && s.tools.clipboard.is_none(),
+                    "{key}"
+                );
+                assert!(Arc::ptr_eq(s.world.as_ref().unwrap(), &world), "{key}");
+                assert_eq!(s.selected, selection, "{key}");
+                assert!(s.unsaved_selection(), "{key}");
+                assert_eq!(s.count, 2, "{key}");
+            });
+        }
+        // An exact test filter that fails to match would also exit successfully.
+        std::fs::File::create_new(root.join("completed")).unwrap();
     }
 
     #[gpui::test]

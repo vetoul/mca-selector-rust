@@ -30,6 +30,8 @@ For the zoomed-out desktop map, run `cargo test --release --locked --bin mca-sel
 
 Run `cargo test --release --locked --bin mca-selector desktop::keyboard_pan::` to check movement at simulated refresh rates from 30 to 240 Hz, key combinations and focus changes. These tests use GPUI’s test window and a generated world.
 
+Run `cargo test --release --locked --bin mca-selector desktop::shortcuts:: -- --include-ignored --test-threads=1` on Windows with Python 3.11 or newer. The file dialog test starts a child on a private Windows desktop with a generated world. It sends the Java shortcuts for opening a world, importing chunks, loading and saving CSV, exporting, deleting and swapping chunks. It checks each native dialog title, cancels the dialog and verifies the same world and selection are still active. The Ctrl+O case accepts the unsaved-selection warning before cancelling the file picker.
+
 Run `cargo test --release --locked --bin mca-selector viewport::selection_edit::` for drag, undo and redo checks across region gaps, inverted CSVs and world reloads. The mixed drag test keeps a snapshot for a background job, verifies that undo invalidates the preview cache and checks the new count after the terrain changes.
 
 Run `cargo test --release --locked --bin mca-selector empty_positions` to check **Select empty chunks**. A two-region fixture has just one generated chunk. Drawing the first row selects 64 positions and both whole regions select 2,048. Both should count one live chunk. The tests cover adding, removing, inverted CSVs, oversize gesture cancellation, map and overview highlights, and GPUI input across the edge of generated terrain.
