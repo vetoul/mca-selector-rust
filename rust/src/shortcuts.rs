@@ -162,32 +162,116 @@ mod tests {
         cx.run_until_parked();
     }
 
+    // Isolate SQLite in a child process without changing the environment
+    // of other GPUI tests running at the same time.
+    fn isolated_profile(test: &str, database: &str) -> bool {
+        const CHILD: &str = "MCA_SELECTOR_SHORTCUT_TEST_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            assert_eq!(std::env::var_os("LOCALAPPDATA"), Some(dir));
+            return true;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(format!("desktop::shortcuts::tests::{test}"))
+            .arg("--nocapture")
+            .env("LOCALAPPDATA", tmp.path())
+            .env("APPDATA", tmp.path())
+            .env(CHILD, tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && tmp.path().join("MCA Selector").join(database).is_file(),
+            "{result:?}"
+        );
+        false
+    }
+
+    #[gpui::test]
+    fn java_cache_shortcuts_clear_only_the_requested_rows(cx: &mut TestAppContext) {
+        use mca_selector::{
+            fixture,
+            region::Writer,
+            tiles::{Tiles, cache_path},
+        };
+        if !isolated_profile(
+            "java_cache_shortcuts_clear_only_the_requested_rows",
+            "tiles.sqlite",
+        ) {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("world");
+        let layers = path.join("region");
+        std::fs::create_dir_all(&layers).unwrap();
+        let visible = Region(0, 0);
+        let selected = Region(-64, 0);
+        let other = Region(64, 0);
+        for r in [visible, selected, other] {
+            let mut writer = Writer::create(&layers.join(r.name())).unwrap();
+            writer
+                .push(0, 42, &fixture::chunk(r.0 * 32, 0, true).unwrap())
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        let world = Arc::new(World::open(&path).unwrap());
+        let db = cache_path().unwrap();
+        let cache = Tiles::open_world(&world, &db, Display::default()).unwrap();
+        for &r in world.regions.keys() {
+            cache.tile(r).unwrap();
+        }
+        let sql = rusqlite::Connection::open(db).unwrap();
+        let cached = || {
+            sql.prepare("SELECT x FROM tiles ORDER BY x")
+                .unwrap()
+                .query_map([], |row| row.get::<_, i32>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        assert_eq!(cached(), [-64, 0, 64]);
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut s = Studio::empty(None, win, cx);
+            s.world = Some(world);
+            s.map.java_keys = true;
+            s.camera = Camera::default();
+            s.pending.insert((s.epoch, visible));
+            let mut selection = Selection::default();
+            selection.set(selected.0 * 32, 0, true);
+            s.change(selection);
+            s
+        });
+        for (key, expected) in [
+            ("ctrl-j", &[0, 64][..]),
+            ("ctrl-k", &[64][..]),
+            ("ctrl-shift-k", &[][..]),
+        ] {
+            cx.simulate_keystrokes(key);
+            view.update(cx, |s, cx| {
+                assert!(matches!(s.cache_clear, CacheClear::Waiting(..)), "{key}");
+                // Start the real worker. Park automatic redraws between
+                // clears so that they cannot repopulate the inspected rows.
+                let (tx, rx) = async_channel::unbounded();
+                let previous = std::mem::replace(&mut s.tx, tx);
+                s.pending.clear();
+                s.poll_cache_clear();
+                s.tx = previous;
+                s.inbox.push_back(rx.recv_blocking().unwrap());
+                s.poll(cx);
+                assert!(!s.busy && !s.error, "{key}: {}", s.status);
+                assert!(matches!(s.cache_clear, CacheClear::Idle));
+                assert_eq!(cached(), expected, "{key}");
+                assert!(s.selected.contains(selected.0 * 32, 0));
+                s.pending.insert((s.epoch, visible));
+            });
+        }
+    }
+
     #[gpui::test]
     fn java_copy_and_paste_across_windows(cx: &mut TestAppContext) {
-        // The test platform owns its clipboard, but publication also opens
-        // SQLite. Isolate that path before creating the worker threads.
-        const CHILD: &str = "MCA_SELECTOR_CLIPBOARD_TEST_DIR";
-        let Some(dir) = std::env::var_os(CHILD) else {
-            let tmp = tempfile::tempdir().unwrap();
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "desktop::shortcuts::tests::java_copy_and_paste_across_windows",
-                    "--nocapture",
-                ])
-                .env("LOCALAPPDATA", tmp.path())
-                .env(CHILD, tmp.path())
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success()
-                    && tmp.path().join("MCA Selector/clipboard.sqlite").is_file(),
-                "{result:?}"
-            );
+        if !isolated_profile("java_copy_and_paste_across_windows", "clipboard.sqlite") {
             return;
-        };
-        assert_eq!(std::env::var_os("LOCALAPPDATA"), Some(dir));
-
+        }
         let (_source, first, a) = java_map(cx);
         worker_command(&first, a, "ctrl-c");
         let owner = first.read_with(a, |s, _| s.world.as_ref().unwrap().base.clone());

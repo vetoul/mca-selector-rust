@@ -1590,9 +1590,14 @@ Eight pairs of Rust release builds alternated launch order. For a sparse overvie
 
 In a separate temporary SQLite cache with 2,048 detail images and 8,192 previews, clearing a single region with two images fell from 1.109 to 0.127 ms. Each launch used the median of 19 clears after three warmups. Clearing the remaining 2,516 images in that dimension fell from 61.56 to 58.17 ms. Each run verified the other world still had 7,680 entries. These timings use synthetic 8 KiB and 1 KiB payloads.
 
+With a full 65,536-row coordinate index, clearing a one-region view fell from 22.82 to 0.26 ms. Clearing 33 selected regions fell from 30.44 to 1.70 ms. The earlier implementation scanned every stored coordinate above 32 regions. The 32-region case took 1.60 ms before and 1.65 ms after. The median for an inverted selection went from 699 to 633 ms, with more variation between launches. The editor now collects at most 256 keys at once for inverted clears.
+
+These are medians from eight alternating launch pairs on Windows against `bc8442b` with the same timing test. Each launch used a fresh SQLite database with 2,048 detail entries, 2,048 previews and small payloads to isolate index traversal. Each view or positive selection used two warmups and nine timed clears. The inverted case ran once per database. The test checks remaining row counts and excludes redrawing.
+
 ```powershell
 cargo test --release --locked --bin mca-selector time_visible_clear -- --ignored --nocapture
 cargo test --release --locked --no-default-features --test cache_clear time_cached_regions -- --ignored --nocapture
+cargo test --release --locked --test cache_clear time_indexed_clear -- --ignored --nocapture
 ```
 
 ## Reproduce the CLI benchmarks

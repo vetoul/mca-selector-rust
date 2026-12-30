@@ -109,6 +109,91 @@ fn selected_regions_handle_large_sparse_and_partial_inverted_masks() -> Result<(
 }
 
 #[test]
+fn indexed_eviction_matches_masks_across_gaps_variants_and_extreme_keys() -> Result<()> {
+    use mca_selector::selection::Mask;
+    use std::collections::BTreeSet;
+
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("test.sqlite");
+    let (mut active, key) = opened(&temp.path().join("map_%"), &db)?;
+    let (_, other) = opened(&temp.path().join("map_x"), &db)?;
+    let second = format!("{key}:alternate");
+    let mut sql = Connection::open(&db)?;
+    let mut mask = Selection::default();
+    let mut bit = Mask::default();
+    bit.set(1023, true);
+    let mut coords = Vec::new();
+    for x in [i32::MIN, -1000, -1, 0, 1, 12, i32::MAX] {
+        for z in [i32::MIN, -8, -7, -3, 0, 2, 3, 4, i32::MAX] {
+            let r = Region(x, z);
+            if z == i32::MAX || z == -7 {
+                mask.set_mask(r, bit);
+            } else if z != 0 {
+                mask.set_mask(r, Mask::FULL);
+            }
+            coords.push(r);
+        }
+    }
+    // Cross multiple read/write batches with both retained and deleted
+    // coordinates inside each batch. Partial exclusions must still evict.
+    for z in 10..1040 {
+        let r = Region(3, z);
+        match z % 4 {
+            0 => mask.set_mask(r, Mask::FULL),
+            1 => mask.set_mask(r, bit),
+            _ => {}
+        }
+        coords.push(r);
+    }
+    // Miss several consecutive keys before and after a populated run.
+    for z in -900..-20 {
+        mask.set_mask(Region(-1, z), Mask::FULL);
+    }
+    for inverted in [false, true] {
+        mask.inverted = inverted;
+        let mut keep = [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
+        let tx = sql.transaction()?;
+        let mut removed = 0;
+        for (variant, name) in [&key, &second, &other].into_iter().enumerate() {
+            for (slot, &r) in coords.iter().enumerate() {
+                if variant == 1 && slot % 3 == 1 {
+                    continue;
+                }
+                insert(&tx, name, r)?;
+                tx.execute(
+                    "INSERT INTO coordinate_checks(world,x,z,token) VALUES(?1,?2,?3,x'01')",
+                    params![name, r.0, r.1],
+                )?;
+                if name == &other || mask.mask(r).is_empty() {
+                    keep[0].insert((name.clone(), r));
+                    keep[1].insert((format!("{name}:stride=16"), r));
+                    keep[2].insert((name.clone(), r));
+                } else {
+                    removed += 2;
+                }
+            }
+        }
+        tx.commit()?;
+        assert_eq!(active.clear(&mask)?, removed);
+        assert_eq!(active.clear(&mask)?, 0);
+        for (table, expected) in ["tiles", "previews", "coordinate_checks"]
+            .into_iter()
+            .zip(keep)
+        {
+            let mut statement = sql.prepare(&format!("SELECT world,x,z FROM {table}"))?;
+            let actual = statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, Region(row.get(1)?, row.get(2)?)))
+                })?
+                .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+            assert_eq!(actual, expected, "{table}, inverted={inverted}");
+            sql.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn failed_preview_delete_rolls_back_both_tables() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = temp.path().join("test.sqlite");
@@ -183,5 +268,93 @@ fn time_cached_regions() -> Result<()> {
         Tiles::open(&temp.path().join("map_x"), &db, Display::default())?.clear(&all)?,
         7680
     );
+    Ok(())
+}
+
+// The search index can cover 65,536 regions, even when only a few
+// of their images are resident. Keep payloads small to isolate key lookup.
+#[test]
+#[ignore = "Measures cache eviction with a full stored-coordinate index"]
+fn time_indexed_clear() -> Result<()> {
+    use mca_selector::selection::Mask;
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("indexed.sqlite");
+    let (mut cache, key) = opened(&temp.path().join("map"), &db)?;
+    let mut sql = Connection::open(&db)?;
+    let tx = sql.transaction()?;
+    {
+        let mut add = tx.prepare(
+            "INSERT INTO coordinate_checks(world,x,z,token) VALUES(?1,?2,?3,zeroblob(32))",
+        )?;
+        for x in -128..128 {
+            for z in -128..128 {
+                add.execute(params![key, x, z])?;
+                if (-4..4).contains(&x) {
+                    insert(&tx, &key, Region(x, z))?;
+                }
+            }
+        }
+    }
+    tx.commit()?;
+    let remaining = || {
+        sql.query_row("SELECT count(*) FROM coordinate_checks", [], |r| {
+            r.get::<_, i32>(0)
+        })
+    };
+    let mut expected = 65_536;
+    let mut images = 4096;
+    assert_eq!(remaining()?, expected);
+    for (offset, (label, width)) in [
+        ("view", 1),
+        ("point", 1),
+        ("small", 32),
+        ("medium", 33),
+        ("wide", 256),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut times = Vec::new();
+        for run in 0..11 {
+            let z = -128 + run * 5 + offset as i32;
+            let start = -(width / 2);
+            let mut selection = Selection::default();
+            for x in start..start + width {
+                selection.set_mask(Region(x, z), Mask::FULL);
+            }
+            let before = Instant::now();
+            let removed = if label == "view" {
+                cache.clear_visible([0, z, 0, z])?
+            } else {
+                cache.clear(&selection)?
+            };
+            let elapsed = before.elapsed().as_micros();
+            assert_eq!(removed, width.min(8) as usize * 2);
+            images -= removed;
+            expected -= width;
+            assert_eq!(remaining()?, expected);
+            if run > 1 {
+                times.push(elapsed);
+            }
+        }
+        times.sort_unstable();
+        println!("clear {label} median_us={}", times[4]);
+    }
+    let mut inverse = all();
+    inverse.set_mask(Region(0, 64), Mask::default());
+    inverse.set(0, 65 * 32, false);
+    let before = Instant::now();
+    assert_eq!(cache.clear(&inverse)?, images - 2);
+    println!("clear inverted total_us={}", before.elapsed().as_micros());
+    assert_eq!(remaining()?, 1);
+    assert_eq!(
+        sql.query_row("SELECT x,z FROM coordinate_checks", [], |r| Ok(Region(
+            r.get(0)?,
+            r.get(1)?
+        )))?,
+        Region(0, 64)
+    );
+    assert_eq!(cache.clear(&all())?, 2);
+    assert_eq!(remaining()?, 0);
     Ok(())
 }
