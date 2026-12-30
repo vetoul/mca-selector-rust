@@ -49,6 +49,19 @@ Across all 60 actions, the median fell from 204.2 to 46.3 ms for whole regions a
 
 In a separate 12-pair comparison, the same 20 dense whole-region drags took **31.1 ms in Java 2.9 and 21.1 ms in Rust**. The Java harness used the original JAR’s [selection API](https://github.com/Querz/mcaselector/blob/88884a9b41dc834189eb90a872388fb226d77985/src/main/java/net/querz/mcaselector/selection/Selection.java) in the desktop's coordinate order on JDK 24. Only Rust recorded undo history. Both programs checked all regions and live counts. Chunk mode differs on empty positions, so its timings above compare only Rust builds.
 
+### Growing parallel strips
+
+A radius search can expand consecutive identical rows together. On a 128 × 128 region grid, the selection contained 11 full-height strips one region wide, 12 regions apart. Expansion stayed within the grid. The test checked every resulting region mask after timing.
+
+| Radius in chunks | Regions selected | [Previous](https://github.com/vetoul/mca-selector-rust/commit/c53347ed87c8810f214dd5fdde357f2f6ca9e43b) | Grouped rows |
+| ---: | ---: | ---: | ---: |
+| 32 | 4,224 | 10.91 ms | 2.02 ms |
+| 128 | 12,544 | 43.48 ms | 6.40 ms |
+
+These Windows medians cover the selection calculation alone in isolated release builds. We alternated launch order for 12 measured pairs after two warmups. Scattered matches may have few repeated rows. To run the same layout in the workspace, use `cargo test --release --locked --test selection_radius large_radius_strips -- --exact --ignored --nocapture`. Copy `rust/tests/selection_radius.rs` into a separate checkout to test the previous revision.
+
+On a separate 8 × 8 region fixture, the Windows CLIs searched for `xPos >= -32 AND xPos < 0` with radius 32. The scope covered region X from −2 through 0 and Z from −4 through 3. All 21 CSVs matched the expected 24,576 positions. Median time including startup and output was 111 ms for the previous Rust build, 113 ms with grouped rows and 959 ms for Java 2.9. Peak working set was about 15 MiB for both Rust builds and 320 MiB for Java. Each had one worker, one writer and fresh application caches. We ran one warmup and all six launch orders using copies of the central 64 regions from the generated scale64 world. The small Rust timing difference was within the run-to-run spread.
+
 ## Block counts and custom overlays
 
 Each cell reports median time including startup and median peak working set on Windows. All three builds used the same selection, one worker, one writer and a fresh profile. One warmup preceded six measured runs per build and query in all six launch orders. Java 2.9 used its unmodified desktop sum API on JDK 24 with a 512 MiB heap limit. Runs used below-normal priority on a shared PC.

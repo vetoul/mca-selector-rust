@@ -109,6 +109,17 @@ impl Row {
         } else {
             (source, dx)
         };
+        // Staggered rows can widen the same set of strips on the way
+        // in, then contribute nothing once a closer row covers them.
+        if self.spans.len() == source.len()
+            && self
+                .spans
+                .iter()
+                .zip(source)
+                .all(|(&(a, b), &(x, y))| a <= x - dx && b >= y + dx)
+        {
+            return;
+        }
         let mut old = self.spans.as_slice();
         scratch.clear();
         for &(start, end) in source {
@@ -273,8 +284,31 @@ pub(super) fn grow(
         }
         out.targets = Some(targets);
     }
-    let mut spans = Vec::new();
     let mut scratch = Vec::new();
+    let mut expand_rows = |first: i32, last: i32, spans: &[Span]| -> Result<()> {
+        let max_gap = spans
+            .windows(2)
+            .map(|pair| pair[1].0 - pair[0].1 - 1)
+            .max()
+            .unwrap_or(0);
+        // For identical consecutive rows, the closest one gives the widest
+        // disc at every destination. Sweep the whole strip just once.
+        for z in first - radius..=last + radius {
+            ensure!(active(), "Expansion cancelled");
+            let row = &mut band[z.rem_euclid(height) as usize];
+            if row.z != z {
+                row.flush(&mut out);
+                row.z = z;
+            }
+            let dz = z.abs_diff(z.clamp(first, last)) as usize;
+            row.include(spans, widths[dz] - min_width, max_gap, &mut scratch);
+        }
+        Ok(())
+    };
+
+    let mut pending = Vec::new();
+    let mut spans = Vec::new();
+    let (mut first, mut last) = (0, 0);
     for (rz, regions) in rows {
         for line in 0..32 {
             ensure!(active(), "Expansion cancelled");
@@ -282,27 +316,21 @@ pub(super) fn grow(
             if spans.is_empty() {
                 continue;
             }
-            let max_gap = spans
-                .windows(2)
-                .map(|pair| pair[1].0 - pair[0].1 - 1)
-                .max()
-                .unwrap_or(0);
-            for dz in -radius..=radius {
-                ensure!(active(), "Expansion cancelled");
-                let z = rz * 32 + line as i32 + dz;
-                let row = &mut band[z.rem_euclid(height) as usize];
-                if row.z != z {
-                    row.flush(&mut out);
-                    row.z = z;
-                }
-                row.include(
-                    &spans,
-                    widths[dz.unsigned_abs() as usize] - min_width,
-                    max_gap,
-                    &mut scratch,
-                );
+            let z = rz * 32 + line as i32;
+            if last + 1 == z && pending == spans {
+                last = z;
+                continue;
             }
+            if !pending.is_empty() {
+                expand_rows(first, last, &pending)?;
+            }
+            std::mem::swap(&mut pending, &mut spans);
+            first = z;
+            last = z;
         }
+    }
+    if !pending.is_empty() {
+        expand_rows(first, last, &pending)?;
     }
     for row in &mut band {
         ensure!(active(), "Expansion cancelled");
