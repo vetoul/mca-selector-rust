@@ -23,6 +23,7 @@ impl Run {
 #[derive(Default)]
 pub(super) struct Runs {
     bounds: Option<[i32; 4]>,
+    occupied_rows: (i32, i32),
     data: Vec<Run>,
 }
 
@@ -54,10 +55,13 @@ impl Runs {
         let small = world.regions.len() <= 128;
         self.data.clear();
         self.bounds = Some(bounds);
+        self.occupied_rows = (i32::MAX, i32::MIN);
         for (&region, present) in world.regions.range(keys) {
             if region.1 < top || region.1 > bottom || present.is_empty() {
                 continue;
             }
+            self.occupied_rows.0 = self.occupied_rows.0.min(region.1);
+            self.occupied_rows.1 = self.occupied_rows.1.max(region.1);
             while masks.peek().is_some_and(|(key, _)| **key < region) {
                 masks.next();
             }
@@ -98,6 +102,69 @@ impl Runs {
                 alpha,
             });
         }
+    }
+
+    pub(super) fn covers(&self, [left, top, right, bottom]: [i32; 4]) -> bool {
+        self.bounds
+            .is_some_and(|[x0, z0, x1, z1]| x0 <= left && z0 <= top && x1 >= right && z1 >= bottom)
+    }
+
+    /// Find the closest occupied region center in a covered window. A run
+    /// contains consecutive nonempty rows, so only its nearest row can win.
+    pub(super) fn nearest(
+        &self,
+        [left, top, right, bottom]: [i32; 4],
+        (x, z): (f64, f64),
+    ) -> Option<Region> {
+        // Far above or below a thin strip of terrain, horizontal distance
+        // alone would keep thousands of impossible candidates in the walk.
+        let first = top.max(self.occupied_rows.0);
+        let last = bottom.min(self.occupied_rows.1);
+        if first > last {
+            return None;
+        }
+        let center = |r: i32| f64::from(r) * 32. + 16.;
+        let dz = z - z.clamp(center(first), center(last));
+        let min_dz2 = dz * dz;
+        let column = (x / 32.).floor() as i32;
+        let row = (z / 32.).floor() as i32;
+        let mid = self.data.partition_point(|run| run.first.0 < column);
+        let mut best = None;
+        let mut distance = f64::INFINITY;
+        let mut visit = |run: &Run| {
+            let Region(rx, rz) = run.first;
+            let dx = center(rx) - x;
+            let dx2 = dx * dx;
+            // Both walks move away from the pointer. Keep equality for
+            // ties, which the original X-then-Z traversal resolved by key.
+            if rx < left || rx > right || dx2 + min_dz2 > distance {
+                return false;
+            }
+            let start = top.max(rz);
+            let end = bottom.min(run.last());
+            if start <= end {
+                let squared = |rz| {
+                    let dz = center(rz) - z;
+                    dx2 + dz * dz
+                };
+                let mut nearest = row.clamp(start, end);
+                let d = squared(nearest);
+                // Even just beyond a row boundary a large horizontal
+                // distance can round the two squared distances to a tie.
+                if nearest > start && squared(nearest - 1) == d {
+                    nearest -= 1;
+                }
+                let candidate = Region(rx, nearest);
+                if d < distance || (d == distance && Some(candidate) < best) {
+                    distance = d;
+                    best = Some(candidate);
+                }
+            }
+            true
+        };
+        self.data[mid..].iter().all(&mut visit);
+        self.data[..mid].iter().rev().all(visit);
+        best
     }
 
     pub(super) fn visit(
@@ -153,10 +220,7 @@ impl Runs {
                 }
             }
         };
-        if !self
-            .bounds
-            .is_some_and(|[x0, z0, x1, z1]| x0 <= left && z0 <= top && x1 >= right && z1 >= bottom)
-        {
+        if !self.covers(view) {
             // Include a margin for short pans. Always clip to the original
             // view before counting regions or projecting their markers.
             let dx = (right - left) / 8;

@@ -1,4 +1,7 @@
-use super::{Camera, Mask, Region, World, marker_size, sample};
+use super::{
+    Camera, CoverageCache, Highlights, Mask, Region, Selection, World, marker_size, sample,
+};
+use std::sync::Arc;
 
 // Keep the previous lookup to compare the exact chunk, including tie order
 // when multiple subpixel markers share the pointer.
@@ -61,6 +64,9 @@ fn marker_choices_match_the_full_column_scan() {
         sparse_world(19, 67, 1),
         sparse_world(31, 17, 100_000),
     ] {
+        let world = Arc::new(world);
+        let mut cache = CoverageCache::default();
+        let selection = Arc::new(Selection::default());
         for width in [900., 8192.] {
             for scale in [0.25, 0.249, 0.04, 0.03125, 0.027, 0.01, 0.00001] {
                 let mut camera = Camera {
@@ -68,12 +74,13 @@ fn marker_choices_match_the_full_column_scan() {
                     width,
                     ..Default::default()
                 };
+                cache.get(camera, &world, &selection, None, Highlights::default());
                 for i in -64..=64 {
                     camera.x = f64::from(i * 7);
                     camera.z = f64::from(i * 13);
                     let p = (width * 0.5 + f64::from(i % 5), camera.height * 0.5);
                     assert_eq!(
-                        camera.pick(p, &world),
+                        camera.pick(p, &world, &cache),
                         reference(&camera, p, &world),
                         "width={width}, scale={scale}, i={i}, regions={}",
                         world.regions.len()
@@ -93,9 +100,75 @@ fn exact_hits_beat_markers_and_ties_use_region_order() {
     };
     let p = (camera.width * 0.5, camera.height * 0.5);
     // All four centers are equidistant from the pointer at the origin.
-    assert_eq!(camera.pick(p, &world), (-32, -32));
+    let cache = CoverageCache::default();
+    assert_eq!(camera.pick(p, &world, &cache), (-32, -32));
     world.regions.get_mut(&Region(0, 0)).unwrap().set(0, true);
-    assert_eq!(camera.pick(p, &world), (0, 0));
+    assert_eq!(camera.pick(p, &world, &cache), (0, 0));
+}
+
+#[test]
+fn overview_runs_preserve_ties_empty_regions_and_world_identity() {
+    let mut world = sparse_world(5, 90, 1);
+    world.regions.insert(Region(0, 0), Mask::default());
+    let world = Arc::new(world);
+    let mut cache = CoverageCache::default();
+    let camera = Camera {
+        scale: 0.001,
+        ..Default::default()
+    };
+    let p = (camera.width * 0.5, camera.height * 0.5);
+    let mut selected = Selection::default();
+    selected.set(-32, -32, true);
+    cache.get(
+        camera,
+        &world,
+        &Arc::new(selected),
+        None,
+        Highlights::default(),
+    );
+    assert!(cache.runs.covers([-110, -110, 110, 110]));
+    // Force holes in the exact cells, with several adjacent runs per column.
+    for x in [-96., -32., 0., 16., 320., 4000.] {
+        for z in [-1440., -32., 0., 16., 32., 64.00000001, 1440., 5500.] {
+            let c = Camera { x, z, ..camera };
+            assert_eq!(
+                c.pick(p, &world, &cache),
+                reference(&c, p, &world),
+                "{x},{z}"
+            );
+        }
+    }
+    let other = sparse_world(1, 1, 1);
+    assert!(
+        cache
+            .pick(&other, [-1, -1, 1, 1], (0., 0.), (0, 0))
+            .is_none()
+    );
+    assert!(
+        cache
+            .pick(&world, [0, 0, 1_000_000, 1], (0., 0.), (0, 0))
+            .is_none()
+    );
+}
+
+#[test]
+fn cached_strip_handles_ties_misses_and_pans_into_empty_space() {
+    let world = Arc::new(sparse_world(256, 1, 1));
+    let selection = Arc::new(Selection::default());
+    let mut cache = CoverageCache::default();
+    let mut c = Camera {
+        scale: 0.001,
+        ..Default::default()
+    };
+    let p = (c.width * 0.5, c.height * 0.5);
+    for center in [0., 1_000_000., 0.] {
+        c.z = center;
+        cache.get(c, &world, &selection, None, Highlights::default());
+        for offset in [-3501., -3500., -3100., 0., 3531., 3532.] {
+            c.z = center + offset;
+            assert_eq!(c.pick(p, &world, &cache), reference(&c, p, &world));
+        }
+    }
 }
 
 #[test]
@@ -110,7 +183,7 @@ fn compare_marker_picking() {
         ("row miss", 65536, 1, 1, 0.00001, 1_000_000.),
         ("outposts", 65536, 1, 100, 0.0001, 16.),
     ] {
-        let world = sparse_world(width, height, spacing);
+        let world = Arc::new(sparse_world(width, height, spacing));
         let points: Vec<_> = (0..512)
             .map(|i| {
                 let c = Camera {
@@ -126,24 +199,32 @@ fn compare_marker_picking() {
                 (c, p)
             })
             .collect();
+        // Time only the lookup. Drawing the overview already builds the runs.
+        let empty = CoverageCache::default();
+        let mut cache = CoverageCache::default();
+        cache.get(
+            points[0].0,
+            &world,
+            &Arc::new(Selection::default()),
+            None,
+            Highlights::default(),
+        );
         let run = |old| {
             let start = Instant::now();
             let result: Vec<_> = points
                 .iter()
-                .map(|(c, p)| {
-                    if old {
-                        reference(c, *p, black_box(&world))
-                    } else {
-                        c.pick(*p, black_box(&world))
-                    }
-                })
+                .map(|(c, p)| c.pick(*p, black_box(&world), if old { &empty } else { &cache }))
                 .collect();
             (
                 result,
                 start.elapsed().as_secs_f64() * 1e6 / points.len() as f64,
             )
         };
-        let expected = run(true).0;
+        let expected: Vec<_> = points
+            .iter()
+            .map(|(c, p)| reference(c, *p, &world))
+            .collect();
+        assert_eq!(run(true).0, expected);
         assert_eq!(run(false).0, expected);
         for round in 1..=6 {
             let mut times = [0.; 2];

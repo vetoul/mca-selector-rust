@@ -30,6 +30,24 @@ pub struct CoverageCache {
 }
 
 impl CoverageCache {
+    /// None requests an index scan. A covered miss returns the raw cell.
+    /// Selection and color changes never alter which regions are occupied.
+    pub(super) fn pick(
+        &self,
+        world: &World,
+        bounds: [i32; 4],
+        point: (f64, f64),
+        cell: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        if !std::ptr::eq(self.world.as_ptr(), world) || !self.runs.covers(bounds) {
+            return None;
+        }
+        let Some(region) = self.runs.nearest(bounds, point) else {
+            return Some(cell);
+        };
+        Some(region.chunk(world.regions.get(&region)?.indices().next()?))
+    }
+
     pub fn set_include_empty(&mut self, include: bool) {
         if self.include_empty != include {
             self.include_empty = include;

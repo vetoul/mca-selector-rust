@@ -16,7 +16,7 @@ pub(super) enum Section {
 pub(super) enum Control {
     Panel,
     Section(Section),
-    Go,
+    Go { zoom_in: bool },
     Focus,
     ResetZoom,
     ResetView,
@@ -285,12 +285,14 @@ impl Studio {
                     return;
                 }
             }
-            Control::Go => {
+            Control::Go { zoom_in } => {
                 match location(&self.map.jump) {
                     Ok((x, z)) => {
                         self.camera.x = x;
                         self.camera.z = z;
-                        self.camera.scale = self.camera.scale.max(16.);
+                        if zoom_in {
+                            self.camera.scale = self.camera.scale.max(16.);
+                        }
                         self.hover = None;
                         self.status = format!(
                             "{}   ·   {}, {}",
@@ -580,7 +582,7 @@ impl Studio {
                     .child(hint(JUMP_HINT))
                     .child(
                         row()
-                            .child(button(cx, "Go", Action::Map(Control::Go), true))
+                            .child(button(cx, "Go", Action::Map(Control::Go { zoom_in: false }), true))
                             .child(button(
                                 cx,
                                 "Reset zoom",

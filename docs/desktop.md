@@ -113,7 +113,8 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Horizontal wheel or Shift+wheel | Pan horizontally |
 | WASD or arrow keys | Hold to pan, combine directions to move diagonally, hold Shift for double speed |
 | Ctrl+P | Save a PNG of the current map view, including visible selections, coordinates, markers and grids. |
-| Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
+| Ctrl+G | Enter coordinates. **Enter** keeps your zoom. **Shift+Enter** zooms in to at least 100%. |
+| Ctrl+0 | Reset zoom to 100% |
 | E | Open or close the **Style** tab for rendering settings |
 | Ctrl+, | Open **Settings** on the welcome screen or **World** settings on the map |
 | F1 | Open or close the About panel and shortcut list |
@@ -237,7 +238,9 @@ If you drop several items, the editor uses the first matching file or folder. It
 
 ## Navigate and style the map
 
-**View → Map** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. Under **View → Overlay**, the default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. **Smooth overlay** switches to a blue-to-red heatmap at half opacity. Built-in metrics blend across region borders on the map and in saved PNGs. If an adjacent file is unreadable, the preview stops blending at that edge. An export that needs the unreadable samples reports the error. Script overlays smooth each region separately. **Save view defaults** remembers the choice.
+**View → Map** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. In builds after v0.1.0, **Go** and **Enter** center the map at the current scale. Use **Shift+Enter** in the coordinate field to zoom in to the destination. It keeps any zoom above 100%.
+
+Under **View → Overlay**, the default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. **Smooth overlay** switches to a blue-to-red heatmap at half opacity. Built-in metrics blend across region borders on the map and in saved PNGs. If an adjacent file is unreadable, the preview stops blending at that edge. An export that needs the unreadable samples reports the error. Script overlays smooth each region separately. **Save view defaults** remembers the choice.
 
 In builds after v0.1.0, move the pointer over the map to read **Block**, **Chunk** and **Region** in the status bar. Each pair is X, Z. Block −1, −1 belongs to chunk −1, −1 and region −1, −1. At low zoom, a marker can point to a different chunk from the one directly under the cursor. In that case the status bar shows the marker’s chunk and region and omits the block coordinates.
 

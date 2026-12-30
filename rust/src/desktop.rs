@@ -1463,7 +1463,7 @@ impl Studio {
             && self.tools.offset.is_none()
             && let Some(world) = &self.world
         {
-            self.camera.pick(p, world)
+            self.camera.pick(p, world, &self.coverage_cache)
         } else {
             self.camera.chunk_at(p)
         };

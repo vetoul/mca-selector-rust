@@ -76,7 +76,7 @@ impl Camera {
     }
     /// A region in the overview can occupy less than one screen pixel.
     /// Let the full marker act as a target and focus a real chunk in it.
-    pub fn pick(&self, p: (f64, f64), world: &World) -> (i32, i32) {
+    pub fn pick(&self, p: (f64, f64), world: &World, cache: &CoverageCache) -> (i32, i32) {
         let cell = self.chunk_at(p);
         if self.scale >= TERRAIN_SCALE {
             return cell;
@@ -107,7 +107,7 @@ impl Camera {
         let max = Region(hi.0 >> 5, hi.1 >> 5);
         // Small targets can cross a few region columns. Bound Z inside each
         // one to avoid visiting its entire length. For a distant overview,
-        // traverse the stored keys once instead of seeking across empty space.
+        // reuse the compressed rows already drawn if they cover the target.
         if max.0 - min.0 < 8 {
             for column in min.0..=max.0 {
                 let keys = Region(column, min.1)..=Region(column, max.1);
@@ -115,6 +115,8 @@ impl Camera {
                     consider(r, mask);
                 }
             }
+        } else if let Some(chunk) = cache.pick(world, [min.0, min.1, max.0, max.1], (x, z), cell) {
+            return chunk;
         } else {
             for (&r, mask) in world.regions.range(min..=max) {
                 if (min.1..=max.1).contains(&r.1) {

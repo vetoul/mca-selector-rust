@@ -481,6 +481,40 @@ async fn gesture_views(
         let studio = root.downcast::<Studio>().unwrap();
         check_drag_frames(studio, win, cx, position)
     })??;
+    // A coordinate jump from the overview must stay there until the user
+    // requests detail. Use the real scheduler for the transition back to
+    // terrain, including the first tile request after overview cancellation.
+    let (expected, overview) = cx.update_window(handle, |root, win, cx| -> Result<_> {
+        let studio = root.downcast::<Studio>().unwrap();
+        studio.update(cx, |s, cx| {
+            s.reset_tiles();
+            s.camera.scale = 0.01;
+            s.map.jump = "r -4 3".into();
+            s.act(Action::Map(Control::Go { zoom_in: false }), win, cx);
+        });
+        win.draw(cx).clear(cx);
+        let s = studio.read(cx);
+        ensure!((s.camera.x, s.camera.z, s.camera.scale) == (-112., 112., 0.01));
+        ensure!(s.pending.is_empty() && s.batches == 0);
+        let overview = s.map_checksum(win, &win.render_to_image()?)?;
+        let expected = studio.update(cx, |s, cx| {
+            s.act(Action::Map(Control::Go { zoom_in: true }), win, cx);
+            s.visible.get(s.camera, &world).len()
+        });
+        ensure!(expected > 0);
+        Ok((expected, overview))
+    })??;
+    wait_for_tiles(cx, handle, changes, expected).await?;
+    cx.update_window(handle, |root, win, cx| -> Result<()> {
+        let studio = root.downcast::<Studio>().unwrap();
+        let s = studio.read(cx);
+        ensure!((s.camera.x, s.camera.z, s.camera.scale) == (-112., 112., 16.));
+        ensure!(s.count == 0 && s.undo.is_empty() && s.redo.len() == 1);
+        let detail = s.map_checksum(win, &win.render_to_image()?)?;
+        ensure!(overview != detail, "Missing terrain after coordinate jump");
+        println!("Verified coordinate jump overview={overview} detail={detail} tiles={expected}");
+        Ok(())
+    })??;
     Ok(())
 }
 

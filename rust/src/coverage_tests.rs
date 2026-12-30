@@ -223,11 +223,12 @@ fn overlap_preserves_selection_and_interaction() {
         camera.width * 0.5 + (x as f64 - camera.x) * camera.scale + 2.,
         camera.height * 0.5 + (z as f64 - camera.z) * camera.scale - 2.,
     );
-    let hit = camera.pick(p, &w);
-    assert_eq!(Region::at(hit.0, hit.1).0, Region(58000, 30000));
     let mut cache = CoverageCache::default();
+    let hit = camera.pick(p, &w, &cache);
+    assert_eq!(Region::at(hit.0, hit.1).0, Region(58000, 30000));
     let sel = Arc::new(selected);
     let a = cache.get(camera, &w, &sel, None, Highlights::default());
+    assert_eq!(camera.pick(p, &w, &cache), hit);
     let b = cache.get(camera, &w, &sel, None, Highlights::default());
     assert!(Arc::ptr_eq(&a.image, &b.image));
     let next = Highlights {
@@ -443,6 +444,12 @@ fn fragmented_views_stream_at_the_limit_without_losing_regions() {
             Highlights::default(),
         );
         assert_eq!(frame.regions, len as usize);
+        assert!(!cache.runs.covers(c.region_bounds()));
+        let p = (c.width * 0.5, c.height * 0.5);
+        assert_eq!(
+            c.pick(p, &world, &cache),
+            c.pick(p, &world, &CoverageCache::default())
+        );
     }
 }
 

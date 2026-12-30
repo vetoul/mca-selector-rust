@@ -435,7 +435,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn submit(&mut self, mut edit: Editing, win: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, mut edit: Editing, shift: bool, win: &mut Window, cx: &mut Context<Self>) {
         match edit.field {
             Field::Find(target) => {
                 if let Some(action) = self.field_search[target as usize].selected(target) {
@@ -512,7 +512,7 @@ impl Studio {
             Field::Low | Field::High | Field::Hue(_) | Field::OverlayData => {
                 self.act(Action::Map(Control::Apply), win, cx)
             }
-            Field::Jump => self.act(Action::Map(Control::Go), win, cx),
+            Field::Jump => self.act(Action::Map(Control::Go { zoom_in: shift }), win, cx),
         }
     }
 
@@ -638,7 +638,7 @@ impl Studio {
             }
             "enter" => {
                 cx.stop_propagation();
-                self.submit(edit, win, cx);
+                self.submit(edit, shift, win, cx);
                 return;
             }
             "a" if ctrl => buffer.caret = Caret::select(0..value.len()),

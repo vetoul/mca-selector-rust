@@ -392,19 +392,43 @@ mod tests {
         view.read_with(cx, |s, _| {
             assert!(s.map.open && s.map.section == Section::Style)
         });
+        view.update(cx, |s, _| {
+            // Crossing the overview threshold invalidates the parked terrain
+            // request in java_map. Render headers at every zoom so no Rayon
+            // worker can wake the single-threaded GPUI test scheduler.
+            s.map.style.level = 1;
+            s.camera.scale = 0.03125;
+        });
         cx.simulate_keystrokes("ctrl-g");
         cx.simulate_input("c -1 3");
         cx.simulate_keystrokes("enter");
         view.read_with(cx, |s, _| {
             assert!(s.map.open && s.map.section == Section::Map);
             assert_eq!((s.camera.x, s.camera.z), (-0.5, 3.5));
+            assert_eq!(s.camera.scale, 0.03125);
+        });
+        cx.simulate_keystrokes("ctrl-g");
+        cx.simulate_input("r 1 -2");
+        cx.simulate_keystrokes("shift-enter");
+        view.read_with(cx, |s, _| {
+            assert_eq!((s.camera.x, s.camera.z), (48., -48.));
+            assert_eq!(s.camera.scale, 16.);
         });
         cx.simulate_keystrokes("ctrl-=");
-        view.read_with(cx, |s, _| assert!(s.camera.scale > 16.));
+        let scale = view.read_with(cx, |s, _| s.camera.scale);
+        assert!(scale > 16.);
+        cx.simulate_keystrokes("ctrl-g");
+        cx.simulate_input("-17 4");
+        cx.simulate_keystrokes("shift-enter");
+        view.read_with(cx, |s, _| {
+            assert_eq!((s.camera.x, s.camera.z), (-17. / 16., 0.25));
+            assert_eq!(s.camera.scale, scale);
+        });
         cx.simulate_keystrokes("ctrl-0");
         view.read_with(cx, |s, _| assert_eq!(s.camera.scale, 16.));
         cx.simulate_keystrokes("ctrl-y ctrl-t ctrl-r");
         assert_eq!(state(cx), (chunks, regions, markers));
+        view.read_with(cx, |s, _| assert_eq!(s.batches, 0));
     }
 
     #[gpui::test]

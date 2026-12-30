@@ -47,6 +47,23 @@ Each program ran once to warm up and eight more times in rotating order on the s
 
 A control using only a top-level field on 16,384 generated chunks took 102.8 ms before and 108.1 ms after the change. These medians cover four runs per build. Both returned the same 1,634 matches. In 20 more pairs alternating just the two Rust executables, the medians were 108.1 and 105.7 ms. A filter reading packed block data took 186.7 and 183.4 ms, with 9,754 matches. Neither control showed a consistent speed difference.
 
+## Overview pointer lookup
+
+At low zoom, many regions can share one pixel. To find the closest marker under the pointer, the editor now reuses the occupied rows recorded when it drew the overview. If the rows do not cover the whole target or belong to another world, the editor searches the world index as before.
+
+The [pointer test](testing.md#run-the-optional-windows-tests) used 65,536 generated regions with one chunk each. Times are median microseconds per lookup over six alternating pairs of 512 lookups on the same four Windows logical processors. Both paths ran in one release build and matched an independent scan for every chunk. These times exclude drawing, cache construction and world loading.
+
+| Region layout | Pixels per chunk | Without cached rows | With cached rows |
+| --- | ---: | ---: | ---: |
+| 256 × 256 | 0.001 | 92.66 | 0.098 |
+| Single row | 0.00001 | 55.22 | 0.119 |
+| Single row, pointer far outside | 0.00001 | 20.85 | 0.043 |
+| Outposts 100 columns apart | 0.0001 | 0.136 | 0.105 |
+| 256 × 256 | 0.1 | 0.189 | 0.189 |
+| Single column | 0.1 | 0.165 | 0.166 |
+
+The last two layouts still use the same narrow column search. The overview retains its 1.5 MiB limit for cached rows.
+
 ## Large rectangle selections
 
 The [desktop history tests](testing.md#run-the-optional-windows-tests) start with a 256 × 256 region grid. Each run removes and restores ten progressively wider strips, then undoes and redoes all 20 edits. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/1dd510204f307b4ac512cf858059f7c97ce657cd) kept 128 bytes of chunk bits in every tree entry. The updated build allocates them on demand and reuses them during edits. A fully generated world also needs fewer bit counts.
