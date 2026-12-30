@@ -59,11 +59,15 @@ def wait_for_dialog(editor, title):
     raise RuntimeError(f"Expected {title!r}, found {list(found.values())!r}")
 
 
-def choose(editor, title, path, suggested):
+def choose(editor, title, path, suggested, *, replacing=False):
     """Submit an absolute fixture path to this process's file dialog only."""
     dialog = wait_for_dialog(editor, title)
     require(path.is_absolute() and path.resolve() == path, "Unexpected file target")
-    require(path.is_file() if not suggested else not path.exists(), f"Unexpected file state for {path.name}")
+    if replacing:
+        require(title == "Save CSV" and path.name == "Îles 休.csv", "Only replace our selection")
+        require(path.read_bytes() == b"0;0;1;2\n", "Unexpected previous selection")
+    else:
+        require(path.is_file() if not suggested else not path.exists(), f"Unexpected file state for {path.name}")
     fields, buttons = [], []
 
     @callback
@@ -104,12 +108,56 @@ def choose(editor, title, path, suggested):
     text_message(0xD, text)
     require(text.value == str(path), "File name did not match the temporary path")
     editor.send(buttons[0], 0xF5)  # BM_CLICK
+    # The click is posted asynchronously. Two consecutive saves have the
+    # same title, so wait for this specific picker to go away.
+    deadline = time.monotonic() + 5
+    while editor.owns(dialog) and visible(dialog):
+        require(time.monotonic() < deadline, f"{title} did not close")
+        time.sleep(0.03)
     print("Accepted", title, flush=True)
 
 
+def replace_selection(editor, path, *, accept):
+    choose(editor, "Save CSV", path, "selection.csv", replacing=True)
+    dialog = wait_for_dialog(editor, "Replace selection CSV?")
+    fields, buttons = [], {}
+
+    @callback
+    def visit(window, _):
+        cls = ct.create_unicode_buffer(64)
+        if editor.owns(window) and visible(window) and class_name(window, cls, len(cls)):
+            if cls.value == "Static":
+                text = ct.create_unicode_buffer(32768)
+                if send_timeout(window, 0xD, len(text), ct.addressof(text), 0x22, 2000, None):
+                    fields.append(text.value)
+            if cls.value == "Button":
+                buttons[control_id(window)] = window
+        return True
+
+    deadline = time.monotonic() + 5
+    while editor.running() and editor.owns(dialog) and time.monotonic() < deadline:
+        fields.clear()
+        buttons.clear()
+        children(dialog, visit, 0)
+        if str(path) in fields and buttons.keys() == {1, 2}:
+            break
+        time.sleep(0.03)
+    else:
+        raise RuntimeError("Unexpected confirmation controls")
+    default = ct.c_size_t()
+    checked(send_timeout(dialog, 0x400, 0, 0, 0x22, 2000, ct.byref(default)))  # DM_GETDEFID
+    require(default.value == (0x534B << 16 | 2), "Cancel must be the default")  # DC_HASDEFID, IDCANCEL
+    require(path.read_bytes() == b"0;0;1;2\n", "File changed before confirmation")
+    editor.send(buttons[1 if accept else 2], 0xF5)  # BM_CLICK on IDOK or IDCANCEL
+    print("Confirmed" if accept else "Declined", "CSV replacement", flush=True)
+
+
 def write_files(editor, root):
+    selection = root / "Îles 休.csv"
+    choose(editor, "Save CSV", selection, "selection.csv")
+    replace_selection(editor, selection, accept=False)
+    replace_selection(editor, selection, accept=True)
     for title, suggested, output in (
-        ("Save CSV", "selection.csv", "Îles 休.csv"),
         ("Load CSV", "", "Îles 休.csv"),
         ("Choose a new directory name for selected chunks", "Selected chunks", "Selected 休"),
         ("Choose a new directory for the world without selected chunks", "Trimmed world", "Trimmed 休"),

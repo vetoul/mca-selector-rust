@@ -132,6 +132,38 @@ impl WriteProgress {
     }
 }
 
+/// Preserve the old file at a private backup path until the caller has
+/// checked it against the revision approved in the desktop editor.
+#[cfg(windows)]
+pub(crate) fn replace(
+    path: &std::path::Path,
+    replacement: &std::path::Path,
+    backup: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    fn wide(path: &std::path::Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain([0]).collect()
+    }
+    let (dest, source, previous) = (wide(path), wide(replacement), wide(backup));
+    // SAFETY: All paths were opened or created by std::fs (no embedded NULs).
+    // The three terminated buffers outlive this synchronous call.
+    if unsafe {
+        ReplaceFileW(
+            dest.as_ptr(),
+            source.as_ptr(),
+            previous.as_ptr(),
+            0,
+            ptr::null(),
+            ptr::null(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub(super) struct Active<'a>(&'a WriteProgress);
 
 impl Drop for Active<'_> {
@@ -341,6 +373,21 @@ mod tests {
         let mut expected = Vec::new();
         selection.write(&mut expected)?;
         assert!(all.save_csv(&csv, &Default::default()).is_err());
+        #[cfg(windows)]
+        {
+            let before = std::fs::read(&csv)?;
+            let p = stop_after_first();
+            let mut edited = selection.clone();
+            edited.inverted = !edited.inverted;
+            assert!(
+                edited
+                    .save_csv_with_confirmation(&csv, &p, |_| Ok(true))
+                    .is_err()
+            );
+            assert!(p.cancelled());
+            assert_eq!(std::fs::read(&csv)?, before);
+            assert_eq!(std::fs::read_dir(paths.path())?.count(), 2);
+        }
         assert_eq!(std::fs::read(csv)?, expected);
         assert_eq!(&std::fs::read(png)?[..8], b"\x89PNG\r\n\x1a\n");
         Ok(())

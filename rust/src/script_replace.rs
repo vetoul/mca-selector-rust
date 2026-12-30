@@ -1,7 +1,7 @@
 //! Explicit Save updates only the script selected in this session.
 //! Save As, world outputs and CLI operations always use new paths.
 use super::validate_text;
-use crate::write_progress::WriteProgress;
+use crate::write_progress::{WriteProgress, replace};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::File,
@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, ReplaceFileW,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
 };
 
 pub fn script_path(path: &Path) -> bool {
@@ -103,30 +103,6 @@ pub fn replace_file(
             "Another editor changed this script during the save. Check the previous file in {}",
             dir.display()
         );
-    }
-    Ok(())
-}
-
-fn replace(path: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
-    use std::{os::windows::ffi::OsStrExt, ptr};
-    fn wide(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain([0]).collect()
-    }
-    let (dest, source, previous) = (wide(path), wide(replacement), wide(backup));
-    // SAFETY: All paths were opened or created by std::fs (no embedded NULs).
-    // The three terminated buffers outlive this synchronous call.
-    if unsafe {
-        ReplaceFileW(
-            dest.as_ptr(),
-            source.as_ptr(),
-            previous.as_ptr(),
-            0,
-            ptr::null(),
-            ptr::null(),
-        )
-    } == 0
-    {
-        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }

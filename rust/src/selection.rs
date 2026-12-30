@@ -361,39 +361,13 @@ impl Selection {
         ensure!(!progress.cancelled(), "CSV load cancelled");
         Ok(selection)
     }
-    pub fn read(mut reader: impl BufRead) -> Result<Self> {
-        let mut inverted = false;
+    pub fn read(reader: impl BufRead) -> Result<Self> {
+        let mut rows = CsvRows::new(reader);
         let mut regions = CsvRegions::Ordered(Vec::new());
-        let mut line = String::new();
-        let mut line_no = 0;
         let mut previous = None;
         let mut first = StoredMask::FULL;
         let mut mask = &mut first;
-        loop {
-            let bytes = match reader.fill_buf() {
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                other => other?,
-            };
-            if bytes.is_empty() {
-                break;
-            }
-            line_no += 1;
-            let (region, index) = if let Some((values, count, used)) = numeric_row(bytes) {
-                reader.consume(used);
-                csv_coordinates(values, count, line_no)?
-            } else {
-                line.clear();
-                reader.read_line(&mut line)?;
-                let s = line.trim_start_matches('\u{feff}').trim();
-                if s.is_empty() {
-                    continue;
-                }
-                if line_no == 1 && s == "inverted" {
-                    inverted = true;
-                    continue;
-                }
-                csv_row(s, line_no)?
-            };
+        while let Some((region, index)) = rows.next_row(None)? {
             if previous != Some(region) {
                 mask = regions.start(region, index.is_some());
                 previous = Some(region);
@@ -405,7 +379,7 @@ impl Selection {
             }
         }
         Ok(Self {
-            inverted,
+            inverted: rows.inverted,
             regions: regions.finish(),
         })
     }
@@ -453,6 +427,69 @@ impl Selection {
         }
         out.flush()?;
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+#[path = "selection_save.rs"]
+mod save;
+
+struct CsvRows<R> {
+    reader: R,
+    line: String,
+    line_no: usize,
+    inverted: bool,
+}
+
+impl<R: BufRead> CsvRows<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            line: String::new(),
+            line_no: 0,
+            inverted: false,
+        }
+    }
+
+    fn next_row(
+        &mut self,
+        validating: Option<&WriteProgress>,
+    ) -> Result<Option<(Region, Option<usize>)>> {
+        loop {
+            let bytes = match self.reader.fill_buf() {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                other => other?,
+            };
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            self.line_no += 1;
+            let line_no = self.line_no;
+            let (region, index) = if let Some((values, count, used)) = numeric_row(bytes) {
+                self.reader.consume(used);
+                csv_coordinates(values, count, line_no)?
+            } else {
+                self.line.clear();
+                if let Some(progress) = validating {
+                    progress.check()?;
+                    // A non-CSV file must not force an unbounded line allocation.
+                    self.reader.by_ref().take(65537).read_line(&mut self.line)?;
+                    ensure!(self.line.len() <= 65536, "Expected a selection CSV");
+                } else {
+                    self.reader.read_line(&mut self.line)?;
+                }
+                let s = self.line.trim_start_matches('\u{feff}').trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if line_no == 1 && s == "inverted" {
+                    self.inverted = true;
+                    continue;
+                }
+                csv_row(s, line_no)?
+            };
+            return Ok(Some((region, index)));
+        }
     }
 }
 

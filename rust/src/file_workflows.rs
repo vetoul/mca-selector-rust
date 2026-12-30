@@ -33,7 +33,6 @@ fn save_and_reopen_selection_then_export_trim_and_swap() -> Result<()> {
     compact_async(None, async move |cx, handle, _| {
         let mut selected = Selection::default();
         selected.set(1, 2, true);
-        selected.set(2, 2, true);
         cx.update_window(handle, |root, _, cx| {
             root.downcast::<Studio>().unwrap().update(cx, |s, _| {
                 ui_language::set(0);
@@ -44,17 +43,23 @@ fn save_and_reopen_selection_then_export_trim_and_swap() -> Result<()> {
             });
         })?;
         wait_for_single_tile(cx, handle).await?;
-        for key in [
-            "ctrl-e",
-            "ctrl-i",
-            "ctrl-shift-e",
-            "ctrl-d",
-            "ctrl-m",
-            "ctrl-p",
+        for (key, cancel) in [
+            ("ctrl-e", false),
+            ("ctrl-s", true),
+            ("ctrl-s", false),
+            ("ctrl-i", false),
+            ("ctrl-shift-e", false),
+            ("ctrl-d", false),
+            ("ctrl-m", false),
+            ("ctrl-p", false),
         ] {
             cx.update_window(handle, |root, window, cx| -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
-                if key == "ctrl-e" {
+                if cancel {
+                    selected.set(2, 2, true);
+                    studio.update(cx, |s, _| s.change(selected.clone()));
+                }
+                if matches!(key, "ctrl-e" | "ctrl-s") {
                     ensure!(studio.read(cx).unsaved_selection());
                 }
                 if key == "ctrl-i" {
@@ -73,14 +78,15 @@ fn save_and_reopen_selection_then_export_trim_and_swap() -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
                 let state = studio.read(cx);
                 ensure!(
-                    !state.error && state.status != "Ready",
+                    !state.error && (state.status == "Ready") == cancel,
                     "{key}: {}",
                     state.status
                 );
                 ensure!(state.writing.is_none() && state.scan.is_none());
                 ensure!(state.world.as_ref().is_some_and(|w| Arc::ptr_eq(w, &world)));
-                ensure!(*state.selected == selected && state.count == 2, "{key}");
-                ensure!(!state.unsaved_selection(), "{key}");
+                let count = if key == "ctrl-e" { 1 } else { 2 };
+                ensure!(*state.selected == selected && state.count == count, "{key}");
+                ensure!(state.unsaved_selection() == cancel, "{key}");
                 Ok(())
             })??;
             eprintln!("Completed {key} with the expected selection");

@@ -1,3 +1,6 @@
+#[cfg(windows)]
+#[path = "csv_dialog.rs"]
+mod csv_dialog;
 use crate::desktop::tr;
 use crate::input_paths::InputPaths;
 use anyhow::{Context, Result};
@@ -637,6 +640,9 @@ pub fn run(
         None
     };
     let path = match action {
+        #[cfg(windows)]
+        Command::Save => csv_dialog::choose()?,
+        #[cfg(not(windows))]
         Command::Save => dialog
             .set_title(tr("Save CSV"))
             .add_filter("MCA Selector CSV", &["csv"])
@@ -690,6 +696,11 @@ pub fn run(
     };
     match action {
         Command::Save => {
+            #[cfg(windows)]
+            if !selection.save_csv_with_confirmation(&path, progress, csv_dialog::confirm)? {
+                return Ok(Update::Cancelled);
+            }
+            #[cfg(not(windows))]
             selection.save_csv(&path, progress)?;
             return Ok(Update::SavedSelection(selection, path));
         }

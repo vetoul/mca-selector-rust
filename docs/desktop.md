@@ -70,7 +70,7 @@ Under **Processing**, clear **Process threads** for automatic sizing or enter 1â
 
 ## Protect your saves
 
-**Use closed, disposable copies.** The current editor always creates a new output. Keep an independent backup. A world being saved by Minecraft or a server can change between reads. Game compatibility has not been validated across all supported versions.
+**Use closed, disposable copies.** World edits and chunk exports always use a new destination. Keep an independent backup. A world being saved by Minecraft or a server can change between reads. Game compatibility has not been validated across all supported versions.
 
 If the editor cannot open a world, detects changed files or rejects a destination, check the status bar for advice in your selected language. Choose **Details** to see the path and underlying error. The map and NBT editor both offer **Copy full message** for long errors. **Back** closes the dialog without changing the clipboard. Check for world paths or private information before sharing a message.
 
@@ -84,7 +84,9 @@ Before staging and publishing an edited world or exporting chunks, the editor ch
 
 When copying large files such as other dimensions or mod data, the status bar shows MiB for each file of at least 16 MiB. Esc can interrupt a copy while the file is still being transferred.
 
-Use **Save CSV** (Ctrl+S) to keep a selection. The app warns before closing, switching worlds or dimensions, or changing the terrain folder if the selection is unsaved. Choose **Keep open** or **Cancel** to go back and save it. Loading a CSV in **Replace** mode or undoing back to the saved selection clears the warning. Combining selections can change the result. Save again to keep those changes. **F5** keeps your selection and undo history.
+Use **Save CSV** (Ctrl+S) to keep a selection. To update an existing selection on Windows, choose its `.csv` file and confirm **Replace selection CSV?** after checking the path. **Cancel** keeps the previous file and leaves your selection on the map. The editor refuses to replace linked files, read-only files or CSVs it cannot read as selections. The command line still requires a new output path.
+
+The app warns before closing, switching worlds or dimensions, or changing the terrain folder if the selection is unsaved. Choose **Keep open** or **Cancel** to go back and save it. Loading a CSV in **Replace** mode or undoing back to the saved selection clears the warning. Combining selections can change the result. Save again to keep those changes. **F5** keeps your selection and undo history.
 
 ## Keyboard and mouse shortcuts
 
