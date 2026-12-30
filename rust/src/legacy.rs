@@ -114,15 +114,13 @@ pub(crate) fn replacement_state(source: u16, sources: &[u16], targets: &[u16]) -
     Some(material_state(source, default))
 }
 
-// The axis index is Y, X, Z. Quartz has two encodings for each horizontal
-// direction. Write the values used by 1.12.2. All-bark logs have no axis.
+// The axis index is Y, X, Z. Quartz has contiguous variant numbers,
+// unlike logs and other pillars. All-bark logs have no stored axis.
 fn pillar_axis(state: u16) -> Option<u16> {
     let meta = state & 15;
     match (state >> 4, meta) {
         (17 | 162, 0..=11) | (170 | 202 | 216, 0 | 4 | 8) => Some(meta >> 2),
-        (155, 2) => Some(0),
-        (155, 3 | 6) => Some(1),
-        (155, 4 | 10) => Some(2),
+        (155, 2..=4) => Some(meta - 2),
         _ => None,
     }
 }
@@ -939,15 +937,33 @@ mod tests {
     }
 
     #[test]
-    fn pillar_swaps_translate_both_quartz_encodings_and_keep_log_species() {
+    fn only_quartz_pillars_transfer_an_axis() {
+        let quartz = 155 * 16;
+        let plain = variants("quartz_block");
+        let pillars = variants("quartz_pillar");
+        assert_eq!(plain.first(), Some(&quartz));
+        assert_eq!(pillars, &[quartz + 2, quartz + 3, quartz + 4]);
+        for meta in 0..16 {
+            let state = quartz + meta;
+            assert_eq!(plain.contains(&state), !matches!(meta, 1..=4));
+            assert_eq!(
+                variants("chiseled_quartz_block").contains(&state),
+                meta == 1
+            );
+            if !pillars.contains(&state) {
+                assert_eq!(pillar_axis(state), None);
+                assert_eq!(material_state(state, 17 * 16 + 2), 17 * 16 + 2);
+            }
+        }
+    }
+
+    #[test]
+    fn pillar_swaps_translate_quartz_axes_and_keep_log_species() {
         for axis in 0..3 {
             let quartz = 155 * 16 + 2 + axis;
-            let alternate = 155 * 16 + 2 + axis * 4;
             for target in [17 * 16 + 3, 162 * 16 + 1, 170 * 16, 202 * 16, 216 * 16] {
                 let oriented = target + axis * 4;
-                for source in [quartz, alternate] {
-                    assert_eq!(material_state(source, target), oriented);
-                }
+                assert_eq!(material_state(quartz, target), oriented);
                 assert_eq!(material_state(oriented, 155 * 16 + 2), quartz);
                 assert_eq!(material_state(oriented, 155 * 16 + 1), 155 * 16 + 1);
                 assert_eq!(material_state(oriented, 17 * 16 + 12), 17 * 16 + 12);

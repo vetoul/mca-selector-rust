@@ -28,7 +28,7 @@ def checked(path, digest):
 # These state families have separate, unambiguous modern names. Include all
 # valid metadata, so a previously overlapping name cannot silently match a
 # similar block, including ordinary stone mistaken for smooth stone.
-DISTINCT = {1, 17, 27, 28, 43, 44, 50, 66, 75, 76, 99, 100, 125, 126, 157, 162, 181, 182, 204, 205}
+DISTINCT = {1, 17, 27, 28, 43, 44, 50, 66, 75, 76, 99, 100, 125, 126, 155, 157, 162, 181, 182, 204, 205}
 
 LEGACY_NAMES = {8: "flowing_water", 10: "flowing_lava", 26: "bed", 144: "skull",
                 176: "standing_banner", 177: "wall_banner"}
@@ -36,6 +36,9 @@ LEGACY_NAMES = {8: "flowing_water", 10: "flowing_lava", 26: "bed", 144: "skull",
 
 def registry_name(registry, state):
     block, meta = divmod(state, 16)
+    if block == 155 and meta > 4:
+        # BlockDefaults112 checks the game's decoder for all 16 nibbles.
+        return "quartz_block"
     value = registry.get(f"{block}:{meta}")
     if not value:
         return None
@@ -168,7 +171,11 @@ def additions(checkout, mapping):
             if (name, state) in baseline:
                 continue
             block, meta = divmod(state, 16)
-            external = registry[f"{block}:{meta}"]
+            if block == 155 and meta > 4:
+                assert name == "quartz_block"
+                external = registry["155:0"]
+            else:
+                external = registry[f"{block}:{meta}"]
             expected = aliases.get(name, name).removesuffix("_top")
             assert external.split("[")[0] == "minecraft:" + expected, (state, name, external)
             if name == "lit_furnace":
@@ -183,7 +190,7 @@ def additions(checkout, mapping):
         block, meta = map(int, key.split(":"))
         if block in {43, 125, 181, 204}:
             assert block * 16 + meta in known, key
-    assert sum(map(len, changes.values())) == 274
+    assert sum(map(len, changes.values())) == 283
     return changes, baseline
 
 
@@ -316,6 +323,40 @@ def check_rails(root, args):
     print(f"Verified {changes} rail conversions, including power, curves and slopes")
 
 
+def check_quartz(root, args):
+    world = root / "quartz"
+    source = world / REGION
+    source.parent.mkdir(parents=True)
+    original = make_region([155 * 16 + meta for meta in range(16)])
+    source.write_bytes(original)
+    # The client reads 5 through 15 as plain quartz. Keep raw nibbles in
+    # identity edits and in sections outside the requested material.
+    changes = {
+        "quartz_block=quartz_block": {},
+        "quartz_pillar=oak_log": {2: (17, 0), 3: (17, 4), 4: (17, 8)},
+        "quartz_pillar={Name:quartz_pillar,Properties:{axis:x}}": {2: (155, 3), 4: (155, 3)},
+        "quartz_block=stone": {m: (1, 0) for m in [0, *range(5, 16)]},
+    }
+    for index, (rule, expected) in enumerate(changes.items()):
+        dest = root / f"quartz-{index}"
+        run(args.exe, "-w", world, "-m", "change", "--fields", f'ReplaceBlocks="{rule}"', "-o", dest)
+        seen = set()
+        for old, new in zip(records(source), records(dest / REGION), strict=True):
+            slot = old[0]
+            seen.add(slot)
+            if slot not in expected:
+                assert old == new, (rule, slot)
+                continue
+            assert old[:2] == new[:2]
+            section, = parse(new[2])["Level"]["Sections"]
+            block, meta = expected[slot]
+            assert bytes(section["Blocks"]) == bytes([block]) * 4096
+            assert bytes(section["Data"]) == bytes([17 * meta]) * 2048
+            assert "Add" not in section
+        assert seen == set(range(32)) and source.read_bytes() == original
+    print("Verified quartz identity, log axes, explicit rotations and plain replacements on 32 chunks")
+
+
 def check_sandstone(root, args):
     # One chunk per variant plus the same low byte in a modded ID.
     states = [block * 16 + meta for block, meta in
@@ -355,10 +396,11 @@ def main():
     args = parser.parse_args()
     changes, baseline = additions(args.checkout, args.mapping)
     states = sorted(set.union(*changes.values()))
-    assert len(states) == 256
+    assert len(states) == 265
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         check_sandstone(root, args)
+        check_quartz(root, args)
         check_distinct(root, args)
         check_registry(root, args)
         check_slab_materials(root, args)

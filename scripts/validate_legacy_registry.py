@@ -165,7 +165,7 @@ def client_registry(jar, classpath):
     print("Matched all 12 skull directions and no-drop flags to the client registry")
     assert len(comparators) == 32
     print("Matched all 32 comparator metadata values to the client registry")
-    assert len(placements) == 23 * 16
+    assert len(placements) == 24 * 16
     assert all(16 * block + meta in stored for (block, _), meta in placements.items())
     return names, defaults, opacity, stored, banners, placements
 
@@ -497,12 +497,15 @@ def property_targets(path):
     allow([154], "facing enabled")
     allow([218], "facing powered")
 
-    # Decay checks, seamless doubles and alternative pillar encodings can
-    # flatten to a single value. Write the canonical lowest metadata here.
+    # Decay checks and seamless doubles can flatten to a single value.
+    # Write the canonical lowest metadata here.
     targets = {}
     for pair, state in data.items():
         block, meta = map(int, pair.split(":"))
         if block not in fields or "[" not in state:
+            continue
+        if block == 155 and meta > 4:
+            # Neither 6 nor 10 has an axis in the 1.12.2 client.
             continue
         name, raw = state[:-1].split("[")
         name = LEGACY_NAMES.get(block, name.removeprefix("minecraft:"))
@@ -642,11 +645,18 @@ def check_overrides(exe, mapping):
 def check_original(exe, mapping, blocks, client, classpath, explicit):
     original = json.loads(checked(blocks, "4ff204c27ac0d8486ad126615ac19a1609e2df41"))
     table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
-    current = {row.split()[1] for row in table.read_text().splitlines() if row.startswith("B ")}
+    entries = (line.split() for line in table.read_text().splitlines() if line.startswith("B "))
+    current = {name: set(map(int, values)) for _, name, *values in entries}
     names = {b["id"]: b["name"] for b in original}
     names.update({227: "silver_shulker_box", 243: "silver_glazed_terracotta"})
     if client:
         game, defaults, opacity, stored, banners, placements = client_registry(client, classpath)
+        for meta in range(16):
+            decoded = placements[155, meta]
+            assert decoded == (meta if meta <= 4 else 0), (meta, decoded)
+            expected = mapping[155 * 16 + decoded]
+            assert 155 * 16 + meta in current[expected], (meta, expected)
+        print("Matched all 16 raw quartz values to the 1.12.2 client")
         check_material_swaps(exe, placements)
         assert banners == {code: rule for rule, code in explicit if code >> 4 in (176, 177)}
         print("Matched 16 standing rotations and four wall directions to the client registry")

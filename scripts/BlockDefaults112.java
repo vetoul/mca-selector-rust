@@ -28,7 +28,7 @@ public final class BlockDefaults112 {
         for (aow block : aow.h) {
             int id = aow.h.a(block);
             String name = aow.h.b(block).toString();
-            if (name.endsWith("_stairs") || name.endsWith("_door") || id == 54 || id == 146) {
+            if (name.endsWith("_stairs") || name.endsWith("_door") || id == 54 || id == 146 || id == 155) {
                 placements(output, block, id);
             }
             int metadata = block.e(block.t());

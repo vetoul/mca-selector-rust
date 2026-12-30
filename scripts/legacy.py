@@ -42,7 +42,9 @@ def legacy_states(blocks):
         add(name, blocks[name][0] // 16, (0, 14))
     for block in (99, 100):
         add("mushroom_stem", block, (10, 15))
-    add("quartz_pillar", 155, (6, 10))
+    # The 1.12.2 client and the chunk upgrader decode 5..15 as plain
+    # quartz. The legacy.json entries for 6 and 10 disagree with both.
+    add("quartz_block", 155, range(5, 16))
     add("purpur_pillar", 202, (4, 8))
     add("bone_block", 216, (4, 8))
 

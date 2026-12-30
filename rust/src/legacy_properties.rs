@@ -198,7 +198,7 @@ pub(super) fn resolve(
             (8..=11, "level") => (15, number(value, 0, 15)?),
             (17 | 162, "axis") if base & 12 != 12 => (12, index(&AXES, value)? << 2),
             (170 | 202 | 216, "axis") => (15, index(&AXES, value)? << 2),
-            (155, "axis") if matches!(meta, 2 | 3 | 4 | 6 | 10) => (15, 2 + index(&AXES, value)?),
+            (155, "axis") if matches!(meta, 2..=4) => (15, 2 + index(&AXES, value)?),
             (90, "axis") => (15, 1 + index(&["x", "z"], value)?),
             (18 | 161, "persistent") if !props.contains_key("decayable") => (4, flag(value)? << 2),
             (18 | 161, "decayable") => (4, (1 - flag(value)?) << 2),
