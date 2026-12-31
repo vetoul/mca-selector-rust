@@ -240,7 +240,11 @@ impl Changes {
                 "removelightinginfo" => out.lighting = flag(v)?,
                 "deleteentities" => out.entities = flag(v)?,
                 "deletesections" if !v.trim().is_empty() => {
-                    out.clear = Some(Sections::parse(v, 0)?)
+                    if let Some(sections) = &mut out.clear {
+                        sections.add_ranges(v)?;
+                    } else {
+                        out.clear = Some(Sections::parse(v, 0)?);
+                    }
                 }
                 "deletestructurereference" => {
                     for name in v.split(',') {

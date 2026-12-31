@@ -177,7 +177,17 @@ impl Sections {
             (-255..=255).contains(&shift),
             "section offset must be between -255 and 255"
         );
-        let mut ranges = vec![];
+        let mut sections = Self {
+            ranges: vec![],
+            shift,
+        };
+        sections.add_ranges(input)?;
+        Ok(sections)
+    }
+
+    // Repeated DeleteSections rows in one batch share a single pass over
+    // every layer. A Custom field starts a new batch with its own ranges.
+    pub(crate) fn add_ranges(&mut self, input: &str) -> Result<()> {
         for part in input.split(',').map(str::trim) {
             let pair = if part == "true" || input.trim().is_empty() {
                 (i32::MIN, i32::MAX)
@@ -195,9 +205,9 @@ impl Sections {
                 (y, y)
             };
             ensure!(pair.0 <= pair.1, "reversed section range");
-            ranges.push(pair);
+            self.ranges.push(pair);
         }
-        Ok(Self { ranges, shift })
+        Ok(())
     }
     /// Limit an open or overlapping source range before shifting it. The same
     /// restriction applies to the overwritten terrain, actors, POIs and starts.

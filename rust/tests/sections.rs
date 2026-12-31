@@ -300,6 +300,52 @@ fn partial_import_can_create_chunks_and_remove_only_targeted_sidecar_data() -> R
     Ok(())
 }
 #[test]
+fn repeated_section_clears_combine_across_all_layers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"), "id", true)?;
+    let reference = tmp.path().join("single");
+    let clear = Changes::parse(r#"DeleteSections=":-1,1:""#, false)?;
+    apply(&w, &selected(), Edit::Change(&clear), &reference)?;
+    for (index, fields) in [
+        "DeleteSections=-1,DeleteSections=1",
+        "DeleteSections=1:,DeleteSections=:-1",
+        r#"DeleteSections="-4:-1,-1",DeleteSections=1:3,DeleteSections=2:5"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = tmp.path().join(index.to_string());
+        let clear = Changes::parse(fields, false)?;
+        apply(&w, &selected(), Edit::Change(&clear), &out)?;
+        for layer in LAYERS {
+            assert_eq!(
+                read(&out, layer, 0)?,
+                read(&reference, layer, 0)?,
+                "{fields} in {layer}"
+            );
+        }
+    }
+    assert!(Changes::parse("DeleteSections=-1,DeleteSections=3:1", false).is_err());
+    assert_eq!(list(&read(&w.base, "entities", 0)?, "Entities").len(), 3);
+    Ok(())
+}
+
+#[test]
+fn inline_script_observes_only_the_preceding_section_clears() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"), "id", true)?;
+    let fields = r#"DeleteSections=-1,DeleteSections=1,Custom="region.putInt(\"remaining\",entities.getList(\"Entities\").size())",DeleteSections=0"#;
+    let clear = Changes::parse(fields, false)?;
+    let out = tmp.path().join("script");
+    apply(&w, &selected(), Edit::Change(&clear), &out)?;
+    let terrain = read(&out, "region", 0)?;
+    assert_eq!(get(&terrain, "remaining"), Some(&nbt!(1)));
+    assert!(list(&terrain, "block_entities").is_empty());
+    assert!(list(&read(&out, "entities", 0)?, "Entities").is_empty());
+    Ok(())
+}
+
+#[test]
 fn delete_ranges_retain_biomes_and_reject_invalid_requests() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let w = create(&tmp.path().join("src"), "id", true)?;
