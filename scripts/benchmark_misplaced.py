@@ -66,6 +66,8 @@ def main():
     parser.add_argument("jar", type=Path)
     parser.add_argument("output", type=Path, help="new directory for timings and CSV outputs")
     parser.add_argument("--side", type=int, choices=(8, 16, 32, 64), default=16)
+    parser.add_argument("--fresh-cache", action="store_true",
+                        help="start each search with an empty application cache")
     args = parser.parse_args()
     cli, baseline, jar = (p.resolve(strict=True) for p in (args.cli, args.baseline, args.jar))
     report = args.output.resolve()
@@ -86,9 +88,11 @@ def main():
                        check=True, env=env, cwd=temp)
         swap_corners(world, args.side)
         original = snapshot(world)
+        cache_args = [] if args.fresh_cache else ["-ReuseQueryCache"]
+        print("Fresh application cache per search" if args.fresh_cache else "One cache per program")
         subprocess.run(["pwsh", "-NoProfile", "-File", script, "-Rust", cli, "-BaselineRust", baseline,
                         "-Jar", jar, "-World", world, "-Query", QUERY, "-Threads", "1", "-WriteThreads", "1",
-                        "-Runs", "6", "-ReuseQueryCache", "-TimeoutSeconds", "240"],
+                        "-Runs", "6", *cache_args, "-TimeoutSeconds", "240"],
                        cwd=temp, check=True, env=env)
         assert snapshot(world) == original, "fixture changed during benchmark"
         output, = report.glob("mca-bench-*")

@@ -64,8 +64,10 @@ impl Reader {
         slot: usize,
         buf: &mut Vec<u8>,
         out: &mut Vec<u8>,
-    ) -> Result<(u8, super::Fields)> {
-        self.project(slot, buf, out, super::Fields::read)
+        fields: &mut super::Fields,
+    ) -> Result<u8> {
+        let (method, ()) = self.project(slot, buf, out, |bytes| fields.read_into(bytes))?;
+        Ok(method)
     }
 
     #[inline]

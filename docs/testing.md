@@ -556,6 +556,8 @@ To include chunks from before version tags, add `--legacy-region PATH_TO_FIXTURE
 
 Use `python scripts/benchmark_misplaced.py NEW_CLI OLD_CLI JAR RESULTS` on Windows with PowerShell 7, Java 21+ and the trusted Java 2.9 JAR. Choose a new results directory. The benchmark generates 256 regions in a temporary folder and swaps the first and last location entries of each region. It compares all 21 selections with the expected physical slots, checks input hashes and timestamps, and keeps the timings and CSVs. Allow about 1 GiB for the generated world.
 
+By default, each program reuses its application cache across searches. Run again with a new results directory and `--fresh-cache` to measure the cost of building the index on every search. Both modes include process startup and leave the operating system’s file cache alone.
+
 Run `cargo test --release --locked --test coordinate_queries incomplete_exclusions` to verify that invalid filters leave the input untouched and produce no CSV or edited world. A valid deletion must remove only the intended chunk from the copy. Run `cargo test --release --locked --bin mca-selector invalid_exclusions` to check that the desktop rejects the same mistakes before starting a scan or using a cached result. The original map selection must stay intact.
 
 Run `cargo test --locked --lib query::border` to compare the region masks with individual neighbor lookups, including negative coordinates and missing diagonals. Run `cargo test --locked --test filter_index border_scans` for an unreadable center surrounded by eight stored chunks. Edge searches can skip that center. Searches that need to distinguish `Border = 0` from `Border = 9` must report the read error. A partial scan must never populate a reusable filter column.

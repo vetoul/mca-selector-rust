@@ -206,29 +206,38 @@ impl Fields {
     }
 
     pub(crate) fn read(bytes: &[u8]) -> Result<Self> {
-        let (mut input, _) = Walk::new(bytes)?;
-        let fields = match Self::project(&mut input, true)? {
-            Some(fields) => fields,
-            // Preserve checked conversions and duplicate field handling.
-            None => Self {
-                fallback: true,
-                ..fastnbt::from_bytes(bytes)?
-            },
-        };
-        ensure!(
-            !matches!(fields.generation_tag(), Some(StatusTag::Other)),
-            "Expected a string for the generation status"
-        );
+        let mut fields = Self::default();
+        fields.read_into(bytes)?;
         Ok(fields)
     }
 
-    fn project(input: &mut Walk<'_>, root: bool) -> Result<Option<Self>> {
-        let mut fields = Self::default();
+    /// Populate the scan's existing record. Only use the result on success.
+    pub(crate) fn read_into(&mut self, bytes: &[u8]) -> Result<()> {
+        let (mut input, _) = Walk::new(bytes)?;
+        if !self.project(&mut input, true)? {
+            // Preserve checked conversions and duplicate field handling.
+            *self = Self {
+                fallback: true,
+                ..fastnbt::from_bytes(bytes)?
+            };
+        }
+        ensure!(
+            !matches!(self.generation_tag(), Some(StatusTag::Other)),
+            "Expected a string for the generation status"
+        );
+        Ok(())
+    }
+
+    fn project(&mut self, input: &mut Walk<'_>, root: bool) -> Result<bool> {
+        // Reuse only the allocation, never a tag from the previous chunk.
+        // A flat chunk must not inherit a Level wrapper from an older one.
+        let mut spare = self.Level.take();
+        *self = Self::default();
         let mut seen = 0_u16;
         loop {
             let tag = input.tag()?;
             if tag == Tag::End {
-                return Ok(Some(fields));
+                return Ok(true);
             }
             let name = input.string()?;
             // Each field has a unique bit. Do not consume a value until
@@ -236,10 +245,10 @@ impl Fields {
             macro_rules! field {
                 ($bit:literal, $field:ident, $kind:ident, $value:expr) => {{
                     if tag != Tag::$kind || seen & (1 << $bit) != 0 {
-                        return Ok(None);
+                        return Ok(false);
                     }
                     seen |= 1 << $bit;
-                    fields.$field = $value;
+                    self.$field = $value;
                 }};
             }
             match name {
@@ -280,7 +289,7 @@ impl Fields {
                         match i64::from_be_bytes(input.take()?) {
                             0 => 0,
                             1 => 1,
-                            _ => return Ok(None),
+                            _ => return Ok(false),
                         }
                     })
                 }
@@ -308,12 +317,12 @@ impl Fields {
                 ),
                 b"Status" | b"status" => {
                     let field = if name == b"Status" {
-                        &mut fields.Status
+                        &mut self.Status
                     } else {
-                        &mut fields.modern_status
+                        &mut self.modern_status
                     };
                     if field.is_some() {
-                        return Ok(None);
+                        return Ok(false);
                     }
                     *field = Some(if tag == Tag::String {
                         StatusTag::Name(read_status(input)?)
@@ -326,15 +335,16 @@ impl Fields {
                     super::section_skip::skip_sections(input)?
                 }
                 b"Level" if root => field!(8, Level, Compound, {
-                    let Some(level) = Self::project(input, false)? else {
-                        return Ok(None);
-                    };
-                    Some(Box::new(level))
+                    let mut level = spare.take().unwrap_or_default();
+                    if !level.project(input, false)? {
+                        return Ok(false);
+                    }
+                    Some(level)
                 }),
-                b"Level" => return Ok(None),
+                b"Level" => return Ok(false),
                 // Serde checks the encoding of field names and rejects
                 // special array tokens. Delegate unfamiliar keys to it.
-                _ if name.starts_with(b"__") || !name.is_ascii() => return Ok(None),
+                _ if name.starts_with(b"__") || !name.is_ascii() => return Ok(false),
                 _ => input.skip_value(tag)?,
             }
         }
@@ -378,12 +388,58 @@ mod tests {
             for input in [flat, legacy, nbt!({"sections":[ignored.clone()]})] {
                 let data = fastnbt::to_bytes(&input)?;
                 let (mut walk, _) = Walk::new(&data)?;
-                let fields = Fields::project(&mut walk, true)?.unwrap();
+                let mut fields = Fields::default();
+                assert!(fields.project(&mut walk, true)?);
                 assert_eq!(fields, fastnbt::from_bytes::<Fields>(&data)?);
                 assert!(walk.path.capacity() == 0 && walk.bytes.is_empty());
                 assert_eq!(Fields::read(&data)?, fields);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reused_metadata_never_inherits_a_previous_chunks_tags() -> Result<()> {
+        let mut fields = Fields::default();
+        let wrapped = fastnbt::to_bytes(&nbt!({
+            "DataVersion": 2730,
+            "Level": {"xPos":8, "zPos":-3, "Status":"mod:ready", "InhabitedTime":70i64,
+                      "LastUpdate":51i64, "isLightOn":1i8}
+        }))?;
+        fields.read_into(&wrapped)?;
+        let allocation = std::ptr::from_ref(fields.Level.as_deref().unwrap());
+        let sparse = fastnbt::to_bytes(&nbt!({"Level":{"DataVersion":2730, "xPos":9}}))?;
+        fields.read_into(&sparse)?;
+        assert_eq!(
+            allocation,
+            std::ptr::from_ref(fields.Level.as_deref().unwrap())
+        );
+        assert_eq!(fields, fastnbt::from_bytes::<Fields>(&sparse)?);
+        assert_eq!(fields.coordinate("xpos"), Some(9));
+        assert_eq!(fields.coordinate("zpos"), None);
+
+        let mut damaged = wrapped.clone();
+        damaged.pop();
+        assert!(fields.read_into(&damaged).is_err());
+        for tag in [
+            nbt!({"DataVersion":3465, "Status":"full", "yPos":-4, "xPos":23}),
+            nbt!({"Level":{"DataVersion":2730, "LastUpdate":8i16}}),
+            nbt!({"DataVersion":5116, "status":"minecraft:noise_biomes"}),
+            nbt!({"Level":{}}),
+            nbt!({}),
+        ] {
+            let bytes = fastnbt::to_bytes(&tag)?;
+            fields.read_into(&bytes)?;
+            assert_eq!(fields, Fields::read(&bytes)?);
+            assert_eq!(
+                fields,
+                Fields {
+                    fallback: fields.fallback,
+                    ..fastnbt::from_bytes(&bytes)?
+                }
+            );
+        }
+        assert_eq!(fields, Fields::default());
         Ok(())
     }
 
@@ -402,7 +458,7 @@ mod tests {
         ] {
             let data = fastnbt::to_bytes(&input)?;
             let (mut walk, _) = Walk::new(&data)?;
-            assert!(Fields::project(&mut walk, true)?.is_none());
+            assert!(!Fields::default().project(&mut walk, true)?);
             let actual = Fields::read(&data);
             let expected = fastnbt::from_bytes::<Fields>(&data);
             assert_eq!(actual.is_ok(), expected.is_ok());
@@ -452,7 +508,8 @@ mod tests {
             let data =
                 fastnbt::to_bytes(&nbt!({"Level":{"LastUpdate":tick,"InhabitedTime":tick}}))?;
             let (mut walk, _) = Walk::new(&data)?;
-            let fields = Fields::project(&mut walk, true)?.unwrap();
+            let mut fields = Fields::default();
+            assert!(fields.project(&mut walk, true)?);
             assert_eq!(fields, fastnbt::from_bytes::<Fields>(&data)?);
             let body = fields.Level.unwrap();
             assert_eq!(
@@ -543,7 +600,8 @@ mod tests {
             for slot in mask.indices() {
                 file.decode(slot, &mut buf, &mut nbt)?;
                 let (mut walk, _) = Walk::new(&nbt)?;
-                let fields = Fields::project(&mut walk, true)?.unwrap();
+                let mut fields = Fields::default();
+                assert!(fields.project(&mut walk, true)?);
                 assert_eq!(fields, fastnbt::from_bytes::<Fields>(&nbt)?);
                 chunks.push(nbt.clone());
             }

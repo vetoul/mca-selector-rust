@@ -79,7 +79,8 @@ fn repeated_and_changed_palettes_preserve_metadata_and_list_boundaries() -> Resu
     for legacy in [false, true] {
         let bytes = chunk(legacy, &sections(legacy)?);
         let (mut walk, _) = Walk::new(&bytes)?;
-        let fields = Fields::project(&mut walk, true)?.unwrap();
+        let mut fields = Fields::default();
+        assert!(fields.project(&mut walk, true)?);
         assert!(walk.bytes.is_empty());
         assert_eq!(fields, fastnbt::from_bytes::<Fields>(&bytes)?);
         assert_eq!(Fields::read(&bytes)?, fields);

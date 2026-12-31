@@ -1366,8 +1366,7 @@ impl Query {
                         check()?;
                         let (x, z) = pos.chunk(i);
                         (rec.x, rec.z) = (x, z);
-                        let (method, fields) = file.filter_fields(i, &mut buf, &mut nbt)?;
-                        rec.fields = fields;
+                        let method = file.filter_fields(i, &mut buf, &mut nbt, &mut rec.fields)?;
                         if observe(i, method, &rec) && !unresolved.contains(i) {
                             continue;
                         }
@@ -1423,7 +1422,7 @@ impl Query {
                         };
                     let terrain = || file.chunk_error(i, method);
                     if n.fields {
-                        rec.fields = Fields::read(bytes).with_context(terrain)?;
+                        rec.fields.read_into(bytes).with_context(terrain)?;
                         observe(i, method, &rec);
                     }
                     if !n.counts
