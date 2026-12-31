@@ -138,11 +138,12 @@ impl<'a> Palettes<'a> {
     pub fn read(bytes: &'a [u8], projection: Projection, lists: Lists) -> Option<Self> {
         use crate::nbt_wire::SectionNames;
         let names = lists == Lists::Names;
-        if let Some(raw) = match (projection.needs_blocks(), projection.biomes) {
-            (true, false) => SectionNames::blocks(bytes, names),
-            (false, true) => SectionNames::biomes(bytes, names),
-            (true, true) => SectionNames::both(bytes, names),
-            (false, false) => return None,
+        if let Some(raw) = match (projection.blocks, projection.biomes) {
+            (Some(Blocks::Selected(_)), biomes) => SectionNames::membership(bytes, names, biomes),
+            (Some(Blocks::All), false) => SectionNames::blocks(bytes, names),
+            (Some(Blocks::All), true) => SectionNames::both(bytes, names),
+            (None, true) => SectionNames::biomes(bytes, names),
+            (None, false) => return None,
         } {
             // The wire reader can decode both layouts. Defer conflicting
             // storage to the checked reader for a chunk and section path.

@@ -36,6 +36,7 @@ struct Sections<'a> {
     previous_blocks: Option<(&'a [u8], Range<usize>)>,
     biomes: Vec<Name<'a>>,
     has_full_biomes: bool,
+    membership: bool,
     // DataVersion and status can follow the sections. Only sections with
     // noise storage need to record which of two ranges must be discarded.
     choices: Vec<(Range<usize>, Range<usize>)>,
@@ -51,7 +52,11 @@ impl<'a> Sections<'a> {
             && let Some(rest) = input.bytes.strip_prefix(*encoded)
         {
             input.bytes = rest;
-            self.blocks.extend_from_within(entries.clone());
+            // Membership predicates have already seen every name in this
+            // list. Full projections retain the original order and repeats.
+            if !self.membership {
+                self.blocks.extend_from_within(entries.clone());
+            }
             return Some(());
         }
         let bytes = input.bytes;
@@ -81,26 +86,35 @@ impl<'a> Sections<'a> {
 }
 
 impl<'a> SectionNames<'a> {
+    pub(crate) fn membership(bytes: &'a [u8], names: bool, biomes: bool) -> Option<Self> {
+        if biomes {
+            Self::scan::<true, true>(bytes, names, Layer::Terrain, true)
+        } else {
+            Self::scan::<true, false>(bytes, names, Layer::Terrain, true)
+        }
+    }
+
     pub(crate) fn blocks(bytes: &'a [u8], names: bool) -> Option<Self> {
-        Self::scan::<true, false>(bytes, names, Layer::Terrain)
+        Self::scan::<true, false>(bytes, names, Layer::Terrain, false)
     }
 
     pub(crate) fn biomes(bytes: &'a [u8], names: bool) -> Option<Self> {
-        Self::scan::<false, true>(bytes, names, Layer::Terrain)
+        Self::scan::<false, true>(bytes, names, Layer::Terrain, false)
     }
 
     pub(crate) fn both(bytes: &'a [u8], names: bool) -> Option<Self> {
-        Self::scan::<true, true>(bytes, names, Layer::Terrain)
+        Self::scan::<true, true>(bytes, names, Layer::Terrain, false)
     }
 
     pub(crate) fn lists(bytes: &'a [u8], names: bool, layer: Layer) -> Option<EntityLists> {
-        Self::scan::<false, false>(bytes, names, layer).map(|p| p.lists)
+        Self::scan::<false, false>(bytes, names, layer, false).map(|p| p.lists)
     }
 
     fn scan<const BLOCKS: bool, const BIOMES: bool>(
         bytes: &'a [u8],
         names: bool,
         layer: Layer,
+        membership: bool,
     ) -> Option<Self> {
         let (mut input, _) = Walk::new(bytes).ok()?;
         let mut version = None;
@@ -132,11 +146,11 @@ impl<'a> SectionNames<'a> {
                             break;
                         }
                         let name = input.string().ok()?;
-                        body.field::<BLOCKS, BIOMES>(&mut input, name, tag, names)?;
+                        body.field::<BLOCKS, BIOMES>(&mut input, name, tag, names, membership)?;
                     }
                     level = Some(body);
                 }
-                name => flat.field::<BLOCKS, BIOMES>(&mut input, name, tag, names)?,
+                name => flat.field::<BLOCKS, BIOMES>(&mut input, name, tag, names, membership)?,
             }
         }
         let body = level.unwrap_or(flat);
@@ -176,6 +190,7 @@ impl<'a> Body<'a> {
         name: &[u8],
         tag: Tag,
         names: bool,
+        membership: bool,
     ) -> Option<()> {
         match name {
             // Only a nested Level reaches these arms. Keep the Serde reader's
@@ -225,7 +240,10 @@ impl<'a> Body<'a> {
                 if len != 0 && element != Tag::Compound {
                     return None;
                 }
-                let mut names = Sections::default();
+                let mut names = Sections {
+                    membership,
+                    ..Sections::default()
+                };
                 let mut skipped = SkippedPalette::default();
                 for _ in 0..len {
                     section::<BLOCKS, BIOMES>(input, &mut names, &mut skipped)?;
@@ -293,6 +311,14 @@ fn count(input: &mut Walk<'_>, tag: Tag, out: &mut Option<i64>) -> Option<()> {
     Some(())
 }
 
+// Section indices are packed longs. Use the same checked length and
+// payload bounds as the general walker without dispatching a subtree.
+fn skip_indices(input: &mut Walk<'_>) -> Option<()> {
+    let count = input.len().ok()?;
+    input.bytes = input.bytes.get(count.checked_mul(8)?..)?;
+    Some(())
+}
+
 // A biome-only search still has to validate the intervening block data.
 // Reuse a checked list only at the same nesting depth. Packed indices and
 // every other field, including those after the list, are read independently.
@@ -346,6 +372,8 @@ impl<'a> SkippedPalette<'a> {
             let key = input.string().ok()?;
             if tag == Tag::List && key == b"palette" {
                 self.list(input, 1)?;
+            } else if tag == Tag::LongArray && key == b"data" {
+                skip_indices(input)?;
             } else {
                 input.skip_values_at(tag, 1, 1).ok()?;
             }
@@ -376,6 +404,7 @@ fn section<'a, const BLOCKS: bool, const BIOMES: bool>(
                 let len = input.len().ok()?;
                 input.bytes = input.bytes.get(len..)?;
             }
+            b"BlockStates" if tag == Tag::LongArray => skip_indices(input)?,
             b"Y" if tag == Tag::Byte => {
                 input.bytes = input.bytes.get(1..)?;
             }
@@ -424,7 +453,14 @@ fn storage<'a>(
     input: &mut Walk<'a>,
     mut read: impl FnMut(&mut Walk<'a>) -> Option<()>,
 ) -> Option<()> {
+    // Uniform biome sections often contain only this one list. Still
+    // validate the terminator, duplicate keys and any extension fields.
     let mut found = false;
+    if let Some(rest) = input.bytes.strip_prefix(b"\x09\0\x07palette") {
+        input.bytes = rest;
+        read(input)?;
+        found = true;
+    }
     loop {
         let kind = input.tag().ok()?;
         if kind == Tag::End {
@@ -437,6 +473,8 @@ fn storage<'a>(
             }
             read(input)?;
             found = true;
+        } else if kind == Tag::LongArray && key == b"data" {
+            skip_indices(input)?;
         } else {
             skip_field(input, key, kind)?;
         }
@@ -561,10 +599,77 @@ mod tests {
             })
             .collect();
         assert!(raw.blocks.iter().map(Name::as_str).eq(expected));
+        for biomes in [false, true] {
+            let hits = SectionNames::membership(&data, false, biomes).unwrap();
+            // The same list under a new key or with different packed indices
+            // still has the same members. A changed ID must start another run.
+            assert!(hits.blocks.iter().map(Name::as_str).eq([
+                "minecraft:stone",
+                "pack:🧱",
+                "minecraft:stone",
+                "pack:🪵",
+                "minecraft:stone",
+                "pack:🧱",
+                "minecraft:stone",
+                "pack:🧱",
+            ]));
+            assert_eq!(hits.biomes.len(), if biomes { 2 } else { 0 });
+            assert_eq!(hits.lists.blocks, 2);
+        }
         assert!(raw.biomes.iter().map(Name::as_str).eq(["pack:a", "pack:b"]));
         assert_eq!(raw.lists.blocks, 2);
         for end in 0..data.len() {
             assert!(SectionNames::both(&data[..end], false).is_none(), "{end}");
+            assert!(
+                SectionNames::membership(&data[..end], false, true).is_none(),
+                "{end}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packed_indices_require_complete_nonnegative_lengths() -> anyhow::Result<()> {
+        let indices = LongArray::new(vec![0, 1]);
+        let data = fastnbt::to_bytes(&nbt!({"sections":[
+            {"Palette":[{"Name":"minecraft:stone"}], "BlockStates":indices.clone()},
+            {"block_states":{"palette":["minecraft:stone"],"data":indices.clone()},
+             "biomes":{"palette":["minecraft:river","minecraft:forest"],"data":indices}}
+        ]}))?;
+        for raw in [
+            SectionNames::biomes(&data, false),
+            SectionNames::both(&data, false),
+        ] {
+            assert!(
+                raw.unwrap()
+                    .biomes
+                    .iter()
+                    .map(Name::as_str)
+                    .eq(["minecraft:river", "minecraft:forest"])
+            );
+        }
+        let reject = |bytes: &[u8]| {
+            assert!(SectionNames::biomes(bytes, false).is_none());
+            assert!(SectionNames::both(bytes, false).is_none());
+        };
+        let mut count = 0;
+        for header in [b"\x0c\0\x0bBlockStates".as_slice(), b"\x0c\0\x04data"] {
+            for (start, field) in data.windows(header.len()).enumerate() {
+                if field != header {
+                    continue;
+                }
+                count += 1;
+                let pos = start + header.len();
+                for len in [-1i32, i32::MAX] {
+                    let mut invalid = data.clone();
+                    invalid[pos..pos + 4].copy_from_slice(&len.to_be_bytes());
+                    reject(&invalid);
+                }
+            }
+        }
+        assert_eq!(count, 3);
+        for end in 0..data.len() {
+            reject(&data[..end]);
         }
         Ok(())
     }
