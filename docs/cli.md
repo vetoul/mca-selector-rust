@@ -373,6 +373,8 @@ If a matching numeric block cannot store the requested state, the edit stops bef
 
 In image mode, `--blocks-per-pixel` accepts 1, 2, 4, 8 or 16. The default is 1. Larger values sample the terrain directly at a lower resolution. A value of 16 gives one pixel per chunk, useful for an overview of a large selection. Map size limits apply to the resulting image.
 
+For `--render-shade`, `--render-water-shade` and `--render-height-shade`, use `true` to enable shading and `false` to disable it. Builds after v0.1.0 also accept `1`, `0` and mixed-case spellings, matching Java 2.9.
+
 PNG compression is lossless. At full resolution the exporter samples the first strip of pixels to choose compression. A mostly empty first strip can lead to a larger file if later areas have dense detail.
 
 ```powershell

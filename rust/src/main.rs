@@ -185,8 +185,8 @@ struct Args {
     terrain: bool,
     #[command(flatten)]
     threads: threads::Limits,
-    /// Shade the map according to the slope of the terrain.
-    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    /// Shade the map according to the slope of the terrain (true/1 or false/0).
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set, value_parser = shading_flag)]
     render_shade: bool,
     /// Highest block Y to render. Layer and cave views default to 319.
     #[arg(long, allow_hyphen_values = true)]
@@ -197,11 +197,11 @@ struct Args {
     /// Render only the horizontal layer at --render-height.
     #[arg(long)]
     render_layer_only: bool,
-    /// Vary water color by depth.
-    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    /// Vary water color by depth (true/1 or false/0).
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set, value_parser = shading_flag)]
     render_water_shade: bool,
-    /// Vary brightness by elevation.
-    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    /// Vary brightness by elevation (true/1 or false/0).
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set, value_parser = shading_flag)]
     render_height_shade: bool,
     /// Overlay to draw or sum, such as InhabitedTime or #Blocks.
     #[arg(long)]
@@ -263,6 +263,16 @@ struct Args {
     /// Source section indices or inclusive ranges (e.g. -2:0,3,9:).
     #[arg(long, allow_hyphen_values = true)]
     sections: Option<String>,
+}
+
+fn shading_flag(value: &str) -> Result<bool, &'static str> {
+    if value == "1" || value.eq_ignore_ascii_case("true") {
+        Ok(true)
+    } else if value == "0" || value.eq_ignore_ascii_case("false") {
+        Ok(false)
+    } else {
+        Err("expected true, false, 1 or 0")
+    }
 }
 
 fn save_selection(path: &std::path::Path, selected: &Selection, present: u64) -> Result<()> {
@@ -989,6 +999,43 @@ mod cli_options {
             &["app", "-m", "open", "--trusted-groovy-jar", "tools.jar"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn image_shading_accepts_java_booleans_and_keeps_explicit_layer_settings() {
+        let parse = |options: &[&str]| {
+            Args::try_parse_from(
+                ["app", "-m", "image"]
+                    .into_iter()
+                    .chain(options.iter().copied()),
+            )
+            .map(|a| [a.render_shade, a.render_water_shade, a.render_height_shade])
+        };
+        assert_eq!(parse(&[]).unwrap(), [true; 3]);
+        let flags = [
+            "--render-shade",
+            "--render-water-shade",
+            "--render-height-shade",
+        ];
+        for (i, flag) in flags.into_iter().enumerate() {
+            for value in ["true", "TRUE", "TrUe", "1"] {
+                assert_eq!(parse(&[flag, value]).unwrap(), [true; 3]);
+            }
+            let mut expected = [true; 3];
+            expected[i] = false;
+            for value in ["false", "FALSE", "FaLsE", "0"] {
+                assert_eq!(
+                    parse(&["--render-layer-only", flag, value]).unwrap(),
+                    expected
+                );
+            }
+            for value in ["2", "01", "yes", "off", " true", "false "] {
+                assert_eq!(
+                    parse(&[flag, value]).unwrap_err().kind(),
+                    ErrorKind::ValueValidation
+                );
+            }
         }
     }
 

@@ -79,9 +79,12 @@ def smoke_test(tested, version):
         appdata = root / "local settings"
         env = dict(os.environ, APPDATA=str(appdata), LOCALAPPDATA=str(appdata))
 
+        def invoke(name, *args):
+            return subprocess.run([tested / name, *args], cwd=root, env=env, timeout=60,
+                                  capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+
         def run(name, *args):
-            process = subprocess.run([tested / name, *args], cwd=root, env=env, timeout=60,
-                                     capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            process = invoke(name, *args)
             require(process.returncode == 0, f"{name} failed: {process.stderr!r}")
             return process.stdout.decode("utf8").strip()
 
@@ -147,6 +150,27 @@ def smoke_test(tested, version):
                     f"Unexpected selection in {name} for {source.name} with {query}")
 
         desktop = "MCA Selector.exe"
+        terrain = root / "varied terrain"
+        run(cli, "-m", "fixture", "-o", terrain, "--side", "1", "--terrain")
+        original = snapshot(terrain)
+        flags = ("--render-shade", "--render-water-shade", "--render-height-shade")
+        for name in (cli, desktop):
+            images = []
+            for label, values in [("canonical", ("true", "false", "false")), ("alias", ("1", "0", "FaLsE"))]:
+                path = root / f"{name}-{label}.png"
+                options = [arg for pair in zip(flags, values, strict=True) for arg in pair]
+                batch(name, "image", terrain, path, *options)
+                images.append(path.read_bytes())
+            require(images[0].startswith(b"\x89PNG\r\n\x1a\n") and images[0] == images[1],
+                    f"{name} rendered different PNGs for equivalent shading settings")
+            for flag, value in zip(flags, ("2", "yes", "off"), strict=True):
+                path = root / f"{name}-{flag}.png"
+                result = invoke(name, "-m", "image", "-w", terrain, "-o", path, flag, value)
+                require(result.returncode == 2 and flag.encode() in result.stderr and not path.exists(),
+                        f"{name} did not reject {flag} {value} before output: {result.stderr!r}")
+            require(snapshot(terrain) == original, f"{name} shading checks changed the input")
+        print("Both executables verified equivalent PNG shading options and rejected invalid values")
+
         for importer, editor, shift in [(cli, desktop, 1), (desktop, cli, -1)]:
             selection = root / (importer + ".csv")
             select(importer, world, "Status = full AND InhabitedTime < 1200", selection)
