@@ -101,10 +101,88 @@ impl Settings {
     }
 }
 
+// Keep names out of the structure legend and its persistent visibility
+// filters. At small scales or in a crowded spot, keep the point and hover.
+const BANNER: u32 = 0xffcf56;
+
+#[derive(Default)]
+struct BannerLabels {
+    positions: Vec<(f32, f32)>,
+    labels: Vec<Div>,
+}
+
+impl BannerLabels {
+    fn add(
+        &mut self,
+        c: Camera,
+        points: &mut Vec<(i32, i32, u32)>,
+        region: Region,
+        slot: usize,
+        banners: &[structures::Banner],
+    ) {
+        let Some(first) = banners.first() else { return };
+        let (x, z) = region.chunk(slot);
+        let left = (x as f64 + 0.5 - c.x) * c.scale + c.width / 2.;
+        let top = (z as f64 + 0.5 - c.z) * c.scale + c.height / 2.;
+        if !(0.0..c.width).contains(&left) || !(0.0..c.height).contains(&top) {
+            return;
+        }
+        points.push((x, z, BANNER));
+        if c.scale < 6. || self.labels.len() >= 64 || c.width < 152. || c.height < 60. {
+            return;
+        }
+        let left = (left - 72.).clamp(3., c.width - 147.).round() as f32;
+        let gap = (c.scale / 2.).clamp(6., 37.) + 3.;
+        let top = if top >= gap + 23. {
+            top - gap - 22.
+        } else {
+            top + gap
+        };
+        let top = top.round() as f32;
+        if self
+            .positions
+            .iter()
+            .any(|&(a, b)| (a - left).abs() < 147. && (b - top).abs() < 25.)
+        {
+            return;
+        }
+        self.positions.push((left, top));
+        let extra = banners.len() - 1;
+        self.labels.push(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(144.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .px(px(6.))
+                .border_1()
+                .border_color(rgb(0x866937))
+                .rounded(px(5.))
+                .bg(rgb(0x211f1a))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(rgb(BANNER))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(div().min_w_0().truncate().child(first.name.clone()))
+                .when(extra != 0, |d| {
+                    d.child(div().flex_none().child(format!("+{extra}")))
+                }),
+        );
+    }
+}
+
 impl Studio {
     pub(super) fn marker_layer(&mut self, scene: &mut Scene) -> Legend {
         let mut legend = Legend::default();
-        if !self.map.structures || scene.header_color.is_some() || scene.tiles.len() > MAX_DETAIL {
+        if !(self.map.structures || self.map.banners)
+            || scene.header_color.is_some()
+            || scene.tiles.len() > MAX_DETAIL
+        {
             return legend;
         }
         let Some(world) = &self.world else {
@@ -112,21 +190,38 @@ impl Studio {
         };
         let c = scene.camera;
         let style = self.map.style.marker.fit(c.scale);
+        let mut labels = BannerLabels::default();
         for tile in &scene.tiles {
             let r = tile.region;
             let Some(image) = self.images.get(&r) else {
                 continue;
             };
-            let Some(markers) = &image.markers else {
-                if self.scanning.len() < 2 && self.scanning.insert((self.epoch, r)) {
-                    let (tx, dir, epoch) =
-                        (self.tx.clone(), world.layers.region.clone(), self.epoch);
-                    rayon::spawn(move || {
-                        let result = std::panic::catch_unwind(|| structures::read_layer(&dir, r))
-                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Structure reader failed")));
-                        let _ = tx.try_send(Message::Markers(epoch, r, result));
-                    });
+            let markers = image.markers.as_ref();
+            let starts = markers.and_then(|m| m.starts.as_ref());
+            let banners = markers.and_then(|m| m.banners.as_ref());
+            let need_starts = self.map.structures && starts.is_none();
+            let need_banners = self.map.banners && banners.is_none();
+            if (need_starts || need_banners)
+                && self.scanning.len() < 2
+                && self.scanning.insert((self.epoch, r))
+            {
+                let (tx, dir, epoch) = (self.tx.clone(), world.layers.region.clone(), self.epoch);
+                rayon::spawn(move || {
+                    let result = std::panic::catch_unwind(|| {
+                        structures::read_markers(&dir, r, need_starts, need_banners)
+                    })
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("Map marker reader failed")));
+                    let _ = tx.try_send(Message::Markers(epoch, r, result));
+                });
+            }
+            if self.map.banners
+                && let Some(banners) = banners
+            {
+                for (&slot, names) in banners {
+                    labels.add(c, &mut scene.points, r, slot, names);
                 }
+            }
+            let Some(markers) = starts.filter(|_| self.map.structures) else {
                 continue;
             };
             for (&i, names) in markers {
@@ -167,31 +262,47 @@ impl Studio {
                 }
             }
         }
+        legend.labels.extend(labels.labels);
         legend
     }
-    pub(super) fn hovered_markers(&self, r: Region, i: usize) -> String {
-        if !self.map.structures {
-            return String::new();
-        }
-        let Some(ids) = self
-            .images
-            .get(&r)
-            .and_then(|a| a.markers.as_ref())
-            .and_then(|m| m.get(&i))
-        else {
+
+    pub(super) fn hovered_markers(&self, r: Region, i: usize, block: Option<(i64, i64)>) -> String {
+        let Some(markers) = self.images.get(&r).and_then(|a| a.markers.as_ref()) else {
             return String::new();
         };
-        let text = ids
-            .iter()
-            .filter(|s| self.map.marker_visible(s))
-            .take(3)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        if text.is_empty() {
-            return text;
+        let mut text = String::new();
+        if self.map.banners
+            && let Some(names) = markers.banners.as_ref().and_then(|m| m.get(&i))
+            && let Some(closest) = names.iter().min_by_key(|b| {
+                block.map_or(0, |(x, z)| {
+                    let dx = x - i64::from(b.x);
+                    let dz = z - i64::from(b.z);
+                    dx * dx + dz * dz
+                })
+            })
+        {
+            let label: String = closest.name.chars().take(48).collect();
+            text = format!(
+                "{label}  ({}, {}, {})      ",
+                closest.x, closest.y, closest.z
+            );
         }
-        format!("{}      ", text.chars().take(48).collect::<String>())
+        if self.map.structures
+            && let Some(ids) = markers.starts.as_ref().and_then(|m| m.get(&i))
+        {
+            let starts = ids
+                .iter()
+                .filter(|s| self.map.marker_visible(s))
+                .take(3)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !starts.is_empty() {
+                text.extend(starts.chars().take(48));
+                text.push_str("      ");
+            }
+        }
+        text
     }
     fn marker_settings(&self, cx: &mut Context<Self>) -> Div {
         let style = self.map.style.marker;
@@ -469,6 +580,50 @@ mod tests {
             s.control(Control::AllMarkers);
             assert!(s.map.marker_visible("shipwreck_beached"));
         });
+    }
+
+    #[test]
+    fn crowded_banner_chunks_keep_their_points_and_bound_the_label_count() {
+        let camera = Camera {
+            x: 16.,
+            z: 16.,
+            scale: 48.,
+            width: 1600.,
+            height: 1600.,
+        };
+        let mut labels = BannerLabels::default();
+        let mut points = vec![];
+        let names = [structures::Banner {
+            name: "Home".into(),
+            x: 0,
+            y: 64,
+            z: 0,
+        }];
+        for slot in 0..1024 {
+            labels.add(camera, &mut points, Region(0, 0), slot, &names);
+        }
+        assert_eq!(points.len(), 1024);
+        assert_eq!(labels.labels.len(), 64);
+        for (i, &(x, y)) in labels.positions.iter().enumerate() {
+            assert!(
+                labels.positions[..i]
+                    .iter()
+                    .all(|&(u, v)| (x - u).abs() >= 147. || (y - v).abs() >= 25.)
+            );
+        }
+        let mut distant = BannerLabels::default();
+        distant.add(
+            Camera {
+                scale: 2.,
+                ..camera
+            },
+            &mut points,
+            Region(0, 0),
+            0,
+            &names,
+        );
+        assert!(distant.labels.is_empty());
+        assert_eq!(points.len(), 1025);
     }
 
     #[test]

@@ -73,6 +73,8 @@ pub(super) struct Defaults {
     #[serde(default)]
     structures: bool,
     #[serde(default)]
+    banners: bool,
+    #[serde(default)]
     hidden: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_groups: Vec<String>,
@@ -252,6 +254,7 @@ impl Defaults {
             presets: map.presets.to_vec(),
             hues: overlay.hues(),
             structures: map.structures,
+            banners: map.banners,
             hidden: map.hidden.clone(),
             hidden_groups: map.hidden_groups.names(),
         })
@@ -285,6 +288,7 @@ impl Defaults {
             coordinates_hidden: self.coordinates_hidden,
             active: self.active,
             structures: self.structures,
+            banners: self.banners,
             hidden: self.hidden,
             hidden_groups: mca_selector::structures::HiddenGroups::from_names(&self.hidden_groups),
             data: self.data,
@@ -834,6 +838,7 @@ mod tests {
             coordinates: Coordinates::Edge,
             coordinates_hidden: true,
             structures: true,
+            banners: true,
             hidden: ["monument".into()].into(),
             hidden_groups: Default::default(),
             show_groups: true,
@@ -886,7 +891,7 @@ mod tests {
         let legacy: Defaults = serde_json::from_value(legacy)?;
         assert_eq!(legacy.restore()?.0.visible_coordinates(), Coordinates::Edge);
         assert!(a.overlay.smooth);
-        assert!(a.structures && a.hidden.contains("monument"));
+        assert!(a.structures && a.banners && a.hidden.contains("monument"));
         assert!(a.hidden_groups.hides("shipwreck_beached") && !a.show_groups);
         assert!(a.java_keys && !a.open && a.active && !grid.regions && grid.chunks && !b.altitude);
         assert_eq!(a.jump, Settings::default().jump);

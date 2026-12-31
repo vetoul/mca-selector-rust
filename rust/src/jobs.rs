@@ -152,7 +152,7 @@ pub enum Message {
         requested: Vec<Region>,
         rendered: Vec<(Region, Result<Image>)>,
     },
-    Markers(u64, Region, Result<mca_selector::structures::Markers>),
+    Markers(u64, Region, Result<mca_selector::structures::MapMarkers>),
 }
 
 pub fn open_layers(
@@ -752,7 +752,7 @@ pub fn run(
 pub struct Image {
     pub stride: usize,
     pub unreadable: Option<Box<tiles::Unreadable>>,
-    pub markers: Option<mca_selector::structures::Markers>,
+    pub markers: Option<mca_selector::structures::MapMarkers>,
     pub image: Arc<RenderImage>,
     pub values: Option<Box<[i64; 1024]>>,
 }

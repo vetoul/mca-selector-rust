@@ -46,6 +46,7 @@ pub(super) enum Control {
     Coordinates,
     ToggleCoordinates,
     Markers,
+    Banners,
     MarkerGroups,
     MarkerGroup(&'static str),
     AllMarkers,
@@ -64,6 +65,7 @@ pub(super) struct Settings {
     pub coordinates: Coordinates,
     pub coordinates_hidden: bool,
     pub structures: bool,
+    pub banners: bool,
     pub show_groups: bool,
     pub hidden_groups: mca_selector::structures::HiddenGroups,
     pub hidden: std::collections::BTreeSet<String>,
@@ -89,6 +91,7 @@ impl Default for Settings {
             coordinates: Coordinates::Off,
             coordinates_hidden: false,
             structures: false,
+            banners: false,
             show_groups: false,
             hidden_groups: Default::default(),
             hidden: Default::default(),
@@ -149,6 +152,7 @@ impl Settings {
         self.coordinates = Coordinates::Off;
         self.coordinates_hidden = false;
         self.structures = false;
+        self.banners = false;
         self.show_groups = false;
         self.show_all_markers();
         self.active = false;
@@ -395,6 +399,10 @@ impl Studio {
                     return;
                 }
             },
+            Control::Banners => {
+                self.map.banners = !self.map.banners;
+                return;
+            }
             Control::Markers => {
                 self.map.structures = !self.map.structures;
                 self.status = if self.map.structures {
@@ -638,6 +646,8 @@ impl Studio {
                             ),
                     )
                     .child(divider())
+                    .child(setting(cx, "Named banners", Action::Map(Control::Banners), self.map.banners))
+                    .when(self.map.banners, |p| p.child(hint("Zoom in and hover over a banner to see its name and block coordinates.")))
                     .child(self.structure_controls(counts, cx)),
             Section::Overlay => content.child(label("CHUNK OVERLAY").id("overlay-top").anchor_scroll(self.jump_anchor.clone()))
                     .child(

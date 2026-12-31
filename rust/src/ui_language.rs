@@ -401,10 +401,7 @@ mod tests {
         let error = anyhow::anyhow!("invalid tag 17").context(path);
         for (index, language) in LANGUAGES.iter().enumerate() {
             set(index);
-            for key in [
-                "Could not load map tile",
-                "Could not load structure markers",
-            ] {
+            for key in ["Could not load map tile", "Could not load map markers"] {
                 let message = region_error(key, Region(-41, 27), &error);
                 assert_eq!(message.starts_with(key), index == 0, "{}", language.code);
                 assert!(message.ends_with(&format!("-41, 27   /   {path}: invalid tag 17")));

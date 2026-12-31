@@ -8,6 +8,9 @@ use fastnbt::{Tag, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+#[path = "banner_names.rs"]
+mod banner_names;
+pub(crate) use banner_names::banners;
 #[path = "record_lists.rs"]
 mod record_lists;
 pub(crate) use record_lists::{PaletteOrder, Records, SectionEdits, Start};

@@ -270,6 +270,10 @@ The map checks the terrain and its external chunks before reusing a region, incl
 
 At distant zoom levels, partial selections and paste previews use transparent masks. Below 0.75 pixels per chunk, each sample represents a 2 × 2 area. Below 0.375 it represents a 4 × 4 area. The desktop reuses identical masks within a 16 MiB pixel budget. At the limit, additional regions use average coverage.
 
+**Named banners** is available in builds from `main` after v0.1.0. Turn it on under **View → Map** and zoom in to a detailed terrain view. A gold point marks each chunk containing a named, placed banner. Labels appear where space permits. A number such as **+2** means two more banners share the chunk. Move the pointer within the chunk to see the nearest banner’s name and block coordinates in the status bar.
+
+The editor reads the banner block entities in visible regions. You don’t need to register them on an in-game map. Unnamed banners and items in containers are skipped. This layer is off by default. **Save view** and **Save view defaults** remember the switch. Markers are visual aids and do not protect any chunks from deletion.
+
 Under **View → Map → Structure starts**, turn on the markers and set their size from 16 to 64 pixels. Choose a border from 0 to 5 pixels. Badges shrink to fit the available space and switch to points as you zoom out. The preview shows the requested size. **Reset markers** restores 32 pixels with a one-pixel border.
 
 Choose **Select structures** to switch any of the 26 groups on or off, even before one appears on the map. The number beside the button shows how many groups are enabled. For example, **Shipwreck** covers both ordinary and beached wrecks. Old worlds use a single village marker that stays visible while any village group is enabled.

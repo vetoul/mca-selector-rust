@@ -179,17 +179,61 @@ pub fn read(root: &Path, region: Region) -> Result<Markers> {
 }
 
 pub fn read_layer(dir: &Path, region: Region) -> Result<Markers> {
+    Ok(read_markers(dir, region, true, false)?
+        .starts
+        .unwrap_or_default())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Banner {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub name: String,
+}
+
+/// None means the layer has never been requested. An empty map is a
+/// completed scan, including for regions without a single block entity.
+#[derive(Default)]
+pub struct MapMarkers {
+    pub starts: Option<Markers>,
+    pub banners: Option<BTreeMap<usize, Vec<Banner>>>,
+}
+
+/// Share the region file, decompression pass and scratch storage if the
+/// user enables both layers. Names never enter the structure start index.
+pub fn read_markers(
+    dir: &Path,
+    region: Region,
+    structures: bool,
+    banners: bool,
+) -> Result<MapMarkers> {
     let mut file = Reader::open(dir, region)?;
-    let mut markers = Markers::new();
+    let mut markers = MapMarkers {
+        starts: structures.then(Markers::new),
+        banners: banners.then(BTreeMap::new),
+    };
     let (mut buf, mut data) = (Vec::new(), Vec::new());
     let mut count = 0;
+    let mut remaining = 2048;
     for i in file.scan_order(file.mask) {
         let (_, bytes) = file.decode_view(i, &mut buf, &mut data)?;
-        let ids = starts(bytes).with_context(|| format!("invalid structure starts in slot {i}"))?;
-        if !ids.is_empty() {
-            count += ids.len();
-            ensure!(count <= 8192, "too many markers in one region");
-            markers.insert(i, ids);
+        if let Some(layer) = &mut markers.starts {
+            let ids =
+                starts(bytes).with_context(|| format!("invalid structure starts in slot {i}"))?;
+            if !ids.is_empty() {
+                count += ids.len();
+                ensure!(count <= 8192, "too many markers in one region");
+                layer.insert(i, ids);
+            }
+        }
+        if let Some(layer) = &mut markers.banners {
+            let names = crate::nbt_wire::banners(bytes, region.chunk(i), remaining)
+                .with_context(|| format!("invalid banner data in slot {i}"))?;
+            if !names.is_empty() {
+                remaining -= names.len();
+                layer.insert(i, names);
+            }
         }
     }
     Ok(markers)

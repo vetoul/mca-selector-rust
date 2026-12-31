@@ -9,6 +9,68 @@ use mca_selector::{
 };
 
 #[test]
+fn named_banners_read_legacy_json_and_native_names_without_changing_starts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    std::fs::create_dir(&dir)?;
+    let r = Region(-1, -1);
+    let path = dir.join(r.name());
+    let mut file = Writer::create(&path)?;
+    let legacy = nbt!({"DataVersion": 1343, "Level": {"TileEntities": [
+        {"id":"Banner","x":-512,"y":69,"z":-511,"CustomName":"§aHome\nbase"}
+    ]}});
+    let json = nbt!({"DataVersion":3465, "block_entities":[
+        {"id":"minecraft:banner","x":-495,"y":76,"z":-512,
+            "CustomName":r#"{"text":"西","extra":[{"text":" gate 🗺"}],"clickEvent":{"value":"hidden"}}"#},
+        {"id":"minecraft:banner","x":-496,"y":45,"z":-510,"CustomName":r#""Village""#},
+        {"id":"minecraft:banner","x":-500,"y":46,"z":-510,"CustomName":"foreign slot"},
+        {"id":"minecraft:banner","x":-496,"y":47,"z":-510},
+        {"id":"minecraft:banner","x":-496,"y":48,"z":-510,"CustomName":" \n "},
+        {"id":"mod:banner","x":-496,"y":49,"z":-510,"CustomName":"not vanilla"}
+    ],"structures":{"starts":{"minecraft:fortress":{"id":"fortress"}}}});
+    let native = nbt!({"DataVersion":4325, "block_entities":[
+        {"id":"minecraft:banner","x":-470,"y":-20,"z":-501,"CustomName":{"text":"Vault","extra":[{"text":" 7"}]}},
+        {"id":"minecraft:banner","x":-469,"y":73,"z":-501,"CustomName":"\"quoted\""},
+        {"id":"minecraft:chest","x":-468,"y":73,"z":-501,"CustomName":"chest","Items":[
+            {"id":"minecraft:banner","x":-468,"y":73,"z":-501,"CustomName":"item"}
+        ]}
+    ]});
+    for (i, tag) in [legacy, json, native].into_iter().enumerate() {
+        file.push(i, 17, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+    }
+    file.finish()?;
+    let original = std::fs::read(&path)?;
+    let both = structures::read_markers(&dir, r, true, true)?;
+    assert_eq!(
+        both.starts.as_ref().unwrap(),
+        &structures::read(tmp.path(), r)?
+    );
+    let banners = both.banners.unwrap();
+    assert_eq!(banners.len(), 3);
+    assert_eq!(banners[&0][0].name, "Home base");
+    assert_eq!(banners[&1].len(), 2);
+    assert_eq!(banners[&1][0].name, "Village");
+    assert_eq!(banners[&1][1].name, "西 gate 🗺");
+    assert_eq!(banners[&2].len(), 2);
+    let vault = &banners[&2][0];
+    assert_eq!(
+        (vault.name.as_str(), vault.x, vault.y, vault.z),
+        ("Vault 7", -470, -20, -501)
+    );
+    assert_eq!(banners[&2][1].name, "\"quoted\"");
+    let only = structures::read_markers(&dir, r, false, true)?;
+    assert!(only.starts.is_none());
+    assert_eq!(only.banners.unwrap(), banners);
+    assert!(
+        structures::read_markers(&dir, r, true, false)?
+            .banners
+            .is_none()
+    );
+    assert_eq!(std::fs::read(&path)?, original);
+    Ok(())
+}
+
+#[test]
 fn reference_footprints_and_start_points_are_distinct_across_versions() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("region");

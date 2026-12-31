@@ -746,6 +746,122 @@ fn field_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBu
 
 #[test]
 #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn named_banner_layer_on_the_map() -> Result<()> {
+    use mca_selector::region::{Writer, encode};
+    compact_async("MCA_SELECTOR_BANNER_FRAMES", async |cx, handle, output| {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("region");
+        std::fs::create_dir(&dir)?;
+        let region = Region(0, 0);
+        let mut writer = Writer::create(&dir.join(region.name()))?;
+        let chunk = fastnbt::nbt!({"DataVersion":4325,"xPos":0,"zPos":0,"block_entities":[
+            {"id":"minecraft:banner","x":2,"y":72,"z":3,"CustomName":{"text":"Hilltop Base"}},
+            {"id":"minecraft:banner","x":14,"y":64,"z":15,"CustomName":"East gate"}
+        ],"structures":{"starts":{"minecraft:fortress":{"id":"fortress"}}}});
+        writer.push(0, 1, &encode(&fastnbt::to_bytes(&chunk)?)?)?;
+        writer.finish()?;
+        let world = Arc::new(World::open(tmp.path())?);
+        let (epoch, before) = cx.update_window(handle, |root, win, cx| -> Result<_> {
+            let studio = root.downcast::<Studio>().unwrap();
+            studio.update(cx, |s, _| {
+                s.accept_index(world);
+                s.camera.x = 0.5;
+                s.camera.z = 0.5;
+                s.camera.scale = 22.;
+                s.grid = Grid::both(false);
+                s.map.style.show_missing = false;
+                s.images.insert(
+                    region,
+                    jobs::Image {
+                        stride: 1,
+                        unreadable: None,
+                        markers: None,
+                        image: Arc::new(RenderImage::new([image::Frame::new(
+                            image::RgbaImage::from_pixel(1, 1, image::Rgba([54, 73, 45, 255])),
+                        )])),
+                        values: None,
+                    },
+                );
+            });
+            win.draw(cx).clear(cx);
+            win.draw(cx).clear(cx);
+            let before = win.render_to_image()?;
+            let epoch = studio.update(cx, |s, _| {
+                assert!(s.scanning.is_empty() && s.images[&region].markers.is_none());
+                s.control(Control::Banners);
+                s.epoch
+            });
+            Ok((epoch, before))
+        })??;
+        for structures in [false, true] {
+            let start = Instant::now();
+            loop {
+                let ready = cx.update_window(handle, |root, win, cx| -> Result<_> {
+                    let studio = root.downcast::<Studio>().unwrap();
+                    win.draw(cx).clear(cx);
+                    let s = studio.read(cx);
+                    ensure!(!s.error, "{}", s.status);
+                    let Some(layers) = &s.images[&region].markers else {
+                        return Ok(false);
+                    };
+                    if layers.starts.is_some() != structures {
+                        return Ok(false);
+                    }
+                    ensure!(s.epoch == epoch && s.scanning.is_empty());
+                    let near = s.hovered_markers(region, 0, Some((2, 4)));
+                    ensure!(near.contains("Hilltop Base  (2, 72, 3)"), "{near}");
+                    ensure!(near.contains("fortress") == structures);
+                    ensure!(
+                        s.hovered_markers(region, 0, Some((15, 15)))
+                            .contains("East gate")
+                    );
+                    Ok(true)
+                })??;
+                if ready {
+                    break;
+                }
+                ensure!(
+                    start.elapsed() < Duration::from_secs(8),
+                    "marker worker timeout"
+                );
+                cx.background_executor()
+                    .timer(Duration::from_millis(15))
+                    .await;
+            }
+            cx.update_window(handle, |root, win, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                win.draw(cx).clear(cx);
+                let frame = win.render_to_image()?;
+                let gold = frame
+                    .pixels()
+                    .zip(before.pixels())
+                    .filter(|(p, old)| p != old && p[0] > 210 && p[1] > 150 && p[2] < 120)
+                    .count();
+                ensure!(gold > 48, "missing banner label, found {gold} gold pixels");
+                if let Some(dir) = &output {
+                    frame.save(dir.join(format!("banners-{structures}.png")))?;
+                }
+                studio.update(cx, |s, _| {
+                    if !structures {
+                        s.control(Control::Markers);
+                    } else {
+                        s.control(Control::Banners);
+                        assert_eq!(s.hovered_markers(region, 0, None).trim(), "fortress");
+                        s.control(Control::Banners);
+                        s.control(Control::Markers);
+                        assert!(s.hovered_markers(region, 0, None).contains("Hilltop Base"));
+                        assert!(s.scanning.is_empty() && s.epoch == epoch);
+                    }
+                });
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
 fn compact_marker_groups_in_every_language() -> Result<()> {
     compact_window("MCA_SELECTOR_MARKER_FRAMES", |cx, handle, output| {
         let temp = tempfile::tempdir()?;
@@ -763,6 +879,7 @@ fn compact_marker_groups_in_every_language() -> Result<()> {
                     s.camera.x = 16.;
                     s.camera.z = 16.;
                     s.map.structures = true;
+                    s.map.banners = true;
                     s.map.show_groups = false;
                     s.control(Control::AllMarkers);
                     s.act(
@@ -872,6 +989,7 @@ fn reset_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBu
                 s.act(Action::Map(Control::Section(page)), window, cx);
                 s.map.active = index % 2 == 0;
                 s.map.structures = true;
+                s.map.banners = true;
                 s.map.hidden.insert("village".into());
                 s.map.coordinates = coordinates::Coordinates::Edge;
                 s.map.style.smooth = true;
@@ -887,7 +1005,9 @@ fn reset_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBu
                 assert_eq!(s.display, Display::default());
                 assert_eq!(s.height, DEFAULT_HEIGHT);
                 assert_eq!(s.map.style, map_style::Style::default());
-                assert!(!s.map.active && !s.map.structures && s.map.hidden.is_empty());
+                assert!(
+                    !s.map.active && !s.map.structures && !s.map.banners && s.map.hidden.is_empty()
+                );
                 assert!(s.map.coordinates == coordinates::Coordinates::Off);
                 assert_eq!((s.camera.x, s.camera.z, s.camera.scale), (17., 12., 1.));
                 assert!(s.map.open && s.map.section == page);

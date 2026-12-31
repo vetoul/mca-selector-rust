@@ -931,15 +931,30 @@ impl Studio {
                     if self.epoch == epoch
                         && let Some(image) = self.images.get_mut(&r)
                     {
-                        image.markers = Some(result.unwrap_or_else(|e| {
-                            self.error = true;
-                            self.status = ui_language::region_error(
-                                "Could not load structure markers",
-                                r,
-                                &e,
-                            );
-                            Default::default()
-                        }));
+                        let cached = image.markers.get_or_insert_default();
+                        match result {
+                            Ok(layers) => {
+                                if layers.starts.is_some() {
+                                    cached.starts = layers.starts;
+                                }
+                                if layers.banners.is_some() {
+                                    cached.banners = layers.banners;
+                                }
+                            }
+                            Err(e) => {
+                                self.error = true;
+                                self.status =
+                                    ui_language::region_error("Could not load map markers", r, &e);
+                                // Avoid retrying a broken region every frame, and keep
+                                // any previously loaded layer available.
+                                if self.map.structures {
+                                    cached.starts.get_or_insert_default();
+                                }
+                                if self.map.banners {
+                                    cached.banners.get_or_insert_default();
+                                }
+                            }
+                        }
                     }
                 }
                 Message::Tiles {
@@ -1944,7 +1959,7 @@ impl Render for Studio {
                 let names = if overview {
                     String::new()
                 } else {
-                    self.hovered_markers(r, i)
+                    self.hovered_markers(r, i, hit.block)
                 };
                 let block = hit.block.map_or_else(String::new, |(bx, bz)| {
                     format!("{}  {bx}, {bz}      ", tr("Block"))
