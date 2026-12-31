@@ -599,15 +599,17 @@ impl<'a> Record<'a> {
             return None;
         };
         let grid = body.get("Biomes")?;
-        if matches!(grid, Value::IntArray(ids) if ids.is_empty()) {
-            let version = get(self.root.as_deref()?, "DataVersion")
-                .and_then(Value::as_i64)
-                .unwrap_or_default();
-            if crate::legacy::biome_placeholder(body, version) {
-                return None;
-            }
+        let version = get(self.root.as_deref()?, "DataVersion")
+            .or_else(|| body.get("DataVersion"))
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        if crate::legacy::biome_placeholder(body, version) {
+            return None;
         }
-        Some(crate::legacy::BiomeGrid::read(grid))
+        Some(
+            crate::legacy::check_numeric_layout(body, version)
+                .and_then(|()| crate::legacy::BiomeGrid::read(grid)),
+        )
     }
     fn live_source(&self) -> LiveSource {
         let version = self

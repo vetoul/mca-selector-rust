@@ -504,11 +504,18 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 new_record = true;
             }
         } else if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
-            let old = reader.decode(j, &mut buf, &mut nbt)?;
-            let edited = changes.apply_to_buffer(&mut nbt, layer, destination, None)?;
+            let location = || format!("Editing chunk {}, {}", destination.0, destination.1);
+            let old = reader
+                .decode(j, &mut buf, &mut nbt)
+                .with_context(location)?;
+            let edited = changes
+                .apply_to_buffer(&mut nbt, layer, destination, None)
+                .with_context(location)?;
             let codec = changes.codec.unwrap_or(old);
             if edited || codec != old {
-                writer.encode(&mut buf, &nbt, codec)?;
+                writer
+                    .encode(&mut buf, &nbt, codec)
+                    .with_context(location)?;
                 new_record = true;
             }
         } else {

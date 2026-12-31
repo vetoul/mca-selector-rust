@@ -1,7 +1,7 @@
 //! Version-aware changes to numeric biome columns, 3D grids and palettes.
 use super::{FieldError, Tags};
 use crate::heights::{SavedSections, has_terrain, section_coordinate};
-use crate::{legacy, query::get};
+use crate::legacy;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{ByteArray, IntArray, Value};
 
@@ -304,9 +304,7 @@ pub(super) fn apply(
     // 21w37a already used section palettes, still under Level.Sections.
     let key = if wrapped { "Sections" } else { "sections" };
     if body.contains_key("Biomes") || (wrapped && version < 2834) {
-        let palettes = matches!(body.get(key),Some(Value::List(rows))
-            if rows.iter().any(|s|get(s,"biomes").is_some()));
-        ensure!(!palettes, "Ambiguous biome layout");
+        legacy::check_numeric_layout(body, version)?;
         return numeric(body, version, assignment, force);
     }
     let pending = crate::chunk_status::pending(version, body.get("status").and_then(Value::as_str));

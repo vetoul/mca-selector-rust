@@ -157,6 +157,49 @@ def check_numeric_edit(source, out, sample, selected, number, name):
         assert before[:2] == after[:2] and canonical(parse(after[2])) == canonical(wanted), (name, version)
 
 
+def check_conflicting_biomes(exe, base):
+    """A stale numeric array must not select a chunk or absorb an edit."""
+    verified = 0
+    for version, field in [(2834, "biomes"), (3465, "biomes"), (5141, "noise_biomes")]:
+        root = base / f"conflict-{version}"
+        src = root / REGION
+        src.parent.mkdir(parents=True)
+        data = bytearray(8192)
+        # The first chunk is valid. An edit that fails on the next chunk
+        # must discard any staged changes to this one as well.
+        for x in range(2):
+            row = nbt.Compound(Y=nbt.Byte(0))
+            row[field] = nbt.Compound(palette=nbt.List[nbt.String](["minecraft:desert"]))
+            body = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(0))
+            body["Sections" if version == 2834 else "sections"] = nbt.List([row])
+            if x:
+                body["Biomes"] = grid(version, 1024, 1)
+            if field == "noise_biomes":
+                body["status"] = nbt.String("minecraft:noise_biomes")
+            chunk = nbt.File({"Level": body} if version == 2834 else body)
+            chunk["DataVersion"] = nbt.Int(version)
+            add_chunk(data, x, chunk)
+        src.write_bytes(data)
+        for mode, *args in [
+            ("select", "-q", "Biome contains plains"),
+            ("select", "-q", "Biome !contains desert"),
+            ("delete", "-q", "Biome contains 1"),
+            ("export", "-q", "Biome contains 1"),
+            ("change", "--fields", "Biome=forest"),
+            ("change", "--fields", "Biome=forest", "--force"),
+        ]:
+            out = base / (f"unsafe-{verified}.csv" if mode == "select" else f"unsafe-{verified}")
+            result = subprocess.run([exe, "-m", mode, "-w", root, *args, "-o", out],
+                                    capture_output=True, timeout=30)
+            assert result.returncode and b"Ambiguous biome layout" in result.stderr, (
+                version, mode, args, result.returncode, result.stderr)
+            assert field.encode() in result.stderr and b"1,0" in result.stderr.replace(b" ", b""), (
+                version, mode, result.stderr)
+            assert not out.exists() and src.read_bytes() == data
+            verified += 1
+    print(f"Verified {verified} rejected filters and changes with conflicting biome storage")
+
+
 def custom_region(root):
     data = bytearray(8192)
     for i in range(1024):
@@ -325,6 +368,7 @@ def main():
     ids = {int(row.split()[2]) for row in rows if row.startswith("M ")}
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
+        check_conflicting_biomes(args.exe, base)
         check_repeated_edits(args.exe, base)
         world = base / "input"
         registries = create(world, args.registries)

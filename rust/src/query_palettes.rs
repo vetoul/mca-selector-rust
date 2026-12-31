@@ -144,6 +144,11 @@ impl<'a> Palettes<'a> {
             (true, true) => SectionNames::both(bytes, names),
             (false, false) => return None,
         } {
+            // The wire reader can decode both layouts. Defer conflicting
+            // storage to the checked reader for a chunk and section path.
+            if raw.grid.is_some() && raw.has_section_biomes {
+                return None;
+            }
             return Some(Self {
                 version: raw.version,
                 blocks: raw.blocks,
@@ -160,7 +165,7 @@ impl<'a> Palettes<'a> {
         let mut out = Self::default();
         if !projection.needs_blocks() {
             for section in out.sections::<BiomeSection>(bytes, lists)? {
-                out.add_biomes(section.biomes, section.noise_biomes);
+                out.add_biomes(section.biomes, section.noise_biomes)?;
             }
             return Some(out);
         }
@@ -216,7 +221,9 @@ impl<'a> Palettes<'a> {
             {
                 out.blocks.extend(palette);
             }
-            out.add_biomes(section.biomes, section.noise_biomes);
+            if projection.biomes {
+                out.add_biomes(section.biomes, section.noise_biomes)?;
+            }
         }
         Some(out)
     }
@@ -264,11 +271,16 @@ impl<'a> Palettes<'a> {
         Some(body.sections.unwrap_or_default())
     }
 
-    fn add_biomes(&mut self, full: Option<Storage<'a>>, noise: Option<Storage<'a>>) {
+    fn add_biomes(&mut self, full: Option<Storage<'a>>, noise: Option<Storage<'a>>) -> Option<()> {
         let storage = if self.pending { noise.or(full) } else { full };
+        if self.grid.is_some() && storage.is_some() {
+            // Fall back to the full reader for a diagnostic with the section path.
+            return None;
+        }
         if let Some(palette) = storage.and_then(|s| s.palette) {
             self.biomes.extend(palette);
         }
+        Some(())
     }
 }
 
@@ -290,6 +302,24 @@ mod tests {
         biomes: true,
         ..BLOCKS
     };
+
+    #[test]
+    fn both_readers_defer_conflicting_storage_even_without_palette_entries() -> anyhow::Result<()> {
+        for row in [nbt!({"biomes":{}}), nbt!({"noise_biomes":{}})] {
+            let data = fastnbt::to_bytes(&nbt!({
+                "Biomes":fastnbt::IntArray::new(vec![1;1024]),
+                "sections":[row],"DataVersion":5141, "status":"minecraft:noise_biomes"
+            }))?;
+            let raw = crate::nbt_wire::SectionNames::both(&data, false).unwrap();
+            assert!(raw.grid.is_some() && raw.has_section_biomes && raw.biomes.is_empty());
+            for projection in [BIOMES, BOTH] {
+                assert!(Palettes::read(&data, projection, Lists::Skip).is_none());
+                assert!(Palettes::decode_palettes(&data, projection, Lists::Skip).is_none());
+            }
+            assert!(Palettes::read(&data, BLOCKS, Lists::Skip).is_some());
+        }
+        Ok(())
+    }
 
     #[test]
     fn combined_projection_matches_serde_regardless_of_storage_order() -> anyhow::Result<()> {

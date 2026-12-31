@@ -14,6 +14,8 @@ pub(crate) struct SectionNames<'a> {
     pub version: i64,
     pub blocks: Vec<Name<'a>>,
     pub biomes: Vec<Name<'a>>,
+    /// Includes empty active storage, even when no name could be collected.
+    pub has_section_biomes: bool,
     pub grid: Option<BiomeGrid<'a>>,
     pub lists: EntityLists,
 }
@@ -33,6 +35,7 @@ struct Sections<'a> {
     blocks: Vec<Name<'a>>,
     previous_blocks: Option<(&'a [u8], Range<usize>)>,
     biomes: Vec<Name<'a>>,
+    has_full_biomes: bool,
     // DataVersion and status can follow the sections. Only sections with
     // noise storage need to record which of two ranges must be discarded.
     choices: Vec<(Range<usize>, Range<usize>)>,
@@ -148,14 +151,16 @@ impl<'a> SectionNames<'a> {
             lists = lists.for_terrain(version);
         }
         let mut sections = body.sections.unwrap_or_default();
+        let mut has_section_biomes = false;
         if BIOMES {
-            sections.choose_biomes(chunk_status::pending(
-                version,
-                body.status.as_ref().map(Name::as_str),
-            ));
+            let pending = chunk_status::pending(version, body.status.as_ref().map(Name::as_str));
+            has_section_biomes =
+                sections.has_full_biomes || (pending && !sections.choices.is_empty());
+            sections.choose_biomes(pending);
         }
         Some(Self {
             version,
+            has_section_biomes,
             blocks: sections.blocks,
             biomes: sections.biomes,
             grid: body.grid,
@@ -389,6 +394,7 @@ fn section<'a, const BLOCKS: bool, const BIOMES: bool>(
             b"block_states" if !BLOCKS && tag == Tag::Compound => skipped.states(input)?,
             key @ (b"biomes" | b"noise_biomes") if BIOMES => {
                 let range = if key == b"biomes" {
+                    names.has_full_biomes = true;
                     &mut full
                 } else {
                     &mut noise

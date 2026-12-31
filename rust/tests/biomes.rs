@@ -44,6 +44,116 @@ fn numeric(id: i32) -> [Value; 2] {
     ]
 }
 
+fn mixed_storage(pending: bool) -> Value {
+    let mut row = nbt!({"Y":0i8, "block_states":{"palette":[{"Name":"minecraft:stone"}]}});
+    let Value::Compound(tags) = &mut row else {
+        unreachable!()
+    };
+    let (version, status, key) = if pending {
+        (5141, "minecraft:noise_biomes", "noise_biomes")
+    } else {
+        (3465, "minecraft:full", "biomes")
+    };
+    tags.insert(key.into(), nbt!({"palette":["minecraft:desert"]}));
+    nbt!({"DataVersion":version,"status":status,
+        "Biomes":IntArray::new(vec![1;1024]),"sections":[row]})
+}
+
+#[test]
+fn mixed_storage_never_selects_by_the_stale_numeric_array() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for pending in [true, false] {
+        let root = tmp.path().join(pending.to_string());
+        let world = write(&root, &[numeric(1)[0].clone(), mixed_storage(pending)])?;
+        let path = root.join("region/r.0.0.mca");
+        let original = std::fs::read(&path)?;
+        for filter in [
+            "Biome contains plains",
+            "Biome !contains desert",
+            "Palette contains stone AND Biome contains 1",
+            r#"Biome contains plains AND Custom = "return true""#,
+            "Biome intersects \"desert,plains\" AND Biome != forest",
+        ] {
+            let result = Query::parse(filter)?.run(&world, None);
+            let error = result
+                .err()
+                .unwrap_or_else(|| panic!("accepted {filter}, pending={pending}"));
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("1,0") && message.contains("Ambiguous biome layout"),
+                "{message}"
+            );
+        }
+        // A valid neighbouring chunk remains usable, and unrelated filters
+        // have no reason to interpret biome storage.
+        let mut only = Selection::default();
+        only.set(0, 0, true);
+        assert_eq!(
+            Query::parse("Biome contains plains")?.run(&world, Some(&only))?,
+            only
+        );
+        assert!(
+            Query::parse("Palette contains stone")?
+                .run(&world, None)?
+                .contains(1, 0)
+        );
+        assert_eq!(std::fs::read(path)?, original);
+    }
+    Ok(())
+}
+
+#[test]
+fn numeric_biomes_ignore_inactive_noise_extensions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let make = |id| {
+        nbt!({"DataVersion":2730, "Level":{
+            "Biomes":IntArray::new(vec![id;1024]),
+            "Sections":[{"Y":1i8,"noise_biomes":{"palette":["pack:custom"],"extra":42}}]
+        }})
+    };
+    let world = write(&tmp.path().join("src"), &[make(1)])?;
+    let selected = Query::parse("Biome contains plains")?.run(&world, None)?;
+    assert!(selected.contains(0, 0));
+    let out = tmp.path().join("dest");
+    let change = Changes::parse("Biome=forest", false)?;
+    apply(&world, &selected, Edit::Change(&change), &out)?;
+    assert_eq!(read(&World::open(&out)?, 0)?, make(4));
+    assert_eq!(read(&world, 0)?, make(1));
+    Ok(())
+}
+
+#[test]
+fn mixed_storage_never_publishes_a_partial_biome_change() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let all = Selection {
+        inverted: true,
+        ..Selection::default()
+    };
+    for pending in [true, false] {
+        let root = tmp.path().join(pending.to_string());
+        let world = write(&root, &[numeric(1)[0].clone(), mixed_storage(pending)])?;
+        let path = root.join("region/r.0.0.mca");
+        let original = std::fs::read(&path)?;
+        for force in [false, true] {
+            let output = tmp.path().join(format!("rejected-{pending}-{force}"));
+            let change = Changes::parse("Biome=forest", force)?;
+            let result = apply(&world, &all, Edit::Change(&change), &output);
+            assert!(
+                !output.exists(),
+                "published a conflicting biome edit, pending={pending}, force={force}"
+            );
+            let message = format!("{:#}", result.unwrap_err());
+            assert!(
+                message.contains("Editing chunk 1, 0")
+                    && message.contains("Ambiguous biome layout"),
+                "{message}"
+            );
+        }
+        assert_eq!(std::fs::read(path)?, original);
+    }
+    Ok(())
+}
+
 #[test]
 fn write_and_select_numeric_ids_across_the_palette_transition() -> Result<()> {
     let dir = tempfile::tempdir()?;

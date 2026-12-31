@@ -289,6 +289,30 @@ const RENAMED_BIOMES: &[(&str, &[i32])] = &[
     ("jagged_peaks", &[181]),
 ];
 
+/// Never treat a numeric array as authoritative when the same chunk
+/// also supplies section biomes. During conversion the active palette
+/// can be noise_biomes alone. Ignore inactive mod fields in older saves.
+pub(crate) fn check_numeric_layout(body: &Tags, version: i64) -> Result<()> {
+    let pending = crate::chunk_status::pending(version, body.get("status").and_then(Value::as_str));
+    for key in ["Sections", "sections"] {
+        let Some(Value::List(rows)) = body.get(key) else {
+            continue;
+        };
+        for (index, row) in rows.iter().enumerate() {
+            let Value::Compound(tags) = row else { continue };
+            let field = if tags.contains_key("biomes") {
+                "biomes"
+            } else if pending && tags.contains_key("noise_biomes") {
+                "noise_biomes"
+            } else {
+                continue;
+            };
+            bail!("Ambiguous biome layout. Found {key}[{index}].{field} in a numeric biome chunk");
+        }
+    }
+    Ok(())
+}
+
 /// During 2D integer biome generation Minecraft can save a structure
 /// reference before it has generated any sections or biome columns.
 /// Keep rejecting zero-length arrays in populated or unrelated layouts.
