@@ -32,6 +32,30 @@ python scripts/verify_scale_benchmark.py OUTPUT_DIRECTORY
 
 The [import test](https://github.com/vetoul/mca-selector-rust/blob/c130ff15acc4ace7f9af5c282560d625e16c12e1/scripts/benchmark_positions.py) moved 1,024 generated chunks containing 8,192 entities and 1,024 gateways one region east and one north. It checked timestamps and typed NBT outside the timed interval. Six timed runs per program used all launch orders with a previous Rust build. Java used a 1 GiB heap limit. Each run used a fresh destination.
 
+### Activity searches through block palettes
+
+The [updated CLI](https://github.com/vetoul/mca-selector-rust/commit/4673aebd9187d29a95187a329da0f9147fcad335) reuses a palette check only when the bytes match a list already validated in the same chunk. On 16,384 generated chunks, `InhabitedTime < 1200 AND Status = full` took 14–15% less time than the [previous CLI](https://github.com/vetoul/mca-selector-rust/commit/cd4c5997d7033fa3f4a046887087ea2e8159a4e4) with repeated block palettes. Rotating each section’s palette and adjusting its indices kept the blocks in place and reduced the gain to 3–5%.
+
+| DataVersion | Palette order | Updated Rust | Previous Rust | Java 2.9 |
+|---|---|---:|---:|---:|
+| 2730 (16 sections) | Repeated | 124.41 ms / 8.05 MiB | 145.15 ms / 8.09 MiB | 3,403.56 ms / 806.36 MiB |
+| 2730 (16 sections) | Rotating | 134.38 ms / 8.05 MiB | 138.75 ms / 8.03 MiB | 3,298.68 ms / 778.54 MiB |
+| 3465 (24 sections) | Repeated | 145.74 ms / 8.02 MiB | 171.57 ms / 8.12 MiB | 4,305.72 ms / 993.06 MiB |
+| 3465 (24 sections) | Rotating | 161.23 ms / 8.02 MiB | 170.39 ms / 8.14 MiB | 4,199.19 ms / 1,009.08 MiB |
+| 5141 (24 sections) | Repeated | 132.77 ms / 8.03 MiB | 141.52 ms / 8.02 MiB | — |
+| 5141 (24 sections) | Rotating | 139.22 ms / 8.02 MiB | 149.02 ms / 8.02 MiB | — |
+
+Each cell shows median elapsed time including startup and median peak working set. We rotated launch order across six timed runs after one warm-up per program. Each launch used one worker, one writer and a fresh application cache on the same Windows PC while it was in use. Java 2.9 ran on JDK 24 with a 1 GiB heap limit. For DataVersion 5141, only the Rust builds ran, checking activity alone during biome generation. Every run returned all 8,192 expected coordinates and no others. Input hashes and modification times stayed unchanged.
+
+Two smaller sample worlds showed no speedup on the same query. On copies of the MCWorldLib sample (1,967 chunks) and FastAnvil sample (676 chunks), the Rust medians went from 81.69 to 82.92 ms and from 45.30 to 45.90 ms respectively. Both versions agreed with Java on every coordinate.
+
+To reproduce the [generated benchmark](https://github.com/vetoul/mca-selector-rust/blob/4673aebd9187d29a95187a329da0f9147fcad335/scripts/benchmark_biome_filters.py), set `$before` and `$after` to the two Rust CLI paths and use the [Java settings](testing.md#run-the-optional-windows-tests).
+
+```powershell
+python scripts/benchmark_biome_filters.py $before $after $jar --javafx $mods --metadata --side 4 --csv repeated.csv
+python scripts/benchmark_biome_filters.py $before $after $jar --javafx $mods --metadata --side 4 --vary-palettes --csv rotating.csv
+```
+
 ## Editing numeric arrays
 
 Changing an array element used to decode the whole NBT record again. The editor now copies the decoded tree once, writes just the affected words and checks the entire array against the encoded bytes. In [ten alternating pairs](testing.md#desktop-workflows) on Windows, the updated Rust build took less time in every pair for each operation below. Both builds used the same test source with the desktop feature disabled.
