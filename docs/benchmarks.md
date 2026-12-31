@@ -325,7 +325,7 @@ Each generated world contained 16,384 chunks and 1,040,384 top-level mobs. The o
 | Embedded, `#Entities >= 64` | 172 ms | 181 ms | 3,270 ms |
 | Separate, `#Entities >= 64` | 209 ms | 212 ms | 3,424 ms |
 
-These Windows CLI medians include startup. The [filter benchmark](../scripts/benchmark_biome_filters.py) used `--entities --side 4 --threads 1`, one writer, one warmup and all six launch orders. Java ran on JDK 24 with a 1 GiB heap limit. Every name search selected the expected 4,096 chunks and every count selected 8,192. The input hashes stayed unchanged. Median peak working set ranged from 13.1 to 13.4 MiB for the updated Rust build and 664 to 694 MiB for Java.
+These Windows CLI medians include startup. The [filter benchmark](https://github.com/vetoul/mca-selector-rust/blob/6b3f2ae533771af771597e51f17900a0c7b8bc97/scripts/benchmark_biome_filters.py) used `--entities --side 4 --threads 1`, one writer, one warmup and all six launch orders. Java ran on JDK 24 with a 1 GiB heap limit. Every name search selected the expected 4,096 chunks and every count selected 8,192. The input hashes stayed unchanged. Median peak working set ranged from 13.1 to 13.4 MiB for the updated Rust build and 664 to 694 MiB for Java.
 
 Name searches improved consistently. In a second comparison with `--rounds 18` and both Rust builds restricted to the same four logical processors, the updated reader was faster in 35 of 36 name searches. Medians fell from 131 to 117 ms for embedded lists and 142 to 127 ms for separate files. Counts were mixed. They were slower in the three-program run above and slightly faster in the paired run, from 104 to 102 ms and 115 to 112 ms respectively.
 
