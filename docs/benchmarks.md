@@ -415,7 +415,7 @@ $points | Set-Content -Encoding utf8 target/one.csv
 
 ## Searching by location, then by activity
 
-On 65,536 generated terrain chunks, the [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/782bece2598cba73b7f9500fe6baba7ef758661c) took 45% less time than [Preview 23](https://github.com/vetoul/mca-selector-rust/tree/v0.1.0-preview.23) for the two searches together. The first search checked stored coordinates and kept the activity values it had already read. The second process could then filter by activity without reading those chunks again.
+On 65,536 generated terrain chunks, the [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/782bece2598cba73b7f9500fe6baba7ef758661c) took 45% less time than [Preview 23](https://github.com/vetoul/mca-selector-rust/tree/6cc1a3436b5e5e1fa64cc567da0f95bed985671d) for the two searches together. The first search checked stored coordinates and kept the activity values it had already read. The second process could then filter by activity without reading those chunks again.
 
 | Windows CLI | Coordinates | Activity | Both searches | Activity peak | Activity reads |
 |---|---:|---:|---:|---:|---:|
@@ -440,7 +440,7 @@ With `-FirstQuery`, match `first.csv` and `runs.csv` by `Program` and `Run`. The
 
 ## Combining activity and generation status
 
-For `InhabitedTime < 1200 AND Status = full`, [Preview 23](https://github.com/vetoul/mca-selector-rust/tree/v0.1.0-preview.23) skipped status reads for chunks already ruled out by activity. The [previous development CLI](https://github.com/vetoul/mca-selector-rust/commit/19a8885f327f7e61e39d0739f41b65e95996f328) could only reuse activity across launches for searches limited to activity and location.
+For `InhabitedTime < 1200 AND Status = full`, [Preview 23](https://github.com/vetoul/mca-selector-rust/tree/6cc1a3436b5e5e1fa64cc567da0f95bed985671d) skipped status reads for chunks already ruled out by activity. The [previous development CLI](https://github.com/vetoul/mca-selector-rust/commit/19a8885f327f7e61e39d0739f41b65e95996f328) could only reuse activity across launches for searches limited to activity and location.
 
 | Windows CLI | First launch | Repeat launch | Repeat peak | Repeat reads |
 |---|---:|---:|---:|---:|
@@ -695,7 +695,7 @@ Rust’s `DimensionList::discover` looks for region directories and defers readi
 
 ## Windows Preview 20
 
-The [public Windows ZIP](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.20) matched the tested package. These measurements used one Windows PC with a Core i9-14900K, an RTX 4090 and Java 24.0.2. The CLI tests used the extracted binaries. The desktop tests used an optimized test build from the same [source revision](https://github.com/vetoul/mca-selector-rust/tree/v0.1.0-preview.20).
+The archived Windows ZIP matched the tested package. These measurements used one Windows PC with a Core i9-14900K, an RTX 4090 and Java 24.0.2. The CLI tests used the extracted binaries. The desktop tests used an optimized test build from the same [source revision](https://github.com/vetoul/mca-selector-rust/tree/0a9e4c419fafd7228ec64bd8046c426ca977216b).
 
 | Workload | Preview 20 | Preview 19 | Java 2.9 |
 | --- | ---: | ---: | ---: |
@@ -895,7 +895,7 @@ The [13-stop panning test](#java-29-and-gpui-on-the-same-route) used 147,456 gen
 
 The table gives median launch-to-exit time and median peak working set. Each tool had one warmup. The [circle query](#position-filters-after-preview-17) used one worker, four writers and six timed runs per program. It matched 27,216 positions without needing to decode terrain. In the same run Preview 18 took 314.4 ms and used 14.6 MiB.
 
-The [script filters](https://github.com/vetoul/mca-selector-rust/blob/v0.1.0-preview.19/scripts/benchmark_scripts.py) and [three-layer edit](https://github.com/vetoul/mca-selector-rust/blob/v0.1.0-preview.19/scripts/benchmark_layer_edits.py) used one worker, one writer and four timed runs per program with rotated launch order. Rust used the native script engine. The filters matched 1,634 and 896 chunks respectively. With the optional external Groovy runtime, Preview 19 took 2,571 ms and 2,538 ms on those same filters. These times include starting the JVM.
+The [script filters](https://github.com/vetoul/mca-selector-rust/blob/a638bb8c2b5c2a5aae7ef79cd616e00a4433d167/scripts/benchmark_scripts.py) and [three-layer edit](https://github.com/vetoul/mca-selector-rust/blob/a638bb8c2b5c2a5aae7ef79cd616e00a4433d167/scripts/benchmark_layer_edits.py) used one worker, one writer and four timed runs per program with rotated launch order. Rust used the native script engine. The filters matched 1,634 and 896 chunks respectively. With the optional external Groovy runtime, Preview 19 took 2,571 ms and 2,538 ms on those same filters. These times include starting the JVM.
 
 For the edit, Java changed its temporary input in place and Rust wrote a separate copy. The verifier compared all 12,288 edited records with independently computed values.
 
