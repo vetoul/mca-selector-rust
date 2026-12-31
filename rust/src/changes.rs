@@ -495,6 +495,9 @@ impl Batch {
             .and_then(Value::as_i64)
             .unwrap_or_default();
         if layer == "region" {
+            if self.biome.is_some() {
+                crate::legacy::biome_body(map, version)?;
+            }
             for &(name, ref value) in &self.fields {
                 let name = if name == "LightPopulated" {
                     let Some(key) = LightFlag::for_version(version).name() else {

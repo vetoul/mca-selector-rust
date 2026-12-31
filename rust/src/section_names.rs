@@ -158,6 +158,11 @@ impl<'a> SectionNames<'a> {
                 name => flat.field::<BLOCKS, BIOMES>(&mut input, name, tag, names, membership)?,
             }
         }
+        // A wrapper can hide a competing root grid or section palette.
+        // Let the checked reader distinguish active storage from extensions.
+        if BIOMES && level.is_some() && (flat.grid.is_some() || flat.sections.is_some()) {
+            return None;
+        }
         let body = level.unwrap_or(flat);
         let version = version.unwrap_or_default();
         let mut lists = EntityLists::counts(

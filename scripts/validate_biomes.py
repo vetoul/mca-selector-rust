@@ -6,6 +6,7 @@ at the corresponding *-registries tags. No external world is read or edited.
 import argparse
 import hashlib
 import io
+import itertools
 import json
 from pathlib import Path
 import re
@@ -160,8 +161,9 @@ def check_numeric_edit(source, out, sample, selected, number, name):
 def check_conflicting_biomes(exe, base):
     """A stale numeric array must not select a chunk or absorb an edit."""
     verified = 0
-    for version, field in [(2834, "biomes"), (3465, "biomes"), (5141, "noise_biomes")]:
-        root = base / f"conflict-{version}"
+    layouts = [(2834, "biomes"), (3465, "biomes"), (5141, "noise_biomes")]
+    for (version, field), split in itertools.product(layouts, [False, True]):
+        root = base / f"conflict-{version}-{split}"
         src = root / REGION
         src.parent.mkdir(parents=True)
         data = bytearray(8192)
@@ -172,11 +174,14 @@ def check_conflicting_biomes(exe, base):
             row[field] = nbt.Compound(palette=nbt.List[nbt.String](["minecraft:desert"]))
             body = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(0))
             body["Sections" if version == 2834 else "sections"] = nbt.List([row])
-            if x:
-                body["Biomes"] = grid(version, 1024, 1)
             if field == "noise_biomes":
                 body["status"] = nbt.String("minecraft:noise_biomes")
-            chunk = nbt.File({"Level": body} if version == 2834 else body)
+            wrapped = version == 2834
+            chunk = nbt.File({"Level": body} if wrapped else body)
+            if x:
+                # Place the stale grid alongside the palette or across the Level boundary.
+                target = chunk.setdefault("Level", nbt.Compound()) if wrapped != split else chunk
+                target["Biomes"] = grid(version, 1024, 1)
             chunk["DataVersion"] = nbt.Int(version)
             add_chunk(data, x, chunk)
         src.write_bytes(data)
@@ -193,8 +198,9 @@ def check_conflicting_biomes(exe, base):
                                     capture_output=True, timeout=30)
             assert result.returncode and b"Ambiguous biome layout" in result.stderr, (
                 version, mode, args, result.returncode, result.stderr)
-            assert field.encode() in result.stderr and b"1,0" in result.stderr.replace(b" ", b""), (
-                version, mode, result.stderr)
+            reported = b"Biomes" if split and wrapped else field.encode()
+            assert reported in result.stderr and b"1,0" in result.stderr.replace(b" ", b""), (
+                version, split, mode, result.stderr)
             assert not out.exists() and src.read_bytes() == data
             verified += 1
     print(f"Verified {verified} rejected filters and changes with conflicting biome storage")

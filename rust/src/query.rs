@@ -595,14 +595,19 @@ impl<'a> Record<'a> {
         if let Some(p) = &self.palettes {
             return Some(p.grid.as_ref()?.view());
         }
-        let Value::Compound(body) = self.body()? else {
+        let Value::Compound(root) = self.root.as_deref()? else {
             return None;
         };
-        let grid = body.get("Biomes")?;
-        let version = get(self.root.as_deref()?, "DataVersion")
-            .or_else(|| body.get("DataVersion"))
+        let version = root
+            .get("DataVersion")
+            .or_else(|| get(root.get("Level")?, "DataVersion"))
             .and_then(Value::as_i64)
             .unwrap_or_default();
+        let body = match crate::legacy::biome_body(root, version) {
+            Ok(body) => body,
+            Err(error) => return Some(Err(error)),
+        };
+        let grid = body.get("Biomes")?;
         if crate::legacy::biome_placeholder(body, version) {
             return None;
         }

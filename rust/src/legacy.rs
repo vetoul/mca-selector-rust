@@ -297,6 +297,27 @@ const RENAMED_BIOMES: &[(&str, &[i32])] = &[
 /// also supplies section biomes. During conversion the active palette
 /// can be noise_biomes alone. Ignore inactive mod fields in older saves.
 pub(crate) fn check_numeric_layout(body: &Tags, version: i64) -> Result<()> {
+    check_no_section_biomes(body, version, "a numeric biome chunk")
+}
+
+/// The Level wrapper determines which body the reader and editor use.
+/// Don't discard a competing root grid or create a second one under Level.
+pub(crate) fn biome_body(root: &Tags, version: i64) -> Result<&Tags> {
+    let Some(level) = root.get("Level") else {
+        return Ok(root);
+    };
+    let Value::Compound(body) = level else {
+        bail!("Expected a Level compound for biome storage");
+    };
+    ensure!(
+        !root.contains_key("Biomes"),
+        "Ambiguous biome layout. Found root Biomes alongside Level"
+    );
+    check_no_section_biomes(root, version, "a chunk with a Level wrapper")?;
+    Ok(body)
+}
+
+fn check_no_section_biomes(body: &Tags, version: i64, layout: &str) -> Result<()> {
     let pending = crate::chunk_status::pending(version, body.get("status").and_then(Value::as_str));
     for key in ["Sections", "sections"] {
         let Some(Value::List(rows)) = body.get(key) else {
@@ -311,7 +332,7 @@ pub(crate) fn check_numeric_layout(body: &Tags, version: i64) -> Result<()> {
             } else {
                 continue;
             };
-            bail!("Ambiguous biome layout. Found {key}[{index}].{field} in a numeric biome chunk");
+            bail!("Ambiguous biome layout. Found {key}[{index}].{field} in {layout}");
         }
     }
     Ok(())

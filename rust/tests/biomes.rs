@@ -44,7 +44,7 @@ fn numeric(id: i32) -> [Value; 2] {
     ]
 }
 
-fn mixed_storage(pending: bool) -> Value {
+fn mixed_storage(pending: bool) -> [Value; 4] {
     let mut row = nbt!({"Y":0i8, "block_states":{"palette":[{"Name":"minecraft:stone"}]}});
     let Value::Compound(tags) = &mut row else {
         unreachable!()
@@ -55,21 +55,36 @@ fn mixed_storage(pending: bool) -> Value {
         (3465, "minecraft:full", "biomes")
     };
     tags.insert(key.into(), nbt!({"palette":["minecraft:desert"]}));
-    nbt!({"DataVersion":version,"status":status,
-        "Biomes":IntArray::new(vec![1;1024]),"sections":[row]})
+    let ids = IntArray::new(vec![1; 1024]);
+    let stone = nbt!({"Y":0i8,"Palette":[{"Name":"minecraft:stone"}]});
+    [
+        nbt!({"DataVersion":version,"status":status,"Biomes":ids.clone(),"sections":[row.clone()]}),
+        nbt!({"DataVersion":version,"status":status,"sections":[row.clone()],
+              "Level":{"Biomes":ids.clone(),"Sections":[stone.clone()]}}),
+        nbt!({"DataVersion":version,"Biomes":ids,
+              "Level":{"status":status,"Sections":[row.clone()]}}),
+        // Even a wrapper without a grid would hide the root palette.
+        nbt!({"DataVersion":version,"status":status,"sections":[row],
+              "Level":{"Sections":[stone]}}),
+    ]
+}
+
+fn conflicting_chunks() -> impl Iterator<Item = Value> {
+    [true, false].into_iter().flat_map(mixed_storage)
 }
 
 #[test]
 fn mixed_storage_never_selects_by_the_stale_numeric_array() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    for pending in [true, false] {
-        let root = tmp.path().join(pending.to_string());
-        let world = write(&root, &[numeric(1)[0].clone(), mixed_storage(pending)])?;
+    for (case, chunk) in conflicting_chunks().enumerate() {
+        let root = tmp.path().join(case.to_string());
+        let world = write(&root, &[numeric(1)[0].clone(), chunk])?;
         let path = root.join("region/r.0.0.mca");
         let original = std::fs::read(&path)?;
         for filter in [
             "Biome contains plains",
             "Biome !contains desert",
+            "DataVersion > 3000 AND Biome contains desert",
             "Palette contains stone AND Biome contains 1",
             r#"Biome contains plains AND Custom = "return true""#,
             "Biome intersects \"desert,plains\" AND Biome != forest",
@@ -77,7 +92,7 @@ fn mixed_storage_never_selects_by_the_stale_numeric_array() -> Result<()> {
             let result = Query::parse(filter)?.run(&world, None);
             let error = result
                 .err()
-                .unwrap_or_else(|| panic!("accepted {filter}, pending={pending}"));
+                .unwrap_or_else(|| panic!("accepted {filter}, case {case}"));
             let message = format!("{error:#}");
             assert!(
                 message.contains("1,0") && message.contains("Ambiguous biome layout"),
@@ -103,10 +118,28 @@ fn mixed_storage_never_selects_by_the_stale_numeric_array() -> Result<()> {
 }
 
 #[test]
+fn invalid_level_cannot_hide_a_forced_biome_grid() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let original = nbt!({"DataVersion":1343,"Level":1});
+    let world = write(&tmp.path().join("src"), std::slice::from_ref(&original))?;
+    let query = Query::parse("Biome !contains forest")?.run(&world, None);
+    assert!(format!("{:#}", query.unwrap_err()).contains("Expected a Level compound"));
+    let mut only = Selection::default();
+    only.set(0, 0, true);
+    let change = Changes::parse("Biome=forest", true)?;
+    let output = tmp.path().join("out");
+    let err = apply(&world, &only, Edit::Change(&change), &output).unwrap_err();
+    assert!(format!("{err:#}").contains("Expected a Level compound"));
+    assert!(!output.exists());
+    assert_eq!(read(&world, 0)?, original);
+    Ok(())
+}
+
+#[test]
 fn numeric_biomes_ignore_inactive_noise_extensions() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let make = |id| {
-        nbt!({"DataVersion":2730, "Level":{
+        nbt!({"DataVersion":2730, "sections":[{"noise_biomes":{"palette":["pack:inactive"]}}], "Level":{
             "Biomes":IntArray::new(vec![id;1024]),
             "Sections":[{"Y":1i8,"noise_biomes":{"palette":["pack:custom"],"extra":42}}]
         }})
@@ -129,18 +162,18 @@ fn mixed_storage_never_publishes_a_partial_biome_change() -> Result<()> {
         inverted: true,
         ..Selection::default()
     };
-    for pending in [true, false] {
-        let root = tmp.path().join(pending.to_string());
-        let world = write(&root, &[numeric(1)[0].clone(), mixed_storage(pending)])?;
+    for (case, chunk) in conflicting_chunks().enumerate() {
+        let root = tmp.path().join(case.to_string());
+        let world = write(&root, &[numeric(1)[0].clone(), chunk])?;
         let path = root.join("region/r.0.0.mca");
         let original = std::fs::read(&path)?;
         for force in [false, true] {
-            let output = tmp.path().join(format!("rejected-{pending}-{force}"));
+            let output = tmp.path().join(format!("rejected-{case}-{force}"));
             let change = Changes::parse("Biome=forest", force)?;
             let result = apply(&world, &all, Edit::Change(&change), &output);
             assert!(
                 !output.exists(),
-                "published a conflicting biome edit, pending={pending}, force={force}"
+                "published a conflicting biome edit, case {case}, force={force}"
             );
             let message = format!("{:#}", result.unwrap_err());
             assert!(

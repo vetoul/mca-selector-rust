@@ -259,6 +259,8 @@ impl<'a> Palettes<'a> {
         let proto = chunk.proto.take();
         self.version = chunk.version.unwrap_or_default().into();
         let body = match chunk.level {
+            // Never drop root data before checking for conflicting biomes.
+            Some(_) if chunk.grid.is_some() || chunk.sections.is_some() => return None,
             Some(body) => *body,
             None => chunk,
         };
