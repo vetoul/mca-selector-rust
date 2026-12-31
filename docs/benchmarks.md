@@ -314,6 +314,21 @@ We ran `scripts/benchmark.ps1` twice per filter with `-BaselineRust`, `-Threads 
 
 In a separate rotation with the two Rust builds above and [an earlier build](https://github.com/vetoul/mca-selector-rust/commit/4d0985d5b51499a03c58e8139b00c9fd3140bf48), the new build finished the combined search first against each of the others in 35 of 36 comparisons. The live entity count gave mixed results. It took 6 ms longer than the previous Rust build in the table, but 4 ms less in a 60-round Rust-only follow-up.
 
+### Searches in dense entity lists
+
+Each generated world contained 16,384 chunks and 1,040,384 top-level mobs. The older world stored them in terrain chunks. The newer one kept them in separate entity files. Each chunk also had one passenger cow. Counting passengers would give an incorrect selection in both tests.
+
+| Storage and filter | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/3695ba8a1f7db3b6b97ca1b0e2fbf0e828e1bf24) | Updated Rust | Java 2.9 |
+| --- | ---: | ---: | ---: |
+| Embedded, `Entities contains "pig,cow"` | 238 ms | 214 ms | 3,231 ms |
+| Separate, `Entities contains "pig,cow"` | 286 ms | 246 ms | 3,543 ms |
+| Embedded, `#Entities >= 64` | 172 ms | 181 ms | 3,270 ms |
+| Separate, `#Entities >= 64` | 209 ms | 212 ms | 3,424 ms |
+
+These Windows CLI medians include startup. The [filter benchmark](../scripts/benchmark_biome_filters.py) used `--entities --side 4 --threads 1`, one writer, one warmup and all six launch orders. Java ran on JDK 24 with a 1 GiB heap limit. Every name search selected the expected 4,096 chunks and every count selected 8,192. The input hashes stayed unchanged. Median peak working set ranged from 13.1 to 13.4 MiB for the updated Rust build and 664 to 694 MiB for Java.
+
+Name searches improved consistently. In a second comparison with `--rounds 18` and both Rust builds restricted to the same four logical processors, the updated reader was faster in 35 of 36 name searches. Medians fell from 131 to 117 ms for embedded lists and 142 to 127 ms for separate files. Counts were mixed. They were slower in the three-program run above and slightly faster in the paired run, from 104 to 102 ms and 115 to 112 ms respectively.
+
 ### Combined searches on Minecraft 1.12 terrain
 
 The editor can stop searching a chunk after it finds a match for each requested group of numeric block states. It tracks up to four groups, including names with the same ID and different metadata, such as stone and granite. Exact palette comparisons, longer searches and names that need a block entity still use the complete palette.

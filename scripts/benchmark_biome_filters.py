@@ -1,4 +1,4 @@
-"""Compare biome, block and structure filters on identical synthetic region files.
+"""Compare biome, block, structure and entity filters on identical synthetic region files.
 
 All selections are checked against the fixture coordinates. Only temporary
 copies are read by the editors. Rust-only checks cover
@@ -20,6 +20,7 @@ import nbtlib as nbt
 
 from benchmark_import import digest, java_runtime
 from benchmark_layer_edits import timed
+from benchmark_sites import append
 from validate_layer_filters import coordinates
 from verify_optional import JAVA_SHA256
 
@@ -76,6 +77,54 @@ STRUCTURE_CASES = {
     for era, version in [("legacy", 2730), ("modern", 3465)]
     for case, query in [("references", FOOTPRINT), ("starts", START), ("both", BOTH_STRUCTURES)]
 }
+
+
+ENTITY_NAMES = 'Entities contains "pig,cow"'
+ENTITY_CASES = {
+    f"{era}-{case}": (version, query)
+    for era, version in [("embedded", 2586), ("separate", 3465)]
+    for case, query in [("counts", "#Entities >= 64"), ("names", ENTITY_NAMES)]
+}
+
+
+def generate_entities(world, version, side):
+    # Even columns have 64 mobs, odd columns 63. Every chunk also has a
+    # passenger cow that must never count as a top-level mob or name.
+    separate = version >= 2681
+    layers = ("region", "entities") if separate else ("region",)
+    for layer in layers:
+        (world / layer).mkdir(parents=True)
+    for rx in range(-(side // 2), side - side // 2):
+        for rz in range(side):
+            files = {layer: bytearray(8192) for layer in layers}
+            for slot in range(1024):
+                x, z = rx * 32 + slot % 32, rz * 32 + slot // 32
+                mobs = nbt.List[nbt.Compound]()
+                for i in range(64 - x % 2):
+                    mob = nbt.Compound(
+                        Pos=nbt.List[nbt.Double]([16 * x + i % 8 + .5, 70., 16 * z + i // 8 + .5]),
+                        Motion=nbt.List[nbt.Double]([0., -.0784, 0.]),
+                        Rotation=nbt.List[nbt.Float]([i * 3., 0.]),
+                        UUID=nbt.IntArray([1, x, z, i]),
+                        Health=nbt.Float(10.), Air=nbt.Short(300), OnGround=nbt.Byte(1),
+                        id=nbt.String("minecraft:sheep" if i % 8 == 0 else "minecraft:pig"))
+                    mobs.append(mob)
+                mobs[0]["Passengers"] = nbt.List([nbt.Compound(id=nbt.String("minecraft:cow"))])
+                if z % 4 == 1:
+                    mobs[-1]["id"] = nbt.String("minecraft:cow")
+                body = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(z), Status=nbt.String("full"))
+                if separate:
+                    body.update(yPos=nbt.Int(-4), sections=nbt.List[nbt.Compound]([]))
+                    live = nbt.File(dict(DataVersion=nbt.Int(version), Position=nbt.IntArray([x, z]),
+                                         Entities=mobs))
+                    append(files["entities"], slot, live)
+                else:
+                    body.update(Sections=nbt.List[nbt.Compound]([]), Entities=mobs)
+                    body = nbt.Compound(Level=body)
+                body["DataVersion"] = nbt.Int(version)
+                append(files["region"], slot, nbt.File(body))
+            for layer, data in files.items():
+                (world / layer / f"r.{rx}.{rz}.mca").write_bytes(data)
 
 
 def structure_tables(version, footprint, start):
@@ -191,17 +240,18 @@ def generate(world, version, side, sets=False, vary=False, membership=False, str
             (region / f"r.{rx}.{rz}.mca").write_bytes(data)
 
 
-def run_case(root, programs, case, query, side, threads, writer):
+def run_case(root, programs, case, query, side, threads, writer, rounds):
     world = root / "source"
-    files = {p: digest(p) for p in (world / "region").glob("*.mca")}
-    assert len(files) == side * side
+    files = {p: digest(p) for p in world.glob("*/*.mca")}
+    assert sum(p.parent.name == "region" for p in files) == side * side
+    assert len(files) == side * side * (2 if case.startswith("separate-") else 1)
     start = -32 * (side // 2)
 
     def matches(x, z):
         even, gold = x % 2 == 0, z % 4 == 1
         if case == "branches":
             return even or gold
-        if case in ("single", "pair") or query in (HAS_GOLD, START):
+        if case in ("single", "pair") or query in (HAS_GOLD, START, ENTITY_NAMES):
             return gold
         if query == NO_GOLD:
             return not gold
@@ -213,7 +263,8 @@ def run_case(root, programs, case, query, side, threads, writer):
                 for z in range(32 * side) if matches(x, z)}
     samples = {key: [] for key in programs}
     orders = list(permutations(programs))
-    for turn, order in enumerate([tuple(programs)] + orders * (6 // len(orders))):
+    for turn in range(rounds + 1 if writer else 1):
+        order = orders[(turn - 1) % len(orders)] if turn else tuple(programs)
         for position, name in enumerate(order):
             output = root / f"{case}-{turn}-{name}.csv"
             command = [*programs[name], "-m", "select", "-w", world, "-q", query,
@@ -228,11 +279,9 @@ def run_case(root, programs, case, query, side, threads, writer):
                                       "extra", len(selected - expected)))
             if turn:
                 samples[name].append(ms)
-                writer.writerow([case, turn, position, name, len(files) * 1024,
+                writer.writerow([case, turn, position, name, side * side * 1024,
                                  len(selected), round(ms, 3), peak])
-        if not writer:
-            break
-    assert files == {p: digest(p) for p in (world / "region").glob("*.mca")}
+    assert files == {p: digest(p) for p in world.glob("*/*.mca")}
     print(f"{case}, {len(expected)} selected, all coordinates and inputs verified")
     if writer:
         for name, times in samples.items():
@@ -247,20 +296,25 @@ def main():
     # Java 2.9 predates the concurrent selection merge fix in Querz/mcaselector#636.
     parser.add_argument("--threads", type=int, default=1, help="Processing threads per editor")
     parser.add_argument("--side", type=int, default=1, help="Regions along each axis")
+    parser.add_argument("--rounds", type=int, default=6,
+                        help="Timed rounds with --csv, in multiples of six for balanced launch order")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sets", action="store_true", help="Exercise 24-biome lists and merged numeric IDs")
+    mode.add_argument("--entities", action="store_true", help="Check embedded and separate entity lists")
     mode.add_argument("--structures", action="store_true", help="Check structure references and starts")
     mode.add_argument("--blocks", action="store_true", help="Check exact and combined block filters")
     mode.add_argument("--legacy-membership", action="store_true",
                       help="Check numeric IDs, shared metadata and separate OR branches on 1.12 terrain")
     parser.add_argument("--vary-palettes", action="store_true", help="Rotate block order for every section")
-    parser.add_argument("--csv", type=Path, help="Also run six timed rounds after warmup")
+    parser.add_argument("--csv", type=Path, help="Save timings after a warmup (six rounds by default)")
     parser.add_argument("--javafx", help="JavaFX module path")
     args = parser.parse_args()
     if not __debug__ or not 1 <= args.side <= 32:
         parser.error("Enable assertions and choose a side between 1 and 32")
     if not 1 <= args.threads <= 64:
         parser.error("Choose between 1 and 64 processing threads")
+    if args.rounds < 6 or args.rounds % 6 or (args.rounds != 6 and not args.csv):
+        parser.error("Use --rounds with --csv and choose a positive multiple of six")
     if args.jar and digest(args.jar).hex() != JAVA_SHA256:
         parser.error("Expected the pinned Java 2.9 JAR")
     rust = {"previous": [args.previous.resolve(strict=True)], "rust": [args.cli.resolve(strict=True)]}
@@ -280,16 +334,21 @@ def main():
             cases = MEMBERSHIP
         elif args.structures:
             cases = STRUCTURE_CASES
+        elif args.entities:
+            cases = ENTITY_CASES
         for version in sorted({v for v, _ in cases.values()}):
             with TemporaryDirectory(prefix="mca-filter-") as temp:
                 root = Path(temp)
-                generate(root / "source", version, args.side, args.sets, args.vary_palettes,
-                         args.legacy_membership, args.structures)
+                if args.entities:
+                    generate_entities(root / "source", version, args.side)
+                else:
+                    generate(root / "source", version, args.side, args.sets, args.vary_palettes,
+                             args.legacy_membership, args.structures)
                 for case, (target, query) in cases.items():
                     if version == target:
                         rust_only = version >= 5116 or case == "set-exact" or "StructureStarts" in query
                         selected = rust if rust_only else programs
-                        run_case(root, selected, case, query, args.side, args.threads, writer)
+                        run_case(root, selected, case, query, args.side, args.threads, writer, args.rounds)
 
 
 if __name__ == "__main__":

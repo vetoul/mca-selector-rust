@@ -305,6 +305,32 @@ mod tests {
     }
 
     #[test]
+    fn moving_mobs_keep_exact_ids_counts_and_list_boundaries() -> Result<()> {
+        use crate::nbt_wire::SectionNames;
+        let mobs = nbt!([
+            {"id":"", "Rotation":[1.0f32, 2.0f32]},
+            {"id":"mod:\u{1f984}\0", "Pos":[0.0f64, -1.25f64, 6.5f64]},
+            {"id":"mod:\u{1f984}\0", "Motion":[0.0f64, 0.0f64, 0.0f64]},
+            {"Passengers":[{"id":"cow", "Pos":[1.0f64, 2.0f64, 3.0f64]}]},
+            {"id":"mod:\u{1f984}\0", "Air":300i16},
+            {"id":"pig", "Rotation":[4.0f32, 5.0f32]}
+        ]);
+        let bytes = fastnbt::to_bytes(&nbt!({"Entities":mobs, "DataVersion":3465}))?;
+        for names in [true, false] {
+            let scan = SectionNames::lists(&bytes, names, Layer::Sidecar).unwrap();
+            let checked = EntityLists::decode(&bytes, names, Layer::Sidecar)?;
+            assert_eq!(scan.entities, Some(6));
+            assert_eq!(scan.names, checked.names);
+            assert_eq!(scan.names.len(), if names { 3 } else { 0 });
+            assert!(!scan.names.contains("cow"));
+            for end in 0..bytes.len() {
+                assert!(SectionNames::lists(&bytes[..end], names, Layer::Sidecar).is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn entity_ids_never_hide_invalid_tags_or_trailing_damage() -> Result<()> {
         use crate::nbt_wire::SectionNames;
 

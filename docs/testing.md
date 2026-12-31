@@ -433,7 +433,9 @@ Use `--blocks` for classic and modern block palettes. Three quarters of the chun
 
 Use `--structures` to compare nonempty mineshaft references with Java 2.9 on both `Level.Structures` and root `structures` saves. The two Rust builds also test `StructureStarts contains stronghold` and the intersection of both filters. The fixture includes empty arrays, inactive starts, modded IDs and child pieces. Half the chunks match the reference, a quarter match the start and an eighth match both.
 
-The script checks every selection against the expected coordinates and compares input hashes before and after each case. It runs one warmup and six timed rounds per program, rotating launch order with one processing thread and one writer. Times include process startup. Windows also reports peak working set. Omit `--csv` for a single correctness pass.
+Use `--entities` to compare live entity counts and names in embedded lists and separate entity files. Even X coordinates have 64 mobs and odd ones have 63. Each chunk also has a passenger cow. The count filter must select exactly half of the chunks. The name filter must select only the quarter with a top-level cow. Both searches check every resulting coordinate and the hashes of both layers where present.
+
+The script checks every selection against the expected coordinates and compares input hashes before and after each case. It runs one warmup and six timed rounds per program, rotating launch order with one processing thread and one writer. Use `--rounds 18` with `--csv` for a longer comparison. Times include process startup. Windows also reports peak working set. Omit `--csv` for a single correctness pass.
 
 Use `python scripts/benchmark_biome_filters.py PREVIOUS_CLI CURRENT_CLI --side 4 --threads 4 --csv Parallel.csv` to measure the Rust builds with four workers. Java 2.9 predates the concurrent selection merge fix in Querz/mcaselector#636. In one four-worker run it returned 1,920 of 2,048 expected chunks for the combined query. Discard the partial CSV if a comparison stops on a mismatch.
 

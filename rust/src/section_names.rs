@@ -258,9 +258,14 @@ impl<'a> Body<'a> {
 
 // Serde checks the spelling of visited keys, including unrequested ones.
 // Defer modified UTF-8 and reserved array tokens to its exact checks.
+#[inline]
 fn skip_field(input: &mut Walk<'_>, key: &[u8], tag: Tag) -> Option<()> {
     if !key.is_ascii() || key.starts_with(b"__") {
         return None;
+    }
+    if let Some(tail) = super::after_leaf(tag, input.bytes) {
+        input.bytes = tail;
+        return Some(());
     }
     input.skip_value(tag).ok()
 }
@@ -273,6 +278,7 @@ fn entity_ids(input: &mut Walk<'_>, names: &mut Identifiers) -> Option<i64> {
     if len != 0 && element != Tag::Compound {
         return None;
     }
+    let mut last_id = None;
     for _ in 0..len {
         let mut found = false;
         loop {
@@ -286,8 +292,14 @@ fn entity_ids(input: &mut Walk<'_>, names: &mut Identifiers) -> Option<i64> {
                     return None;
                 }
                 found = true;
-                let id = Name::from_nbt(input.string().ok()?)?;
-                names.get_or_insert_with(id.as_str(), |s| s.into());
+                // Repeated mobs still count individually. Only the set of
+                // distinct IDs needs decoding and hashing.
+                let raw = input.string().ok()?;
+                if last_id != Some(raw) {
+                    let id = Name::from_nbt(raw)?;
+                    names.get_or_insert_with(id.as_str(), |s| s.into());
+                    last_id = Some(raw);
+                }
             } else {
                 skip_field(input, key, tag)?;
             }

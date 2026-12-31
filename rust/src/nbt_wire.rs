@@ -117,6 +117,41 @@ impl StringSink for () {
     }
 }
 
+// Lists of fixed-width numbers (Pos, Motion, Rotation) are contiguous
+// like arrays. Check both the signed count and the entire payload before
+// advancing. Defer variable-width lists and malformed fields to the walker.
+#[inline]
+fn after_leaf(kind: Tag, bytes: &[u8]) -> Option<&[u8]> {
+    let (width, rest) = match kind {
+        Tag::Byte => return bytes.get(1..),
+        Tag::Short => return bytes.get(2..),
+        Tag::Int | Tag::Float => return bytes.get(4..),
+        Tag::Long | Tag::Double => return bytes.get(8..),
+        Tag::String => {
+            let (len, text) = bytes.split_first_chunk()?;
+            return text.get(usize::from(u16::from_be_bytes(*len))..);
+        }
+        Tag::ByteArray => (1, bytes),
+        Tag::IntArray => (4, bytes),
+        Tag::LongArray => (8, bytes),
+        Tag::List => {
+            let (element, rest) = bytes.split_first()?;
+            let width = match Tag::try_from(*element).ok()? {
+                Tag::Byte => 1,
+                Tag::Short => 2,
+                Tag::Int | Tag::Float => 4,
+                Tag::Long | Tag::Double => 8,
+                _ => return None,
+            };
+            (width, rest)
+        }
+        _ => return None,
+    };
+    let (len, payload) = rest.split_first_chunk()?;
+    let count = usize::try_from(i32::from_be_bytes(*len)).ok()?;
+    payload.get(count.checked_mul(width)?..)
+}
+
 struct Walk<'a, S = ()> {
     bytes: &'a [u8],
     path: Vec<Step<'a>>,
@@ -264,35 +299,14 @@ impl<'a, S: StringSink> Walk<'a, S> {
         let ([id, hi, lo], rest) = bytes.split_first_chunk()?;
         let key = usize::from(u16::from_be_bytes([*hi, *lo]));
         let kind = Tag::try_from(*id).ok()?;
-        let n = match kind {
-            Tag::Byte => 1,
-            Tag::Short => 2,
-            Tag::Int | Tag::Float => 4,
-            Tag::Long | Tag::Double => 8,
-            Tag::String => {
-                let len = rest.get(key..)?.first_chunk()?;
-                2 + usize::from(u16::from_be_bytes(*len))
-            }
-            Tag::ByteArray | Tag::IntArray | Tag::LongArray => {
-                let (len, payload) = rest.get(key..)?.split_first_chunk()?;
-                let len = usize::try_from(i32::from_be_bytes(*len)).ok()?;
-                let width = match kind {
-                    Tag::ByteArray => 1,
-                    Tag::IntArray => 4,
-                    _ => 8,
-                };
-                let tail = payload.get(len.checked_mul(width)?..)?;
-                // Only the name needs string validation. An array can
-                // hold arbitrary bytes, including encoded NBT tags.
-                return S::can_skip_leaf(&rest[..key]).then_some(tail);
-            }
-            _ => return None,
-        };
-        let (field, tail) = rest.split_at_checked(key + n)?;
-        let text = if *id == Tag::String as u8 {
-            field
+        let (name, value) = rest.split_at_checked(key)?;
+        let tail = after_leaf(kind, value)?;
+        // Numeric payload bytes are opaque. A string leaf also needs its
+        // length and contents checked by the sink.
+        let text = if kind == Tag::String {
+            &rest[..rest.len() - tail.len()]
         } else {
-            &field[..key]
+            name
         };
         S::can_skip_leaf(text).then_some(tail)
     }
@@ -304,8 +318,9 @@ impl<'a, S: StringSink> Walk<'a, S> {
         depth: usize,
         found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
     ) -> Result<()> {
-        // Each leaf counts as one more nesting level than its compound.
-        let skip_leaves = !TRACK && !self.check_strings && depth < MAX_DEPTH;
+        // A numeric list adds one level for the field and one for its
+        // elements. Tracked walks must still observe even empty lists.
+        let skip_leaves = !TRACK && !self.check_strings && depth + 2 <= MAX_DEPTH;
         for _ in 0..count {
             match kind {
                 Tag::Compound => loop {
@@ -483,6 +498,25 @@ mod tests {
     }
 
     #[test]
+    fn numeric_list_elements_count_toward_the_nesting_limit() -> Result<()> {
+        for depth in [MAX_DEPTH - 2, MAX_DEPTH - 1, MAX_DEPTH] {
+            for count in [0u8, 1] {
+                let mut data = vec![10, 0, 0, 9, 0, 1, b'x', Tag::Byte as u8, 0, 0, 0, count];
+                data.resize(data.len() + count as usize, 42);
+                data.extend([0, 77]);
+                let (mut input, _) = Walk::new(&data)?;
+                let result = input.skip_values_at(Tag::Compound, 1, depth);
+                let allowed = depth + 1 + count as usize <= MAX_DEPTH;
+                assert_eq!(result.is_ok(), allowed, "depth={depth}, count={count}");
+                if allowed {
+                    assert_eq!(input.bytes, &[77]);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn skipped_scalar_runs_and_palette_entries_match_the_tracked_walk() {
         // Three palette entries, including a nested compound and empty strings.
         let mut bytes = b"\x08\0\x04Name\0\x0dminecraft:air\0".to_vec();
@@ -500,6 +534,9 @@ mod tests {
         ] {
             bytes.extend([tag as u8, 0, 1, b'a' + tag as u8]);
             bytes.extend(&[0xff; 8][..width]);
+            bytes.extend([9, 0, 1, b'p', tag as u8, 0, 0, 0, 2]);
+            bytes.extend(&[0xff; 16][..2 * width]);
+            bytes.extend([9, 0, 0, tag as u8, 0, 0, 0, 0]);
         }
         for (tag, width) in [(Tag::ByteArray, 1), (Tag::IntArray, 4), (Tag::LongArray, 8)] {
             bytes.extend([tag as u8, 0, 1, b'A', 0, 0, 0, 2]);
