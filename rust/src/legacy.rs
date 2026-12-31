@@ -835,6 +835,23 @@ pub(crate) enum BiomeGrid<'a> {
     Encoded(&'a [[u8; 4]]),
 }
 
+// Both decoded and on-disk grids contain 64 cells per section. Compare
+// 32 at a time so the compiler can vectorize the inner loop, then stop at
+// the first decisive batch. Encoded cells need no alignment or byte swap.
+fn match_cells<T: Copy + Eq>(values: &[T], id: T, exact: bool) -> bool {
+    let (batches, tail) = values.as_chunks::<32>();
+    debug_assert!(tail.is_empty(), "validated biome grid");
+    if exact {
+        batches
+            .iter()
+            .all(|row| row.iter().fold(true, |all, &v| all & (v == id)))
+    } else {
+        batches
+            .iter()
+            .any(|row| row.iter().fold(false, |any, &v| any | (v == id)))
+    }
+}
+
 impl<'a> BiomeGrid<'a> {
     pub(crate) fn valid_cells(count: usize) -> bool {
         (64..=64 * 256).contains(&count) && count.is_multiple_of(64)
@@ -849,7 +866,7 @@ impl<'a> BiomeGrid<'a> {
     }
 
     /// Equality with one requested name requires every cell to match.
-    /// For membership, stop at the first hit without constructing a set.
+    /// A single ID never needs a distinct-value set.
     pub fn matches(&self, id: i32, exact: bool) -> bool {
         match self {
             Self::Columns(ids) => {
@@ -862,21 +879,8 @@ impl<'a> BiomeGrid<'a> {
                     memchr::memchr(id, bytemuck::cast_slice(ids)).is_some()
                 }
             }
-            Self::Encoded(ids) => {
-                let bytes = id.to_be_bytes();
-                if exact {
-                    ids.iter().all(|v| *v == bytes)
-                } else {
-                    ids.contains(&bytes)
-                }
-            }
-            Self::Cells(ids) => {
-                if exact {
-                    ids.iter().all(|&v| v == id)
-                } else {
-                    ids.contains(&id)
-                }
-            }
+            Self::Encoded(ids) => match_cells(ids, id.to_be_bytes(), exact),
+            Self::Cells(ids) => match_cells(ids, id, exact),
         }
     }
 
@@ -1033,6 +1037,42 @@ pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn biome_batches_check_every_cell_and_respect_encoded_boundaries() {
+        let mut raw = [0; 4 * 128 + 3];
+        for offset in 0..4 {
+            let bytes = raw[offset..offset + 4 * 128].as_chunks_mut::<4>().0;
+            for (base, other) in [
+                (1i32, 65537i32),
+                (-1, 255),
+                (i32::MIN, i32::MAX),
+                (0x12345678, -1),
+            ] {
+                let mut cells = [base; 128];
+                bytes.fill(base.to_be_bytes());
+                for i in 0..=cells.len() {
+                    if i != 0 {
+                        cells[i - 1] = other;
+                        bytes[i - 1] = other.to_be_bytes();
+                    }
+                    for grid in [BiomeGrid::Cells(&cells), BiomeGrid::Encoded(bytes)] {
+                        assert!(grid.matches(base, false));
+                        assert_eq!(grid.matches(base, true), i == 0);
+                        assert_eq!(grid.matches(other, false), i != 0);
+                        assert!(!grid.matches(other, true));
+                        // This value can straddle two consecutive IDs but
+                        // never occurs at an actual cell boundary.
+                        assert!(!grid.matches(0x34567812, false));
+                    }
+                    if i != 0 {
+                        cells[i - 1] = base;
+                        bytes[i - 1] = base.to_be_bytes();
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn exact_palette_masks_cover_each_variant_but_never_extended_ids() {

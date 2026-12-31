@@ -2,7 +2,7 @@
 
 All selections are checked against the fixture coordinates. Only temporary
 copies are read by the editors. Rust-only checks cover
-pending biome upgrades, exact biome sets and structure starts.
+pending biome upgrades, exact biome comparisons and structure starts.
 """
 import argparse
 from collections import Counter
@@ -31,6 +31,14 @@ BIOME = "Biome contains forest"
 BOTH = BIOME + ' AND Palette contains "gold_block"'
 CASES = {"columns": (1343, BIOME), "cells": (2730, BIOME), "names": (3465, BIOME),
          "combined": (3465, BOTH), "pending": (5141, BOTH)}
+
+
+# Each 1.17 grid contains 1024 cells. In even columns only the last
+# cell is forest, so both queries check every cell and select the same set.
+NUMERIC_BIOMES = {
+    "quoted": (2730, 'Biome contains "\'4\'"'),
+    "numeric-exact": (2730, 'Biome != "\'1\'"'),
+}
 
 
 # Each named palette has eight blocks. In one quarter of the chunks, section
@@ -320,7 +328,7 @@ def run_case(root, programs, case, query, side, threads, writer, rounds):
                     command[1:1] = [f"-Duser.home={home}", f"-DlogDir={home}"]
                 ms, peak = timed(command, profile, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             else:
-                ms, peak = timed(command, root)
+                ms, peak = timed(command, root, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             assert output.is_file(), (case, name, "missing selection", query)
             selected = coordinates(output)
             if selected != expected:
@@ -351,6 +359,8 @@ def main():
                         help="Timed rounds with --csv, in multiples of six for balanced launch order")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sets", action="store_true", help="Exercise 24-biome lists and merged numeric IDs")
+    mode.add_argument("--numeric-biomes", action="store_true",
+                      help="Scan 1.17 integer grids for one quoted ID and check exact inequality (Rust only)")
     mode.add_argument("--metadata", action="store_true", help="Time late activity and status fields with fresh caches")
     mode.add_argument("--entities", action="store_true", help="Check embedded and separate entity lists")
     mode.add_argument("--structures", action="store_true", help="Check structure references and starts")
@@ -384,6 +394,8 @@ def main():
         cases = BLOCK_CASES if args.blocks else SET_CASES if args.sets else CASES
         if args.legacy_membership:
             cases = MEMBERSHIP
+        elif args.numeric_biomes:
+            cases = NUMERIC_BIOMES
         elif args.metadata:
             cases = METADATA_CASES
         elif args.structures:
@@ -400,7 +412,8 @@ def main():
                              args.legacy_membership, args.structures, activity=args.metadata)
                 for case, (target, query) in cases.items():
                     if version == target:
-                        rust_only = version >= 5116 or case == "set-exact" or "StructureStarts" in query
+                        rust_only = (version >= 5116 or case in ("set-exact", "numeric-exact")
+                                     or "StructureStarts" in query)
                         selected = rust if rust_only else programs
                         run_case(root, selected, case, query, args.side, args.threads, writer, args.rounds)
 
