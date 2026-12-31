@@ -114,7 +114,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy || files.paths().is_empty() || self.inspector.is_some() {
+        if self.busy || self.dialog_open() || files.paths().is_empty() || self.inspector.is_some() {
             return;
         }
         if let [path] = files.paths()

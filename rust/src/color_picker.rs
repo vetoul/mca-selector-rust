@@ -73,7 +73,7 @@ impl Picker {
 
 impl Studio {
     pub(super) fn open_color(&mut self, target: Swatch, win: &mut Window, cx: &mut Context<Self>) {
-        if self.color_picker.is_some()
+        if self.dialog_open()
             || self.busy
             || self.world.is_none()
             || !self.map.open
@@ -284,19 +284,7 @@ impl Studio {
                 bounds.set([items[0], items[1]]);
             })
         };
-        let card = div()
-            .id("color-dialog")
-            .w(px(424.))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_5()
-            .rounded_xl()
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(EDGE))
-            .shadow_lg()
+        let card = dialog_card("color-dialog")
             .child(
                 row()
                     .child(
@@ -321,16 +309,7 @@ impl Studio {
             )
             .children(rows)
             .child(buttons);
-        div()
-            .id("color-overlay")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(rgba(0x030a148c))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_3()
+        dialog_layer("color-overlay")
             .on_mouse_move(cx.listener(Self::move_channel))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release_channel))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_channel))

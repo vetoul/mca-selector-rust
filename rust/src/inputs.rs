@@ -35,6 +35,7 @@ pub(super) enum Field {
     Height,
     MapColor,
     Channel(usize),
+    Offset(usize),
     ProcessThreads,
     WriteThreads,
     MaxLoadedFiles,
@@ -46,6 +47,21 @@ pub(super) enum Field {
 }
 
 impl Field {
+    fn input(self, text: &str) -> std::borrow::Cow<'_, str> {
+        // Dropping separators from a spreadsheet row could turn two values
+        // into one valid but very different offset. Keep the boundary visible.
+        // One character beyond the limit is enough to reject an oversized paste.
+        let bounded = || text.chars().take(text_edit::LINE_LIMIT + 1);
+        if matches!(self, Self::Offset(_)) && bounded().any(char::is_control) {
+            bounded()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>()
+                .into()
+        } else {
+            text.into()
+        }
+    }
+
     fn multiline(self) -> bool {
         matches!(
             self,
@@ -126,6 +142,9 @@ impl Studio {
             Field::WriteThreads => &mut self.processing.write,
             Field::MaxLoadedFiles => &mut self.processing.files,
             Field::MapColor => &mut self.map.style.color,
+            Field::Offset(i) => {
+                &mut self.offset_draft.as_mut().expect("open offset editor").text[i]
+            }
             Field::Channel(i) => {
                 &mut self.color_picker.as_mut().expect("open color picker").text[i]
             }
@@ -138,7 +157,9 @@ impl Studio {
 
     pub(super) fn edit(&mut self, field: Field) {
         // A click from the preceding frame can outlive the field it targets.
-        if matches!(field, Field::Channel(_)) != self.color_picker.is_some() {
+        if matches!(field, Field::Channel(_)) != self.color_picker.is_some()
+            || matches!(field, Field::Offset(_)) != self.offset_draft.is_some()
+        {
             return;
         }
         match field {
@@ -309,6 +330,10 @@ impl Studio {
             Field::WriteThreads => ("write-threads", &self.processing.write),
             Field::MaxLoadedFiles => ("max-loaded-files", &self.processing.files),
             Field::MapColor => ("low-detail-color", &self.map.style.color),
+            Field::Offset(i) => (
+                ["paste-x", "paste-y", "paste-z"][i],
+                &self.offset_draft.as_ref().expect("open offset editor").text[i],
+            ),
             Field::Channel(i) => (
                 [
                     "channel-red",
@@ -361,7 +386,8 @@ impl Studio {
             .bg(rgb(BASE))
             .border_1()
             .border_color(rgb(
-                if matches!(kind, Field::Channel(_)) && color_picker::channel(value).is_none() {
+                if matches!(kind, Field::Channel(_)) && color_picker::channel(value).is_none()
+                    || matches!(kind, Field::Offset(i) if self.offset_draft.as_ref().is_some_and(|draft| draft.value(i).is_err())) {
                     0xff998c
                 } else if active.is_some() {
                     ACCENT
@@ -501,7 +527,8 @@ impl Studio {
                     draft.finish_value();
                 }
             }
-            Field::Channel(_)
+            Field::Offset(_)
+            | Field::Channel(_)
             | Field::MapColor
             | Field::Highlight(_)
             | Field::ChangeValue
@@ -683,8 +710,14 @@ impl Studio {
             }
             "v" if ctrl => {
                 if let Some(input) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    result =
-                        buffer.insert(value, None, &input, edit.field.multiline(), false, None);
+                    result = buffer.insert(
+                        value,
+                        None,
+                        &edit.field.input(&input),
+                        edit.field.multiline(),
+                        false,
+                        None,
+                    );
                     changed = true;
                 }
             }

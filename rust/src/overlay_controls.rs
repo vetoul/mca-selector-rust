@@ -28,7 +28,7 @@ impl Studio {
             && self.world.is_some()
             && self.png.is_none()
             && self.dimension_picker.is_none()
-            && self.color_picker.is_none()
+            && !self.dialog_open()
     }
 
     pub(super) fn stale_overlay_action(&self, action: Action) -> bool {

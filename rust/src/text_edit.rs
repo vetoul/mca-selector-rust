@@ -3,6 +3,8 @@
 use std::{collections::VecDeque, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(super) const LINE_LIMIT: usize = 4096;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct Caret {
     pub anchor: usize,
@@ -218,7 +220,7 @@ impl Buffer {
             .map(|r| bytes(value, r))
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.caret.range());
-        let limit = if multiline { 65544 } else { 4096 };
+        let limit = if multiline { 65544 } else { LINE_LIMIT };
         let allowed = |c: char| !c.is_control() || (multiline && matches!(c, '\r' | '\n' | '\t'));
         // The byte count bounds the number of characters. For normal typing
         // we can borrow the input without walking the rest of the document.

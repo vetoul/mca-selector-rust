@@ -143,6 +143,7 @@ impl Studio {
 
     pub(super) fn can_import(&self) -> bool {
         !self.busy
+            && self.offset_draft.is_none()
             && self.writing.is_none()
             && !self.removing_destinations()
             && matches!(self.placement_counts(), Some(Ok(n)) if n.affected(self.tools.overwrite) > 0)
@@ -344,7 +345,13 @@ fn placement_ignores_superseded_counts() -> anyhow::Result<()> {
                     s.act(Action::Move(1, 0), window, cx);
                     s.refresh_placement();
                 }
-                s.act(Action::Move(-11, 0), window, cx);
+                s.act(Action::EditOffset, window, cx);
+                s.replace_text_in_range(None, "1", window, cx);
+                s.act(Action::CloseOffset(true), window, cx);
+                assert_eq!(s.tools.offset, Some((1, 0)));
+                // The old count still owns the single background slot.
+                assert_eq!(s.placement.as_ref().unwrap().inputs.offset, (0, 0));
+                assert!(s.placement_counts().is_none());
                 s.act(Action::LimitPaste, window, cx);
                 assert!(!s.can_import());
             });

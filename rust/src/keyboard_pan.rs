@@ -133,7 +133,7 @@ impl Studio {
             || self.inspector.is_some()
             || self.png.is_some()
             || self.dimension_picker.is_some()
-            || self.color_picker.is_some()
+            || self.dialog_open()
             || self.height_picker.preview.is_some()
             || self.gradient.drag.is_some()
         {

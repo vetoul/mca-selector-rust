@@ -75,6 +75,8 @@ mod overlay_presets;
 mod overlay_scale;
 #[path = "panel_scroll.rs"]
 mod panel_scroll;
+#[path = "paste_offset.rs"]
+mod paste_offset;
 #[path = "placement_preview.rs"]
 mod placement_preview;
 #[path = "script_files.rs"]
@@ -300,6 +302,8 @@ enum Action {
     Paste,
     CancelPaste,
     Original,
+    EditOffset,
+    CloseOffset(bool),
     Overwrite,
     LimitPaste,
     ImportLinks,
@@ -418,6 +422,7 @@ struct Studio {
     changes: Option<field_editor::Draft>,
     field_preview: field_preview::Preview,
     placement: Option<placement_preview::Preview>,
+    offset_draft: Option<Box<paste_offset::Draft>>,
     statistics: Option<(
         mca_selector::overlay::Overlay,
         mca_selector::overlay::Statistics,
@@ -554,6 +559,7 @@ impl Studio {
             changes: None,
             field_preview: Default::default(),
             placement: None,
+            offset_draft: None,
             statistics: None,
             scan: None,
             editing: None,
@@ -657,6 +663,10 @@ impl Studio {
         })
     }
 
+    fn dialog_open(&self) -> bool {
+        self.color_picker.is_some() || self.offset_draft.is_some()
+    }
+
     fn cancel_map_gesture(&mut self) {
         self.drag = None;
         self.stroke = None;
@@ -664,6 +674,7 @@ impl Studio {
         self.pan_drag = None;
     }
     fn end_placement(&mut self) {
+        self.finish_offset(false);
         if self.tools.offset.take().is_some() {
             self.cancel_map_gesture();
         }
@@ -680,6 +691,7 @@ impl Studio {
     }
 
     fn place_at(&mut self, offset: (i32, i32)) {
+        self.finish_offset(false);
         // A folder or clipboard scan can finish between mouse-down and
         // mouse-up. Never commit an unfinished selection into the import mask.
         self.cancel_map_gesture();
@@ -1021,7 +1033,7 @@ impl Studio {
     }
     fn accept_index(&mut self, world: Arc<World>) {
         self.navigation = Default::default();
-        if self.color_picker.is_some() {
+        if self.dialog_open() {
             self.release_panel_input();
         }
         self.height_picker.preview = None;
@@ -1111,6 +1123,7 @@ impl Studio {
     fn release_panel_input(&mut self) {
         self.editing = None;
         self.color_picker = None;
+        self.offset_draft = None;
         self.jump_anchor = None;
         self.height_picker.preview = None;
         self.gradient.drag = None;
@@ -1122,6 +1135,23 @@ impl Studio {
             action,
             Action::CloseColor(_) | Action::Edit(Field::Channel(_))
         ) != self.color_picker.is_some()
+        {
+            return;
+        }
+        if matches!(
+            action,
+            Action::CloseOffset(_) | Action::Edit(Field::Offset(_))
+        ) != self.offset_draft.is_some()
+            || matches!(action, Action::EditOffset)
+                && (self.busy
+                    || self.writing.is_some()
+                    || self.tools.offset.is_none()
+                    || self.tools.clipboard.is_none()
+                    || self.world.is_none()
+                    || !self.tools_open
+                    || self.sidebar != Sidebar::Main
+                    || self.png.is_some()
+                    || self.dimension_picker.is_some())
         {
             return;
         }
@@ -1169,7 +1199,9 @@ impl Studio {
         // A failed parse keeps the same native caret, selection and text undo stack.
         if !matches!(
             action,
-            Action::Rules(rule_builder::Edit::Update) | Action::Fields(field_editor::Edit::Update)
+            Action::Rules(rule_builder::Edit::Update)
+                | Action::Fields(field_editor::Edit::Update)
+                | Action::CloseOffset(true)
         ) {
             self.editing = None;
         }
@@ -1368,6 +1400,8 @@ impl Studio {
                     self.begin_placement();
                 }
             }
+            Action::EditOffset => self.open_offset(),
+            Action::CloseOffset(apply) => self.finish_offset(apply),
             Action::Original => {
                 if let Some(offset) = &mut self.tools.offset {
                     *offset = (0, 0);
@@ -1502,7 +1536,8 @@ impl Studio {
         MapHover::at(chunk, self.camera.at(p))
     }
     fn down(&mut self, e: &MouseDownEvent, win: &mut Window, cx: &mut Context<Self>) {
-        if self.height_picker.preview.is_some()
+        if self.dialog_open()
+            || self.height_picker.preview.is_some()
             || self.gradient.drag.is_some()
             || self.scroll_drag.is_some()
         {
@@ -1697,6 +1732,8 @@ impl Studio {
         }
         if self.color_picker.is_some() {
             self.color_key(k, win, cx);
+        } else if self.offset_draft.is_some() {
+            self.offset_key(k, win, cx);
         } else if k.key == "escape"
             && (((self.builder.is_some() || self.inspector.is_some())
                 && cx.active_drag_cursor_style() == Some(CursorStyle::OpenHand)
@@ -1817,6 +1854,35 @@ impl Studio {
         }
         cx.notify();
     }
+}
+
+fn dialog_card(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(424.))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_5()
+        .rounded_xl()
+        .bg(rgb(PANEL))
+        .border_1()
+        .border_color(rgb(EDGE))
+        .shadow_lg()
+}
+
+fn dialog_layer(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(rgba(0x030a148c))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_3()
 }
 
 fn row() -> Div {
@@ -2277,7 +2343,7 @@ impl Render for Studio {
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::release_pan))
             .on_modifiers_changed(cx.listener(Self::pan_modifiers))
-            .when(!self.busy && self.color_picker.is_none(), |root| {
+            .when(!self.busy && !self.dialog_open(), |root| {
                 root.drag_over::<ExternalPaths>(|style, _, _, _| {
                     style.border_2().border_color(rgb(ACCENT))
                 })
@@ -2304,6 +2370,9 @@ impl Render for Studio {
             .child(top)
             .child(row().flex_1().gap_0().min_h_0().child(side).child(map))
             .child(bottom)
+            .when_some(self.offset_draft.as_deref(), |root, draft| {
+                root.child(self.offset_dialog(draft, cx))
+            })
             .when_some(self.color_picker.as_deref(), |root, picker| {
                 root.child(self.color_dialog(picker, cx))
             })

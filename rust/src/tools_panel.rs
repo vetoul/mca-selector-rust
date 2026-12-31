@@ -314,7 +314,7 @@ impl Studio {
                             row()
                                 .flex_wrap()
                                 .justify_between()
-                                .child(label("Offset"))
+                                .child(button(cx, "Edit offset", Action::EditOffset, false))
                                 .child(button(cx, "Reset offset", Action::Original, false)),
                         )
                         .child(offset_readout((x, z)))

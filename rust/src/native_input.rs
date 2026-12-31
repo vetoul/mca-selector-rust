@@ -21,7 +21,7 @@ impl Studio {
         let result = edit.buffer.insert(
             self.text(edit.field),
             range,
-            text,
+            &edit.field.input(text),
             edit.field.multiline(),
             compose,
             selected,

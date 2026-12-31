@@ -377,6 +377,7 @@ pub struct Clipboard {
     pub chunks: Arc<Selection>,
     pub count: u64,
     pub center: (i32, i32),
+    pub(crate) offset_limits: [std::ops::RangeInclusive<i32>; 2],
 }
 impl Clipboard {
     pub fn copy(world: Arc<World>, selected: &Selection) -> Result<Self> {
@@ -410,7 +411,14 @@ impl Clipboard {
             }
         }
         anyhow::ensure!(count > 0, "Select chunks on the map first");
+        // Bound the entire clipboard, even when a destination mask hides the
+        // outermost chunks. Editing an offset must not scan the selection again.
+        let limits = |min, max| {
+            let world = World::HORIZONTAL_CHUNKS;
+            world.start.saturating_sub(min)..=(world.end - 1).saturating_sub(max)
+        };
         Ok(Self {
+            offset_limits: [limits(x0, x1), limits(z0, z1)],
             source,
             chunks: Arc::new(chunks),
             count,
