@@ -48,11 +48,20 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     }
 });
 
+/// Distinct filter keys, including older names that share a map icon.
+pub(crate) fn filter_names() -> impl Iterator<Item = &'static str> {
+    REGISTRY
+        .identities
+        .iter()
+        .filter_map(|(name, id)| (name == id).then_some(id.as_str()))
+}
+
 pub(crate) fn known_structure(name: &str) -> bool {
     REGISTRY.identities.contains_key(name)
 }
 
-pub(crate) fn canonical_id(name: &str) -> &str {
+/// Resolve registered names and preserve the exact spelling of custom keys.
+pub fn canonical_id(name: &str) -> &str {
     REGISTRY.identities.get(name).map_or(name, String::as_str)
 }
 

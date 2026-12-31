@@ -1,14 +1,20 @@
 //! Shared searchable lists for filters and staged changes. Dispatch the
-//! original field index or biome name even when results are reordered.
+//! original field index or registry name even when results are reordered.
 use super::*;
 use mca_selector::{changes::fields::FIELDS as CHANGES, query::syntax::FIELDS as FILTERS};
 
 #[path = "biome_picker.rs"]
-pub(super) mod biomes;
+mod biomes;
+#[path = "name_picker.rs"]
+mod names;
 
 #[cfg(test)]
 #[path = "biome_picker_tests.rs"]
 mod biome_tests;
+
+#[cfg(test)]
+#[path = "name_picker_tests.rs"]
+mod name_tests;
 
 #[cfg(test)]
 #[path = "field_search_tests.rs"]
@@ -20,9 +26,38 @@ pub(super) enum Target {
     Change,
     FilterBiome,
     ChangeBiome,
+    FilterBlock,
+    FilterEntity,
+    FilterStructure,
 }
 
 impl Target {
+    pub(super) const COUNT: usize = Self::FilterStructure as usize + 1;
+
+    pub(super) fn names(field: &str) -> Option<Self> {
+        match field {
+            "Biome" => Some(Self::FilterBiome),
+            "Palette" => Some(Self::FilterBlock),
+            "Entities" => Some(Self::FilterEntity),
+            "Structures" | "StructureStarts" => Some(Self::FilterStructure),
+            _ => None,
+        }
+    }
+
+    pub(super) fn heading(self) -> &'static str {
+        match self {
+            Self::Filter | Self::Change => "Find field",
+            Self::FilterBiome | Self::ChangeBiome => "Choose biome",
+            Self::FilterBlock => "Choose block",
+            Self::FilterEntity => "Choose entity",
+            Self::FilterStructure => "Choose structure",
+        }
+    }
+
+    fn row_height(self) -> Pixels {
+        px(if self == Self::FilterEntity { 41. } else { 59. })
+    }
+
     fn biome(self) -> bool {
         matches!(self, Self::FilterBiome | Self::ChangeBiome)
     }
@@ -32,6 +67,9 @@ impl Target {
             Self::Filter => matching(FILTERS.iter().map(|field| field.name), text),
             Self::Change => matching(CHANGES.iter().map(|field| field.name), text),
             Self::FilterBiome | Self::ChangeBiome => biomes::hits(text),
+            Self::FilterBlock | Self::FilterEntity | Self::FilterStructure => {
+                names::hits(self, text)
+            }
         }
     }
 
@@ -41,15 +79,16 @@ impl Target {
                 Action::Rules(rule_builder::Edit::Field(hit.index))
             }
             (Self::Change, Entry::Match(hit)) => Action::Fields(field_editor::Edit::Add(hit.index)),
-            (Self::FilterBiome, Entry::Match(hit)) if !hit.active => {
-                Action::Rules(rule_builder::Edit::Biome(hit.id))
-            }
+            (
+                Self::FilterBiome | Self::FilterBlock | Self::FilterEntity | Self::FilterStructure,
+                Entry::Match(hit),
+            ) if !hit.active => Action::Rules(rule_builder::Edit::Name(self, hit.id)),
             (Self::ChangeBiome, Entry::Match(hit)) if !hit.active => {
                 Action::Fields(field_editor::Edit::Biome(hit.id))
             }
             // Keep the exact draft, including its namespace, quotes and whitespace.
-            (Self::FilterBiome | Self::Filter, _) => Action::Rules(rule_builder::Edit::Back),
             (Self::ChangeBiome | Self::Change, _) => Action::Fields(field_editor::Edit::Back),
+            _ => Action::Rules(rule_builder::Edit::Back),
         }
     }
 }
@@ -114,13 +153,37 @@ struct Hit {
     active: bool,
 }
 
+// Break long resource paths at a word boundary. Keep the underscore
+// visible so that both lines together show the exact identifier.
+fn label_lines(label: &'static str) -> impl Iterator<Item = &'static str> {
+    let split = if label.len() > 30 && label.is_ascii() && panel_width() < 300. {
+        label
+            .match_indices('_')
+            .map(|(pos, _)| pos + 1)
+            .min_by_key(|pos| pos.abs_diff(label.len() / 2))
+    } else {
+        None
+    };
+    let (first, second) = label.split_at(split.unwrap_or(label.len()));
+    [first, second].into_iter().filter(|line| !line.is_empty())
+}
+
 impl Hit {
     fn label_size(self) -> Pixels {
-        px(if self.label.len() >= 28 && self.label.is_ascii() {
-            12.
-        } else {
-            13.
+        px(match self.label.len() {
+            28.. if self.label.is_ascii() => 12.,
+            _ => 13.,
         })
+    }
+
+    fn detail(self, target: Target) -> Option<&'static str> {
+        if target.biome() {
+            Some(biomes::detail(self))
+        } else if target == Target::FilterBlock {
+            names::block_detail(self)
+        } else {
+            (self.id != self.label).then_some(self.id)
+        }
     }
 
     fn detail_size(self, target: Target) -> Pixels {
@@ -168,7 +231,7 @@ fn matching(names: impl Iterator<Item = &'static str>, text: &str) -> Vec<Hit> {
     hits
 }
 
-// Some valid biome values have no row in the name catalog. Keep their
+// Some valid filter or change values have no row in the name catalog. Keep their
 // display text separate so it can never be submitted as a registry name.
 enum Entry {
     Match(Hit),
@@ -203,15 +266,21 @@ impl Default for Search {
 }
 
 impl Search {
-    fn step(&mut self, down: bool) {
+    fn step(&mut self, key: &str, target: Target) {
         let n = self.entries.len();
         if n == 0 {
             return;
         }
-        self.focus = if down {
-            (self.focus + 1).min(n - 1)
+        let distance = if matches!(key, "pageup" | "pagedown") {
+            let height = self.scroll.0.borrow().base_handle.bounds().size.height;
+            ((height / target.row_height()) as usize).max(1)
         } else {
-            self.focus.saturating_sub(1)
+            1
+        };
+        self.focus = if matches!(key, "down" | "pagedown") {
+            (self.focus + distance).min(n - 1)
+        } else {
+            self.focus.saturating_sub(distance)
         };
         self.scroll
             .scroll_to_item(self.focus, ScrollStrategy::Nearest);
@@ -241,30 +310,33 @@ impl Studio {
             .builder
             .as_ref()
             .and_then(rule_builder::Builder::replacing);
-        let biome = match target {
-            Target::FilterBiome => self
+        let value = match target {
+            Target::FilterBiome
+            | Target::FilterBlock
+            | Target::FilterEntity
+            | Target::FilterStructure => self
                 .builder
                 .as_ref()
-                .and_then(rule_builder::Builder::picked_biome),
+                .and_then(rule_builder::Builder::picked_name),
             Target::ChangeBiome => self
                 .changes
                 .as_ref()
                 .and_then(field_editor::Draft::picked_biome),
             _ => None,
         };
-        let name = biome.map(biomes::short);
+        let selected = value.and_then(|value| target.existing(value));
         for hit in &mut hits {
             hit.active = match target {
                 Target::Filter => current == Some(hit.id),
-                Target::FilterBiome | Target::ChangeBiome => name == Some(hit.id),
                 Target::Change => self
                     .changes
                     .as_ref()
                     .is_some_and(|draft| draft.contains(hit.id)),
+                _ => selected == Some(hit.id),
             };
         }
         let empty = search.text.trim().is_empty();
-        let current = biome
+        let current = value
             .map(str::trim)
             .filter(|value| empty && !value.is_empty() && !hits.iter().any(|hit| hit.active))
             .map(|value| {
@@ -306,12 +378,16 @@ impl Studio {
     ) {
         let search = &mut self.field_search[target as usize];
         if key != "escape" {
-            search.step(key == "down");
+            search.step(key, target);
         } else if !search.text.is_empty() {
             self.find_field(target);
         } else {
             let back = match target {
-                Target::Filter | Target::FilterBiome => Action::Rules(rule_builder::Edit::Back),
+                Target::Filter
+                | Target::FilterBiome
+                | Target::FilterBlock
+                | Target::FilterEntity
+                | Target::FilterStructure => Action::Rules(rule_builder::Edit::Back),
                 Target::Change | Target::ChangeBiome => {
                     let Some(draft) = &self.changes else { return };
                     Action::Fields(draft.escape())
@@ -332,6 +408,9 @@ impl Studio {
             Target::Change => "change-picker",
             Target::FilterBiome => "filter-biome-picker",
             Target::ChangeBiome => "change-biome-picker",
+            Target::FilterBlock => "filter-block-picker",
+            Target::FilterEntity => "filter-entity-picker",
+            Target::FilterStructure => "filter-structure-picker",
         };
         let cancel = matches!(back, Action::Fields(field_editor::Edit::Cancel));
         let panel = div()
@@ -348,11 +427,7 @@ impl Studio {
             .child(
                 row()
                     .flex_wrap()
-                    .child(label(if target.biome() {
-                        "Choose biome"
-                    } else {
-                        "Find field"
-                    }))
+                    .child(label(target.heading()))
                     .child(div().flex_1())
                     .child(button(
                         cx,
@@ -361,7 +436,9 @@ impl Studio {
                         false,
                     )),
             )
-            .when(target.biome(), |d| d.child(label("Name or numeric ID")))
+            .when(target.biome() || target == Target::FilterBlock, |d| {
+                d.child(label("Name or numeric ID"))
+            })
             .child(self.entry(cx, Field::Find(target)))
             .child(
                 row()
@@ -381,10 +458,10 @@ impl Studio {
                     .pt_4()
                     .text_size(px(13.))
                     .text_color(rgb(MUTED))
-                    .child(tr(if target.biome() {
-                        "No matching biomes"
-                    } else {
-                        "No matching fields"
+                    .child(tr(match target {
+                        Target::Filter | Target::Change => "No matching fields",
+                        Target::FilterBiome | Target::ChangeBiome => "No matching biomes",
+                        _ => "No matching names",
                     })),
             );
         }
@@ -404,13 +481,7 @@ impl Studio {
                             px(12.),
                         ),
                         Entry::Match(hit) => {
-                            let detail = if target.biome() {
-                                Some(SharedString::from(biomes::detail(*hit)))
-                            } else if hit.id != hit.label {
-                                Some(SharedString::from(hit.id))
-                            } else {
-                                None
-                            };
+                            let detail = hit.detail(target).map(SharedString::from);
                             (
                                 hit.index + 1,
                                 hit.label,
@@ -423,7 +494,7 @@ impl Studio {
                     let action = target.action(entry);
                     let choose = choose.clone();
                     let selected = focus == i;
-                    div().h(px(59.)).pb_1().child(
+                    div().h(target.row_height()).pb_1().child(
                         row()
                             .id((id, key))
                             .size_full()
@@ -440,14 +511,14 @@ impl Studio {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .child(
+                                    .children(label_lines(label).map(|line| {
                                         div()
                                             .truncate()
                                             .text_size(size)
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(if selected { ACCENT } else { FG }))
-                                            .child(label),
-                                    )
+                                            .child(line)
+                                    }))
                                     .when_some(detail, |d, detail| {
                                         d.child(
                                             div()

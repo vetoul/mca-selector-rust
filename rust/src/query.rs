@@ -294,7 +294,7 @@ impl Rule {
 
 #[path = "query_names.rs"]
 mod names;
-pub use names::UnknownFilterName;
+pub use names::{UnknownFilterName, block_choices, entity_choices, structure_choices};
 
 fn coordinates<const N: usize>(spec: &str, expected: &'static str) -> Result<[i32; N]> {
     let mut parts = spec.split(';');

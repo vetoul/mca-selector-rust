@@ -9,6 +9,36 @@ static ENTITIES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../data/entities.json")).expect("embedded entity registry")
 });
 
+/// Vanilla palette filters accept the union of named blocks and older
+/// aliases. Each packed legacy state stores the ID above four metadata bits.
+pub fn block_choices() -> impl Iterator<Item = (&'static str, &'static [u16])> {
+    let mut names: Vec<_> = crate::heights::block_names()
+        // The old Java table also has a misspelled alias with a colon.
+        // Only a bare path can safely take the default namespace.
+        .chain(crate::legacy::block_names().filter(|id| !id.contains(':')))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| (name, crate::legacy::variants(name)))
+}
+
+pub fn entity_choices() -> impl Iterator<Item = &'static str> {
+    ENTITIES.iter().copied()
+}
+
+/// The translated group label is a search aid only. A group like Village
+/// can contain several distinct identities which must remain selectable.
+pub fn structure_choices() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    crate::structures::filter_names().map(|name| {
+        let label = crate::structures::HiddenGroups::default()
+            .entries()
+            .find_map(|(id, label, _)| (name == id).then_some(label));
+        (name, label)
+    })
+}
+
 #[derive(Debug)]
 pub struct UnknownFilterName {
     field: String,

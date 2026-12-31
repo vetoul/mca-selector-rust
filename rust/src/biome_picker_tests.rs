@@ -50,7 +50,7 @@ fn biome_search_preserves_drafts_lists_and_undo(cx: &mut TestAppContext) {
         ui_language::set(0);
         s.filter.query = original.into();
         s.act(Action::Rules(Filter::Open), win, cx);
-        s.act(Action::Rules(Filter::Pick(Pick::Biome)), win, cx);
+        s.act(Action::Rules(Filter::Pick(Pick::Name)), win, cx);
         let search = &s.field_search[Target::FilterBiome as usize];
         assert_eq!(search.focused_id(), Some("plains"));
     });
@@ -62,7 +62,7 @@ fn biome_search_preserves_drafts_lists_and_undo(cx: &mut TestAppContext) {
             s.builder.as_ref().unwrap().value(),
             "'mod:valley', minecraft:plains"
         );
-        s.act(Action::Rules(Filter::Pick(Pick::Biome)), win, cx);
+        s.act(Action::Rules(Filter::Pick(Pick::Name)), win, cx);
     });
     cx.simulate_input("3");
     cx.simulate_keystrokes("down up enter");
@@ -76,14 +76,18 @@ fn biome_search_preserves_drafts_lists_and_undo(cx: &mut TestAppContext) {
         );
         s.act(Action::Rules(Filter::Redo), win, cx);
         assert_eq!(s.builder.as_ref().unwrap().value(), value);
-        s.act(Action::Rules(Filter::Pick(Pick::AddBiome)), win, cx);
+        s.act(Action::Rules(Filter::Pick(Pick::AddName)), win, cx);
     });
     cx.simulate_input("cherry grove");
     cx.simulate_keystrokes("enter");
     view.update_in(cx, |s, win, cx| {
         assert_eq!(s.filter.query, original);
-        s.act(Action::Rules(Filter::Pick(Pick::AddBiome)), win, cx);
-        s.act(Action::Rules(Filter::Biome("windswept_hills")), win, cx);
+        s.act(Action::Rules(Filter::Pick(Pick::AddName)), win, cx);
+        s.act(
+            Action::Rules(Filter::Name(Target::FilterBiome, "windswept_hills")),
+            win,
+            cx,
+        );
         s.act(Action::Rules(Filter::Use), win, cx);
         assert_eq!(
             s.filter.query,
@@ -133,7 +137,7 @@ fn retain_existing_biome_in_both_editors(cx: &mut TestAppContext) {
             ui_language::set(0);
             s.filter.query = query.clone();
             s.act(Action::Rules(Filter::Open), win, cx);
-            s.act(Action::Rules(Filter::Pick(Pick::Biome)), win, cx);
+            s.act(Action::Rules(Filter::Pick(Pick::Name)), win, cx);
         });
         cx.simulate_keystrokes("enter");
         view.update_in(cx, |s, win, cx| {
@@ -221,10 +225,10 @@ fn compact_biome_picker_in_every_language() -> anyhow::Result<()> {
                 });
                 for page in ["rule", "number", "ids", "custom", "names", "change"] {
                     studio.update(cx, |s, cx| match page {
-                        "number" => s.act(Action::Rules(Filter::Pick(Pick::Biome)), win, cx),
+                        "number" => s.act(Action::Rules(Filter::Pick(Pick::Name)), win, cx),
                         "ids" => {
                             s.type_key(&enter, win, cx);
-                            s.act(Action::Rules(Filter::Pick(Pick::AddBiome)), win, cx);
+                            s.act(Action::Rules(Filter::Pick(Pick::AddName)), win, cx);
                             s.replace_text_in_range(None, "12", win, cx);
                         }
                         "custom" => {
@@ -280,37 +284,7 @@ fn compact_biome_picker_in_every_language() -> anyhow::Result<()> {
                         let size = results.scroll.0.borrow().base_handle.bounds().size;
                         ensure!(size.height >= px(340.));
                         if page == "ids" {
-                            for hit in target.hits("") {
-                                let mut title = font("Segoe UI");
-                                title.weight = FontWeight::MEDIUM;
-                                for (text, face, em) in [
-                                    (hit.label, title, hit.label_size()),
-                                    (
-                                        biomes::detail(hit),
-                                        font("Consolas"),
-                                        hit.detail_size(target),
-                                    ),
-                                ] {
-                                    let run = gpui::TextRun {
-                                        len: text.len(),
-                                        font: face,
-                                        color: rgb(FG).into(),
-                                        background_color: None,
-                                        underline: None,
-                                        strikethrough: None,
-                                    };
-                                    let width = win
-                                        .text_system()
-                                        .shape_line(text.into(), em, &[run], None)
-                                        .width;
-                                    ensure!(
-                                        width <= size.width - px(36.),
-                                        "Clipped {} biome label {text} ({width:?} in {:?})",
-                                        lang.code,
-                                        size.width
-                                    );
-                                }
-                            }
+                            tests::check_labels(win, target, size.width, lang.code)?;
                         }
                     }
                     let frame = win.render_to_image()?;

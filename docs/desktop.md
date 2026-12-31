@@ -2,7 +2,7 @@
 
 # Desktop guide
 
-This guide follows the source tree. If you downloaded a preview, use the guide that came with it for version-specific behavior.
+This guide follows the development branch. For features available in your release, use the guide included in the Windows ZIP.
 
 ## Open a world
 
@@ -214,13 +214,15 @@ In **Edit rules**, choose **Status** and use **Choose status** to pick one of 25
 
 If a filter fails, check the status bar. A misspelled field can show a suggested name. A missing or invalid comparison lists the operators that field accepts. If you enter `xPos >=` without a value, the editor shows `xPos >= 0` as an example. If two conditions run together, join them with `AND` or `OR`. Open **Details** for the original error. Suggestions leave the query unchanged.
 
-In **Edit rules** and **Edit fields**, type a translated name or a filter or command identifier in **Find field**. For example, `last up` finds `LastUpdate`, and `#Entities` finds the entity count. Click a result or use **↑** and **↓**, then **Enter**. When replacing a condition, the current field starts highlighted. **Esc** clears the search. With an empty search, **Esc** goes back. Choosing a field only changes the draft.
+In **Edit rules** and **Edit fields**, type a translated name or a filter or command identifier in **Find field**. For example, `last up` finds `LastUpdate`, and `#Entities` finds the entity count. Click a result or use **↑**, **↓**, **Page Up** or **Page Down**, then **Enter**. When replacing a condition, the current field starts highlighted. **Esc** clears the search. With an empty search, **Esc** goes back. Choosing a field only changes the draft.
+
+In **Edit rules**, choose a name for **Palette**, **Entities**, **Structures** or **StructureStarts**. Search by identifier, such as `grass block` or `minecraft:zombie_villager`, or use the translated structure name. `village` and `village_plains` are separate filter keys even though they share a map icon. For legacy blocks, search for `#35` to see wool colors or `#35:14` to insert `red_wool`. The filter matches the chosen name. To enter a custom name, type it directly in **Value**.
 
 For **Biome**, open **Choose biome** in either editor. Try `cherry grove`, `minecraft:plains` or an ID like `3`. Current names appear before older ones. An arrow points from an older name to its modern equivalent. Selecting a different name inserts it into the draft. Type a numeric ID directly in **Value** to use [version-specific names](cli.md#filters-and-selection-files), or type a custom identifier such as `mod:valley`.
 
-When replacing an existing biome, the check mark shows what you have now. If the list has no matching name, the picker highlights **Current value**. Press **Enter** to keep the exact text, including any quotes or namespace. Press **Esc** once to clear a search and return to the current value.
+When replacing a name, the check mark shows the current entry. If the list has no matching name, the picker highlights **Current value**. Press **Enter** to keep the exact text, including any quotes or namespace. Press **Esc** once to clear a search and return to the current value.
 
-In a filter, **Add biome** appends a name to the list. **Replace last** changes only the final entry. For example, starting with `plains,forest` and replacing the last biome with `cherry_grove` leaves `plains,cherry_grove`. Use **Ctrl+Z** to undo the change.
+In a filter, **Add** or **Add biome** appends a name to the list. **Replace last** changes only the final entry. For example, starting with `plains,forest` and replacing the last biome with `cherry_grove` leaves `plains,cherry_grove`. Use **Ctrl+Z** to undo the change.
 
 **Edit rules** opens a visual version of the text filter. Choose a field, comparison and value. Select a condition or group, then use **+ AND**, **+ OR** or **NOT** to build a nested expression. Selecting AND or OR lets you switch the group operator. **Use filter** updates the query text. **Run filter** also starts a scan. **Cancel** leaves the previous text intact. To start over, clear the text before opening the editor. Text-only scripts starting with `Script:` stay in the text editor. Player paths, CSV selections and custom scripts are resolved when you run the filter.
 

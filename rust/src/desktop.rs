@@ -411,7 +411,7 @@ struct Studio {
     block_frame_pending: bool,
     filter: filter_panel::Filter,
     builder: Option<rule_builder::Builder>,
-    field_search: [field_search::Search; 4],
+    field_search: [field_search::Search; field_search::Target::COUNT],
     changes: Option<field_editor::Draft>,
     field_preview: field_preview::Preview,
     placement: Option<placement_preview::Preview>,

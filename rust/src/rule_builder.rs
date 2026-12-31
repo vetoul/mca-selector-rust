@@ -18,8 +18,8 @@ mod query;
 pub(super) enum Pick {
     Replace,
     Stage,
-    Biome,
-    AddBiome,
+    Name,
+    AddName,
     And,
     Or,
 }
@@ -42,7 +42,7 @@ pub(super) enum Edit {
     Browse,
     CurrentWorld,
     Status(Choice),
-    Biome(&'static str),
+    Name(field_search::Target, &'static str),
     Compare(Op),
     Negate,
     Switch,
@@ -174,16 +174,16 @@ impl Builder {
         }
     }
 
-    fn biome_value(&self) -> Option<&str> {
+    fn name_target(&self) -> Option<field_search::Target> {
         match self.node(&self.path) {
-            Rule::Check(field, _, value) if field.name == "Biome" => Some(value),
+            Rule::Check(field, ..) => field_search::Target::names(field.name),
             _ => None,
         }
     }
 
-    pub(super) fn picked_biome(&self) -> Option<&str> {
-        if self.picker == Some(Pick::Biome) {
-            self.biome_value()?.rsplit(',').next()
+    pub(super) fn picked_name(&self) -> Option<&str> {
+        if self.picker == Some(Pick::Name) && self.name_target().is_some() {
+            self.value().rsplit(',').next()
         } else {
             None
         }
@@ -220,7 +220,7 @@ impl Builder {
                 self.path = path;
             }
             Edit::Pick(pick) => {
-                if matches!(pick, Pick::Biome | Pick::AddBiome) && self.biome_value().is_none() {
+                if matches!(pick, Pick::Name | Pick::AddName) && self.name_target().is_none() {
                     return Ok(());
                 }
                 ensure!(
@@ -238,12 +238,12 @@ impl Builder {
                 *self.value_mut() = choice.apply(current)?;
                 self.picker = None;
             }
-            Edit::Biome(name)
-                if matches!(self.picker, Some(Pick::Biome | Pick::AddBiome))
-                    && self.biome_value().is_some() =>
+            Edit::Name(target, name)
+                if matches!(self.picker, Some(Pick::Name | Pick::AddName))
+                    && self.name_target() == Some(target) =>
             {
-                let append = self.picker == Some(Pick::AddBiome);
-                field_search::biomes::replace(self.value_mut(), name, append);
+                let append = self.picker == Some(Pick::AddName);
+                target.replace(self.value_mut(), name, append);
                 self.picker = None;
             }
             Edit::Back => self.picker = None,
@@ -431,8 +431,10 @@ impl Studio {
                     Some(Pick::And | Pick::Or | Pick::Replace) => {
                         self.find_field(field_search::Target::Filter)
                     }
-                    Some(Pick::Biome | Pick::AddBiome) => {
-                        self.find_field(field_search::Target::FilterBiome)
+                    Some(Pick::Name | Pick::AddName) => {
+                        if let Some(target) = builder.name_target() {
+                            self.find_field(target);
+                        }
                     }
                     _ => {}
                 }
@@ -569,7 +571,7 @@ impl Builder {
                             .when(field.name == "Rectangle", |d| {
                                 d.child(div().flex_1()).child(label("X1;Z1;X2;Z2"))
                             })
-                            .when(field.name == "Biome", |d| {
+                            .when_some(field_search::Target::names(field.name), |d, target| {
                                 let buttons = row()
                                     .flex_wrap()
                                     .gap_1()
@@ -578,9 +580,9 @@ impl Builder {
                                         if value.contains(',') {
                                             "Replace last"
                                         } else {
-                                            "Choose biome"
+                                            target.heading()
                                         },
-                                        Edit::Pick(Pick::Biome),
+                                        Edit::Pick(Pick::Name),
                                         false,
                                     ))
                                     .when(
@@ -589,8 +591,12 @@ impl Builder {
                                         |d| {
                                             d.child(command(
                                                 cx,
-                                                "Add biome",
-                                                Edit::Pick(Pick::AddBiome),
+                                                if field.name == "Biome" {
+                                                    "Add biome"
+                                                } else {
+                                                    "Add"
+                                                },
+                                                Edit::Pick(Pick::AddName),
                                                 false,
                                             ))
                                         },
@@ -661,18 +667,14 @@ impl Builder {
                 "rule-stages",
                 Target::Filter.stages(self.status_value().unwrap_or_default(), cx),
             ),
-            (_, Some(Pick::Biome | Pick::AddBiome)) => {
+            (_, Some(pick)) => {
+                let target = match pick {
+                    Pick::Name | Pick::AddName => self.name_target(),
+                    _ => None,
+                }
+                .unwrap_or(field_search::Target::Filter);
                 return studio
-                    .field_picker(
-                        field_search::Target::FilterBiome,
-                        Action::Rules(Edit::Back),
-                        cx,
-                    )
-                    .into_any_element();
-            }
-            (_, Some(_)) => {
-                return studio
-                    .field_picker(field_search::Target::Filter, Action::Rules(Edit::Back), cx)
+                    .field_picker(target, Action::Rules(Edit::Back), cx)
                     .into_any_element();
             }
             (_, None) => ("rule-panel", self.editor(studio, cx)),

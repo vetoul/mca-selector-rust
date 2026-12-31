@@ -526,7 +526,10 @@ impl Studio {
             return;
         }
         if let Field::Find(target) = edit.field
-            && matches!(k.key.as_str(), "up" | "down" | "escape")
+            && matches!(
+                k.key.as_str(),
+                "up" | "down" | "pageup" | "pagedown" | "escape"
+            )
         {
             self.editing = Some(edit);
             cx.stop_propagation();

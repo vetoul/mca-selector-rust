@@ -41,6 +41,13 @@ static TABLE: LazyLock<Registry> = LazyLock::new(|| {
     Registry { versions, flags }
 });
 
+pub(crate) fn block_names() -> impl Iterator<Item = &'static str> {
+    TABLE
+        .flags
+        .keys()
+        .filter_map(|key| key.strip_prefix("minecraft:"))
+}
+
 /// Known in at least one version of the generated vanilla block table.
 pub(crate) fn known_block(id: &str) -> bool {
     TABLE.flags.contains_key(id)

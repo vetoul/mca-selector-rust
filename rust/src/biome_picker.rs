@@ -68,28 +68,3 @@ pub(super) fn hits(text: &str) -> Vec<Hit> {
     }
     hits
 }
-
-// Bare quoted names in a filter are literal, without the default
-// namespace. They must not be mistaken for a vanilla list entry.
-pub(in super::super) fn short(value: &str) -> &str {
-    let name = value.trim();
-    name.strip_prefix("minecraft:").unwrap_or(name)
-}
-
-pub(in super::super) fn replace(value: &mut String, name: &str, append: bool) {
-    let last = value.rsplit(',').next().unwrap_or_default();
-    if append && !last.trim().is_empty() {
-        if !value.split(',').any(|item| short(item) == name) {
-            value.push(',');
-            value.push_str(name);
-        }
-    } else {
-        let item = last.trim_start();
-        let qualified = item.starts_with("minecraft:");
-        value.truncate(value.len() - item.len());
-        if qualified {
-            value.push_str("minecraft:");
-        }
-        value.push_str(name);
-    }
-}

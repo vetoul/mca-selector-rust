@@ -172,6 +172,43 @@ fn clicking_a_filtered_row_opens_the_matching_assignment(cx: &mut TestAppContext
 }
 
 #[cfg(windows)]
+pub(super) fn check_labels(
+    win: &Window,
+    target: Target,
+    width: Pixels,
+    locale: &str,
+) -> anyhow::Result<()> {
+    for hit in target.hits("") {
+        let mut title = font("Segoe UI");
+        title.weight = FontWeight::MEDIUM;
+        let lines = label_lines(hit.label);
+        let main = lines.map(|line| (line, title.clone(), hit.label_size()));
+        let detail = hit
+            .detail(target)
+            .map(|text| (text, font("Consolas"), hit.detail_size(target)));
+        for (text, face, em) in main.chain(detail) {
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: face,
+                color: rgb(FG).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let actual = win
+                .text_system()
+                .shape_line(text.into(), em, &[run], None)
+                .width;
+            anyhow::ensure!(
+                actual <= width - px(36.),
+                "Clipped {locale} label {text} ({actual:?} in {width:?})"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
 fn compact_field_search_in_every_language() -> anyhow::Result<()> {

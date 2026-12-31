@@ -54,6 +54,10 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     out
 });
 
+pub(crate) fn block_names() -> impl Iterator<Item = &'static str> {
+    REGISTRY.blocks.keys().copied()
+}
+
 pub fn variants(id: &str) -> &'static [u16] {
     REGISTRY
         .blocks
