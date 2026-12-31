@@ -75,6 +75,8 @@ pub(super) struct Settings {
     pub hidden: std::collections::BTreeSet<String>,
     pub active: bool,
     pub overlay: Overlay,
+    // The data editor can hold an unfinished draft while the map stays visible.
+    pub applied_caption: Option<SharedString>,
     pub presets: mca_selector::overlay::Presets,
     pub preset_page: usize,
     pub selected_preset: Option<usize>,
@@ -102,6 +104,7 @@ impl Default for Settings {
             hidden: Default::default(),
             active: false,
             overlay: Overlay::preset(Metric::InhabitedTime),
+            applied_caption: None,
             presets: Default::default(),
             preset_page: 0,
             selected_preset: None,
@@ -203,6 +206,17 @@ impl Settings {
             Ok(overlay)
         }
     }
+
+    pub(super) fn set_applied_overlay(&mut self, overlay: Overlay) {
+        self.applied_caption = overlay_scale::caption(overlay.metric, &self.data);
+        self.overlay = overlay;
+    }
+
+    pub(super) fn apply_overlay(&mut self) -> anyhow::Result<()> {
+        self.set_applied_overlay(self.parsed()?);
+        Ok(())
+    }
+
     pub fn current(&self) -> Option<Overlay> {
         self.active.then(|| {
             let overlay = self.overlay.clone();
@@ -383,12 +397,17 @@ impl Studio {
                     tr("Preset updated").into()
                 } else if self.map.active {
                     let o = &self.map.overlay;
-                    format!(
+                    let mut label = format!(
                         "{}   ·   {} – {}",
                         ui_language::metric_label(o.metric),
                         o.low,
                         o.high
-                    )
+                    );
+                    if let Some(caption) = &self.map.applied_caption {
+                        label.push_str("   ·   ");
+                        label.push_str(caption);
+                    }
+                    label
                 } else {
                     tr("Terrain").into()
                 };
@@ -411,9 +430,8 @@ impl Studio {
                 };
                 return self.control(Control::Apply);
             }
-            Control::Apply => match self.map.parsed() {
-                Ok(overlay) => {
-                    self.map.overlay = overlay;
+            Control::Apply => match self.map.apply_overlay() {
+                Ok(()) => {
                     self.map.active = true;
                     self.status = "Overlay updated".into();
                 }

@@ -74,6 +74,55 @@ fn ramp(overlay: &Overlay, value: Option<i64>) -> impl IntoElement + Styled + us
     .h(px(16.))
 }
 
+// Build the preview once per successful application, never on a mouse move.
+// Bound bytes as well as graphemes because a single combining sequence can
+// be as long as the entire input field.
+pub(super) fn caption(metric: Metric, data: &str) -> Option<SharedString> {
+    use unicode_segmentation::UnicodeSegmentation;
+    if !matches!(metric, Metric::Blocks | Metric::Path) {
+        return None;
+    }
+    let mut label = String::new();
+    for (i, part) in data.trim().graphemes(true).enumerate() {
+        if i == 50 || label.len() + part.len() > 200 {
+            label.push('…');
+            break;
+        }
+        for c in part.chars() {
+            if matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                continue;
+            }
+            label.push(if c.is_control() || c.is_whitespace() {
+                ' '
+            } else {
+                c
+            });
+        }
+    }
+    (!label.is_empty()).then(|| label.into())
+}
+
+pub(super) fn applied(map: &map_controls::Settings, value: Option<i64>) -> Div {
+    let ramp = scale(&map.overlay, value);
+    let Some(caption) = &map.applied_caption else {
+        return ramp;
+    };
+    div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(rgb(ACCENT))
+                .child(caption.clone()),
+        )
+        .child(ramp)
+}
+
 pub(super) fn scale(overlay: &Overlay, value: Option<i64>) -> Div {
     let low = endpoint(overlay.metric, overlay.low);
     let high = endpoint(overlay.metric, overlay.high);
@@ -153,6 +202,96 @@ mod tests {
             assert_eq!(ramp[STEPS - 1], rgb(&o, i64::MAX));
             assert_eq!(position(&o, 0), 0.5);
         }
+    }
+
+    #[test]
+    fn caption_bounds_unicode_and_never_includes_script_data() {
+        let path = "region/複合\n値\u{202e}/\t要素";
+        assert_eq!(
+            caption(Metric::Path, path).as_deref(),
+            Some("region/複合 値/ 要素")
+        );
+        let first = "e\u{301}".repeat(50);
+        let text = format!("{first}🌲");
+        assert_eq!(
+            caption(Metric::Path, &text).unwrap().to_string(),
+            format!("{first}…")
+        );
+        let oversized = format!("region/a{}", "\u{301}".repeat(500));
+        assert_eq!(
+            caption(Metric::Path, &oversized).as_deref(),
+            Some("region/…")
+        );
+        for data in ["return 42", "private.groovy"] {
+            assert!(caption(Metric::Script, data).is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn overlay_caption_follows_equal_range_rotation_and_successful_edits(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("world");
+        mca_selector::fixture::generate(&path, 1, false).unwrap();
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut s = Studio::empty(None, win, cx);
+            s.world = Some(Arc::new(World::open(&path).unwrap()));
+            s.camera.scale = viewport::TERRAIN_SCALE / 2.;
+            s.install_metric(Metric::Blocks);
+            assert_eq!(s.map.applied_caption.as_deref(), Some("stone"));
+            for name in ["diamond_ore", "gold_ore"] {
+                s.map.data = name.into();
+                s.map.remember().unwrap();
+            }
+            s
+        });
+        for name in ["diamond_ore", "gold_ore"] {
+            cx.simulate_keystrokes("o");
+            view.read_with(cx, |s, _| {
+                assert!(!s.map.open && s.map.active);
+                assert_eq!(s.map.applied_caption.as_deref(), Some(name));
+                assert!(s.status.ends_with(name));
+            });
+        }
+        cx.run_until_parked();
+        view.update(cx, |s, cx| {
+            let scroll = s.panel_scroll(ScrollPanel::Selection);
+            scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let ramp = RAMP.get().expect("visible block count scale");
+        // Click the caption above the ramp, away from the color scale itself.
+        cx.simulate_click(
+            point(ramp.center().x, ramp.top() - px(9.)),
+            Default::default(),
+        );
+        view.update(cx, |s, _| {
+            assert!(s.map.open && s.map.section == map_controls::Section::Overlay);
+            s.map.data = "diamond_ore".into();
+            assert_eq!(s.map.applied_caption.as_deref(), Some("gold_ore"));
+            assert!(s.map.update_preset(1).is_err());
+            assert_eq!(s.map.applied_caption.as_deref(), Some("gold_ore"));
+            s.map.data = "coal_ore".into();
+            s.map.update_preset(1).unwrap();
+            assert_eq!(s.map.applied_caption.as_deref(), Some("coal_ore"));
+
+            s.install_metric(Metric::Path);
+            assert_eq!(
+                s.map.applied_caption.as_deref(),
+                Some("region/sections.size")
+            );
+            s.map.data = "poi/Sections/1/Records.size".into();
+            s.control(Control::Apply);
+            s.map.data = "region/".into();
+            s.control(Control::Apply);
+            assert!(s.error);
+            assert_eq!(
+                s.map.applied_caption.as_deref(),
+                Some("poi/Sections/1/Records.size")
+            );
+            s.install_metric(Metric::Script);
+            assert!(s.map.applied_caption.is_none());
+        });
     }
 
     #[gpui::test]

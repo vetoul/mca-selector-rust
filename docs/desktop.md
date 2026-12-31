@@ -256,6 +256,8 @@ In builds after v0.1.0, move the pointer over the map to read **Block**, **Chunk
 
 The sidebar shows the active color scale below **Terrain**. Hover over a generated chunk to see its value in the status bar and its position on the scale. Values outside the range stay at the nearest end. Click the scale to open **View → Overlay**. The scale stays outside saved screenshots and exported images.
 
+In builds after v0.1.0, the label above the scale shows the active block names or NBT path. Press **O** to cycle through the enabled presets for the current metric. The label helps distinguish presets with the same range. Click it to open the settings. Typing a new value or trying to apply an invalid one leaves the label unchanged.
+
 Choose **Hues** to set each end of the color scale from 0 to 1. In builds after v0.1.0 you can drag the upper handle for the minimum and the lower handle for the maximum, or type precise values. **Flip gradient** swaps the colors. The scale previews the change as you drag. Press **Esc** during a drag to cancel it. Choose **Apply overlay** to redraw the map.
 
 **Add preset** saves a range or block list. Pick a saved range to apply it. In builds after v0.1.0, edit the values and choose **Update preset** under the selected range to keep its position and rotation setting. Use the square on the left to include or exclude it from keyboard rotation and × to remove it. The current range stays on screen when you remove a preset. **Save view defaults** stores the list for the next session. The list holds up to 64 presets within the 64 KiB settings limit. Scripts stay out of saved settings.
@@ -429,7 +431,9 @@ Use **Ctrl+F** in a compound to find a name in that compound. Press **Enter** to
 
 Select a row and use **Ctrl+C** to copy the whole tag or **Ctrl+X** to cut it. **Delete** removes a row. Use **Ctrl+V** or **Insert** to paste into a selected compound or list. With a scalar selected, paste adds a sibling, immediately after the row for lists and arrays. With no selection, paste adds to the open container. Open an array first to paste one matching value. Use **Raw** to work with whole words in packed arrays.
 
-In builds after v0.1.0, click the current layer tab to return to its root with no row selected. Use **Copy root** (**Ctrl+C**) or **Cut root** (**Ctrl+X**) to take the whole record. Confirm the cut or press **Esc** to keep both the record and your previous clipboard.
+In builds after v0.1.0, click a layer tab or press **Ctrl+Tab** with the table focused to switch between **Terrain**, **POI** and **Entities**. **Ctrl+Shift+Tab** cycles backward. Each tab remembers the open container, scroll position, search, packed layout and a single visible selection. Switching tabs clears bulk and off-screen selections and discards unapplied name and value edits. Undo and redo take you to the layer that changed.
+
+Click the current layer tab to return to its root with no row selected. Use **Copy root** (**Ctrl+C**) or **Cut root** (**Ctrl+X**) to take the whole record. Confirm the cut or press **Esc** to keep both the record and your previous clipboard.
 
 On a tab with no record, **Paste root** (**Ctrl+V** or **Insert**) creates one from a copied root or compound. A whole record keeps its original root name. A nested compound becomes an unnamed root. Check that the tags make sense for the destination layer. The editor does no terrain, entity or POI conversion. On a tab that already has a record, pasting at the top level adds a child. **Ctrl+Z** undoes each cut or paste in one step.
 

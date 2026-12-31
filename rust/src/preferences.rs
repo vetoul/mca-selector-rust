@@ -302,7 +302,7 @@ impl Defaults {
             settings.overlay.metric != Metric::Script,
             "Scripts are session only"
         );
-        settings.overlay = settings.parsed()?;
+        settings.apply_overlay()?;
         Ok((
             settings,
             display,
@@ -847,6 +847,7 @@ mod tests {
             section: super::super::map_controls::Section::Style,
             java_keys: true,
             overlay: Overlay::preset(Metric::Blocks).with_smoothing(true),
+            applied_caption: None,
             data: "stone,dirt".into(),
             parked_script: Some("x + z".into()),
             low: "15".into(),
@@ -881,6 +882,7 @@ mod tests {
         assert_eq!(crate::language::LANGUAGES[lang].code, "ja_JP");
         let (a, b, height, grid) = Snapshot::read(&path)?.view()?.unwrap().restore()?;
         assert_eq!(a.overlay, map.parsed()?);
+        assert_eq!(a.applied_caption.as_deref(), Some("stone,dirt"));
         assert!(a.parked_script.is_none());
         assert_eq!(a.style, map.style);
         assert_eq!(a.hues, map.hues);

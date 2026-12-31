@@ -348,7 +348,7 @@ impl Studio {
                 self.scripts.map_session = Some(session);
                 self.scripts.total = None;
                 self.statistics = None;
-                self.map.overlay = overlay;
+                self.map.set_applied_overlay(overlay);
                 self.map.active = true;
                 self.status = "Overlay updated".into();
                 self.reset_tiles();

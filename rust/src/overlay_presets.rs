@@ -14,8 +14,7 @@ impl Settings {
         self.high = overlay.high.to_string();
         self.hues = hue_fields(overlay.hues());
         let script = self.take_script();
-        self.overlay = overlay;
-        if self.overlay.metric == Metric::Script {
+        if overlay.metric == Metric::Script {
             // Cycling back may reveal a partial edit. Only compile it on Apply.
             self.active = script.is_none();
             self.data = script.unwrap_or(data);
@@ -24,11 +23,13 @@ impl Settings {
             self.data = data;
             self.active = true;
         }
+        self.set_applied_overlay(overlay);
     }
 
     pub fn remember(&mut self) -> Result<()> {
         let style = self.style_only()?;
-        self.overlay = self.presets.remember(&style, &self.data)?;
+        let overlay = self.presets.remember(&style, &self.data)?;
+        self.set_applied_overlay(overlay);
         self.selected_preset = self.matching_preset();
         self.active = true;
         Ok(())
@@ -68,7 +69,8 @@ impl Settings {
     pub fn update_preset(&mut self, index: usize) -> Result<()> {
         anyhow::ensure!(self.editing_preset(index), "Choose a saved overlay");
         let style = self.style_only()?;
-        self.overlay = self.presets.replace(index, &style, &self.data)?;
+        let overlay = self.presets.replace(index, &style, &self.data)?;
+        self.set_applied_overlay(overlay);
         self.active = true;
         Ok(())
     }
@@ -130,7 +132,7 @@ mod tests {
         map.choose(1)?;
         map.data = "clay".into();
         assert_eq!(map.next_range(), Some(2));
-        map.overlay = map.parsed()?;
+        map.apply_overlay()?;
         assert_eq!(map.next_range(), Some(2));
         map.presets.toggle(2);
         assert_eq!(map.next_range(), Some(0));

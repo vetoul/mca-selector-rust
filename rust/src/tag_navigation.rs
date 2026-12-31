@@ -85,6 +85,18 @@ impl Editor {
         if self.removing_root() {
             return (k.key == "escape").then_some(Action::Tag(Tool::Close));
         }
+        if ctrl && k.key == "tab" {
+            let layers = mca_selector::region::LAYERS;
+            let current = layers.iter().position(|&name| name == self.layer)?;
+            let step = if k.modifiers.shift {
+                layers.len() - 1
+            } else {
+                1
+            };
+            return Some(Action::Tag(Tool::Layer(
+                layers[(current + step) % layers.len()],
+            )));
+        }
         if !self.doc.has_root(self.layer)
             && k.key != "escape"
             && !(ctrl && matches!(k.key.as_str(), "z" | "y" | "s"))

@@ -20,6 +20,11 @@ use packed::{bit_count, packed_scope, packed_value, packing};
 mod drag;
 #[path = "tag_scroll.rs"]
 mod scroll;
+#[cfg(test)]
+#[path = "tag_tabs_tests.rs"]
+mod tab_tests;
+#[path = "tag_tabs.rs"]
+mod tabs;
 pub(super) const SNBT_EXAMPLES: [(&str, &str); 5] = [
     ("String", r#""abc""#),
     ("Byte", "1b"),
@@ -206,9 +211,7 @@ impl Default for Inputs {
 struct Snapshot {
     doc: tags::Checkpoint,
     layer: &'static str,
-    path: Vec<String>,
-    packing: Option<Packing>,
-    first: usize,
+    position: tabs::Position,
 }
 
 /// Snapshots before the cursor are undo targets. Those at and after
@@ -229,20 +232,13 @@ impl History {
         self.revise_and_trim();
     }
 
-    fn step(&mut self, current: Snapshot, forward: bool, doc: &mut Document) -> Result<Snapshot> {
-        let index = if forward {
+    fn target(&self, forward: bool) -> Result<usize> {
+        if forward {
             ensure!(self.cursor < self.entries.len(), "No tag changes to redo");
-            self.cursor
+            Ok(self.cursor)
         } else {
-            self.cursor
-                .checked_sub(1)
-                .context("No tag changes to undo")?
-        };
-        doc.restore(&self.entries[index].doc)?;
-        let next = std::mem::replace(&mut self.entries[index], current);
-        self.cursor = index + usize::from(forward);
-        self.revise_and_trim();
-        Ok(next)
+            self.cursor.checked_sub(1).context("No tag changes to undo")
+        }
     }
 
     fn revise_and_trim(&mut self) {
@@ -284,6 +280,7 @@ pub(super) struct Editor {
     layer: &'static str,
     path: Vec<String>,
     view: scroll::Table,
+    inactive: HashMap<&'static str, tabs::Tab>,
     selected: Option<String>,
     snbt: bool,
     marked: array::Rows,
@@ -299,6 +296,7 @@ impl Editor {
             layer,
             path: vec![],
             view: Default::default(),
+            inactive: HashMap::new(),
             selected: None,
             snbt: false,
             marked: Default::default(),
@@ -312,9 +310,11 @@ impl Editor {
         Snapshot {
             doc: self.doc.checkpoint(),
             layer: self.layer,
-            path: self.path.clone(),
-            packing: self.packing,
-            first: self.view.first,
+            position: tabs::Position {
+                path: self.path.clone(),
+                packing: self.packing,
+                first: self.view.first,
+            },
         }
     }
 
@@ -432,20 +432,19 @@ impl Editor {
         }
         if !matches!(
             tool,
-            Tool::Copy | Tool::CopyRoot | Tool::Row(_) | Tool::Mark(..) | Tool::Page(_)
+            Tool::Copy
+                | Tool::CopyRoot
+                | Tool::Row(_)
+                | Tool::Mark(..)
+                | Tool::Page(_)
+                | Tool::Layer(_)
+                | Tool::Undo
+                | Tool::Redo
         ) {
             self.view.invalidate();
         }
         match tool {
-            Tool::Layer(layer) => {
-                ensure!(
-                    mca_selector::region::LAYERS.contains(&layer),
-                    "unknown layer"
-                );
-                self.layer = layer;
-                self.path.clear();
-                self.reset();
-            }
+            Tool::Layer(layer) => return self.switch_tab(layer, input),
             Tool::CopyRoot => {
                 ensure!(self.root_selected(), "Select the root first");
                 self.clipboard = Some(self.doc.copy_root(self.layer)?);
@@ -643,26 +642,7 @@ impl Editor {
                 jump.clear();
                 return self.apply(Tool::Row(row), input);
             }
-            Tool::Undo | Tool::Redo => {
-                let current = self.snapshot();
-                let previous =
-                    self.history
-                        .step(current, matches!(tool, Tool::Redo), &mut self.doc)?;
-                self.path = previous.path;
-                self.layer = previous.layer;
-                self.packing = previous.packing;
-                let count = self
-                    .doc
-                    .get(self.layer, &self.path)
-                    .map_or(0, |v| self.count(&v));
-                self.view
-                    .reset(previous.first.min(count.saturating_sub(self.view.capacity)));
-                self.marked.clear();
-                if let Some(layout) = self.packing {
-                    *bits = layout.bits().to_string();
-                }
-                self.selected = None;
-            }
+            Tool::Undo | Tool::Redo => return self.restore_edit(matches!(tool, Tool::Redo), input),
             _ => {
                 if !matches!(tool, Tool::Set) {
                     self.require_raw()?;

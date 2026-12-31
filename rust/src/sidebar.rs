@@ -216,7 +216,7 @@ impl Studio {
             )
             .when(self.map.active, |panel| {
                 panel.child(
-                    overlay_scale::scale(&self.map.overlay, overlay_sample)
+                    overlay_scale::applied(&self.map, overlay_sample)
                         .id("overlay-scale")
                         .rounded(px(4.))
                         .cursor_pointer()
