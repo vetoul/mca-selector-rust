@@ -1121,7 +1121,7 @@ impl Studio {
         self.dispatch(action, win, cx);
     }
     fn dispatch(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
-        if self.stale_field_action(action) {
+        if self.stale_field_action(action) || self.stale_overlay_action(action) {
             return;
         }
         // A button from the last painted frame may outlive the selection.

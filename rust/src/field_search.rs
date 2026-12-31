@@ -1,6 +1,7 @@
-//! Shared searchable lists for filters and staged changes. Dispatch the
+//! Shared searchable lists for filters, staged changes and map overlays. Dispatch the
 //! original field index or registry name even when results are reordered.
 use super::*;
+use mca_selector::overlay::Metric;
 use mca_selector::{changes::fields::FIELDS as CHANGES, query::syntax::FIELDS as FILTERS};
 
 #[path = "biome_picker.rs"]
@@ -21,6 +22,10 @@ mod name_tests;
 mod change_tests;
 
 #[cfg(test)]
+#[path = "overlay_picker_tests.rs"]
+mod overlay_tests;
+
+#[cfg(test)]
 #[path = "field_search_tests.rs"]
 mod tests;
 
@@ -36,10 +41,20 @@ pub(super) enum Target {
     ChangeStructure,
     BlockSource,
     BlockDestination,
+    OverlayMetric,
+    OverlayBlock,
+    OverlayAdd,
 }
 
 impl Target {
-    pub(super) const COUNT: usize = Self::BlockDestination as usize + 1;
+    pub(super) const COUNT: usize = Self::OverlayAdd as usize + 1;
+
+    pub(super) fn overlay(self) -> bool {
+        matches!(
+            self,
+            Self::OverlayMetric | Self::OverlayBlock | Self::OverlayAdd
+        )
+    }
 
     pub(super) fn names(field: &str) -> Option<Self> {
         match field {
@@ -55,7 +70,8 @@ impl Target {
         match self {
             Self::Filter | Self::Change => "Find field",
             Self::FilterBiome | Self::ChangeBiome => "Choose biome",
-            Self::FilterBlock => "Choose block",
+            Self::FilterBlock | Self::OverlayBlock | Self::OverlayAdd => "Choose block",
+            Self::OverlayMetric => "Choose overlay",
             Self::FilterEntity => "Choose entity",
             Self::FilterStructure | Self::ChangeStructure => "Choose structure",
             Self::BlockSource => "Block to replace",
@@ -70,7 +86,11 @@ impl Target {
     fn block(self) -> bool {
         matches!(
             self,
-            Self::FilterBlock | Self::BlockSource | Self::BlockDestination
+            Self::FilterBlock
+                | Self::BlockSource
+                | Self::BlockDestination
+                | Self::OverlayBlock
+                | Self::OverlayAdd
         )
     }
 
@@ -80,10 +100,18 @@ impl Target {
 
     fn hits(self, text: &str) -> Vec<Hit> {
         match self {
-            Self::Filter => matching(FILTERS.iter().map(|field| field.name), text),
-            Self::Change => matching(CHANGES.iter().map(|field| field.name), text),
+            Self::Filter => matching(FILTERS.iter().map(|f| (f.name, title(f.name))), text),
+            Self::Change => matching(CHANGES.iter().map(|f| (f.name, title(f.name))), text),
+            Self::OverlayMetric => matching(
+                Metric::ALL
+                    .into_iter()
+                    .map(|m| (m.name(), ui_language::metric_label(m))),
+                text,
+            ),
             Self::FilterBiome | Self::ChangeBiome => biomes::hits(text),
-            Self::BlockSource | Self::BlockDestination => names::hits(Self::FilterBlock, text),
+            Self::BlockSource | Self::BlockDestination | Self::OverlayBlock | Self::OverlayAdd => {
+                names::hits(Self::FilterBlock, text)
+            }
             Self::ChangeStructure => names::hits(Self::FilterStructure, text),
             Self::FilterBlock | Self::FilterEntity | Self::FilterStructure => {
                 names::hits(self, text)
@@ -103,6 +131,13 @@ impl Target {
             ) if !hit.active => Action::Rules(rule_builder::Edit::Name(self, hit.id)),
             (Self::ChangeBiome, Entry::Match(hit)) if !hit.active => {
                 Action::Fields(field_editor::Edit::Biome(hit.id))
+            }
+            (Self::OverlayMetric | Self::OverlayBlock | Self::OverlayAdd, _) => {
+                let choice = match entry {
+                    Entry::Match(hit) if !hit.active => Some(hit.id),
+                    _ => None,
+                };
+                Action::Map(Control::PickOverlay(self, choice))
             }
             (Self::BlockSource | Self::BlockDestination | Self::ChangeStructure, _) => {
                 let name = match entry {
@@ -220,13 +255,12 @@ impl Hit {
     }
 }
 
-fn matching(names: impl Iterator<Item = &'static str>, text: &str) -> Vec<Hit> {
+fn matching(names: impl Iterator<Item = (&'static str, &'static str)>, text: &str) -> Vec<Hit> {
     let needle = normalized(text);
     let mut hits = Vec::with_capacity(names.size_hint().0);
     let mut exact_id = None;
     let mut exact_label = None;
-    for (index, id) in names.enumerate() {
-        let label = title(id);
+    for (index, (id, label)) in names.enumerate() {
         let hit = Hit {
             index,
             id,
@@ -343,7 +377,9 @@ impl Studio {
                 .builder
                 .as_ref()
                 .and_then(rule_builder::Builder::picked_name),
-            Target::Filter | Target::Change => None,
+            Target::OverlayMetric => Some(self.map.overlay.metric.name()),
+            Target::OverlayBlock => self.map.data.rsplit(',').next(),
+            Target::Filter | Target::Change | Target::OverlayAdd => None,
             _ => self
                 .changes
                 .as_ref()
@@ -416,6 +452,7 @@ impl Studio {
                     let Some(draft) = &self.changes else { return };
                     Action::Fields(draft.escape())
                 }
+                _ if target.overlay() => Action::Map(Control::PickOverlay(target, None)),
                 _ => Action::Rules(rule_builder::Edit::Back),
             };
             self.act(back, win, cx);
@@ -439,6 +476,9 @@ impl Studio {
             Target::ChangeStructure => "change-structure-picker",
             Target::BlockSource => "block-source-picker",
             Target::BlockDestination => "block-target-picker",
+            Target::OverlayMetric => "overlay-metric-picker",
+            Target::OverlayBlock => "overlay-block-picker",
+            Target::OverlayAdd => "overlay-add-picker",
         };
         let cancel = matches!(back, Action::Fields(field_editor::Edit::Cancel));
         let panel = div()
@@ -467,6 +507,7 @@ impl Studio {
             .when_some(
                 self.changes
                     .as_ref()
+                    .filter(|_| target == Target::BlockDestination)
                     .and_then(field_editor::Draft::replacement_source),
                 |d, source| {
                     d.child(

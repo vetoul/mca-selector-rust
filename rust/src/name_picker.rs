@@ -155,8 +155,14 @@ impl Target {
             // Registered old spellings like Village have lowercase identities.
             return Some(mca_selector::structures::canonical_id(path));
         }
-        path.strip_prefix("minecraft:")
-            .or_else(|| (literal.is_none() || self == Self::BlockDestination).then_some(path))
+        path.strip_prefix("minecraft:").or_else(|| {
+            (literal.is_none()
+                || matches!(
+                    self,
+                    Self::BlockDestination | Self::OverlayBlock | Self::OverlayAdd
+                ))
+            .then_some(path)
+        })
     }
 
     pub(in super::super) fn replacement(
@@ -167,6 +173,18 @@ impl Target {
     ) -> Option<(std::ops::Range<usize>, String)> {
         let last = value.rsplit(',').next().unwrap_or_default();
         let end = value.len();
+        if self == Self::OverlayBlock {
+            // The overlay parser accepts quotes around vanilla names. Keep
+            // the user's spelling of the namespace and surrounding spaces.
+            let item = last.trim();
+            let raw = item
+                .strip_prefix('\'')
+                .and_then(|v| v.strip_suffix('\''))
+                .unwrap_or(item);
+            let path = raw.strip_prefix("minecraft:").unwrap_or(raw);
+            let span = value.substr_range(path).expect("last block is a substring");
+            return Some((span.into(), name.into()));
+        }
         if append && !last.trim().is_empty() {
             if value
                 .split(',')

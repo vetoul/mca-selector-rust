@@ -21,6 +21,8 @@ pub(super) enum Control {
     ResetZoom,
     ResetView,
     Cycle,
+    FindOverlay(field_search::Target),
+    PickOverlay(field_search::Target, Option<&'static str>),
     Apply,
     Smooth,
     Hues,
@@ -255,7 +257,12 @@ impl Studio {
     }
 
     pub(super) fn control(&mut self, control: Control) {
-        self.error = false;
+        if !matches!(
+            control,
+            Control::FindOverlay(_) | Control::PickOverlay(_, None)
+        ) {
+            self.error = false;
+        }
         match control {
             Control::Section(section) => {
                 self.section(section);
@@ -318,17 +325,16 @@ impl Studio {
                 }
                 self.status = "Overlay updated".into();
             }
-            Control::Cycle => {
-                let overlay = Overlay::preset(self.map.overlay.metric.next())
-                    .with_smoothing(self.map.overlay.smooth);
-                let data = overlay.metric.default_data().unwrap_or_default().into();
-                self.status = format!(
-                    "{}   ·   {}",
-                    tr("Overlay"),
-                    ui_language::metric_label(overlay.metric)
-                );
-                self.map.install(overlay, data);
+            Control::FindOverlay(target) => return self.find_field(target),
+            Control::PickOverlay(_, None) => return,
+            Control::PickOverlay(field_search::Target::OverlayMetric, Some(id)) => {
+                let Ok(metric) = Metric::parse(id) else {
+                    return;
+                };
+                self.install_metric(metric);
             }
+            Control::PickOverlay(target, Some(id)) => return self.pick_overlay_block(target, id),
+            Control::Cycle => self.install_metric(self.map.overlay.metric.next()),
             Control::Page(page) => {
                 self.map.preset_page = page;
                 return;
@@ -576,6 +582,9 @@ impl Studio {
         overlay_sample: Option<i64>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        if let Some(target) = self.overlay_search() {
+            return self.field_picker(target, Action::Map(Control::PickOverlay(target, None)), cx);
+        }
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let hint = |s: &'static str| div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr(s));
         // Keep asynchronously changing marker counts at the bottom of their
@@ -650,17 +659,7 @@ impl Studio {
                     .when(self.map.banners, |p| p.child(hint("Zoom in and hover over a banner to see its name and block coordinates.")))
                     .child(self.structure_controls(counts, cx)),
             Section::Overlay => content.child(label("CHUNK OVERLAY").id("overlay-top").anchor_scroll(self.jump_anchor.clone()))
-                    .child(
-                        row()
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(ui_language::metric_label(self.map.overlay.metric)),
-                            )
-                            .child(div().flex_1())
-                            .child(button(cx, "Next", Action::Map(Control::Cycle), false)),
-                    )
+                    .child(self.overlay_metric_control(cx))
                     .child(hint(
                         "Set the gradient endpoints. Hover over a chunk to read its value.",
                     ))
@@ -677,6 +676,7 @@ impl Studio {
                                 "NBT PATH"
                             }))
                             .child(self.entry(cx, Field::OverlayData))
+                            .when(blocks, |p| p.child(self.overlay_block_controls(cx)))
                             .when(script, |p| p.child(self.script_controls(cx, ScriptTarget::Overlay)))
                             .child(hint(if blocks {
                                 "Separate block IDs with commas."

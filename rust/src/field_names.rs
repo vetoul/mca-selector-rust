@@ -112,7 +112,7 @@ impl Studio {
         };
         draft.page = Page::Editor;
         if let Some((range, text)) = change {
-            self.insert_assignment(range, &text)?;
+            self.insert_choice(Field::ChangeValue, range, &text)?;
         }
         Ok(())
     }

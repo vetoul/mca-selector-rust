@@ -198,26 +198,26 @@ impl Studio {
 
     // Use the normal text buffer so the whole picker choice is one undo
     // step and Escape can restore the exact draft from before the choice.
-    pub(super) fn insert_assignment(
+    pub(super) fn insert_choice(
         &mut self,
+        field: Field,
         span: std::ops::Range<usize>,
         input: &str,
     ) -> anyhow::Result<()> {
-        self.edit(Field::ChangeValue);
-        self.highlight_assignment(span);
-        if let (Some(edit), Some(draft)) = (&mut self.editing, &mut self.changes)
-            && edit.field == Field::ChangeValue
-        {
-            edit.buffer
-                .insert(draft.value_mut(), None, input, true, false, None)
-                .map_err(|max| {
-                    anyhow::anyhow!(
-                        tr("Input exceeds {max} characters")
-                            .replace("{max}", &formatted(max as u64))
-                    )
-                })?;
-        }
-        Ok(())
+        self.edit(field);
+        let Some(mut edit) = self.editing.take_if(|edit| edit.field == field) else {
+            return Ok(());
+        };
+        edit.buffer.caret = Caret::select(span);
+        let result = edit
+            .buffer
+            .insert(self.text(field), None, input, true, false, None);
+        self.editing = Some(edit);
+        result.map_err(|max| {
+            anyhow::anyhow!(
+                tr("Input exceeds {max} characters").replace("{max}", &formatted(max as u64))
+            )
+        })
     }
 
     fn script_target(&self, field: Field) -> Option<ScriptTarget> {
@@ -462,10 +462,11 @@ impl Studio {
     fn submit(&mut self, mut edit: Editing, shift: bool, win: &mut Window, cx: &mut Context<Self>) {
         match edit.field {
             Field::Find(target) => {
+                // Keep the active search visible to the same stale-click
+                // checks used by a mouse selection. Dispatch ends the edit.
+                self.editing = Some(edit);
                 if let Some(action) = self.field_search[target as usize].selected(target) {
                     self.act(action, win, cx);
-                } else {
-                    self.editing = Some(edit);
                 }
             }
             Field::Height => {

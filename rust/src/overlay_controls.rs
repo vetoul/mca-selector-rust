@@ -1,9 +1,133 @@
 //! Editing and cycling custom overlays in the view panel.
 use super::*;
-use mca_selector::overlay::Metric;
+use field_search::Target;
+use mca_selector::overlay::{Metric, Overlay};
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static METRIC_BUTTON: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+}
 
 const PAGE: usize = 4;
 impl Studio {
+    // The lookup belongs to its text input. Closing the view, clicking a
+    // different panel or switching worlds cannot leave a hidden picker open.
+    pub(super) fn overlay_search(&self) -> Option<Target> {
+        match self.editing.as_ref()?.field {
+            Field::Find(target) if target.overlay() => Some(target),
+            _ => None,
+        }
+    }
+
+    pub(super) fn stale_overlay_action(&self, action: Action) -> bool {
+        let current = self.overlay_search();
+        let visible = self.map.open
+            && self.map.section == map_controls::Section::Overlay
+            && self.sidebar == Sidebar::Main
+            && self.world.is_some();
+        let allowed = |t| match t {
+            Target::OverlayMetric => true,
+            Target::OverlayBlock | Target::OverlayAdd => self.map.overlay.metric == Metric::Blocks,
+            _ => false,
+        };
+        match action {
+            Action::Map(Control::FindOverlay(target)) => {
+                !visible || current.is_some() || !allowed(target)
+            }
+            Action::Map(Control::PickOverlay(target, _)) => {
+                !visible || current != Some(target) || !allowed(target)
+            }
+            Action::Edit(Field::Find(target)) if target.overlay() => current != Some(target),
+            Action::Map(Control::Panel | Control::Section(_)) => false,
+            Action::Map(_)
+            | Action::Edit(Field::OverlayData | Field::Low | Field::High | Field::Hue(_)) => {
+                current.is_some()
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn install_metric(&mut self, metric: Metric) {
+        let overlay = Overlay::preset(metric).with_smoothing(self.map.overlay.smooth);
+        let data = metric.default_data().unwrap_or_default().into();
+        self.status = format!(
+            "{}   ·   {}",
+            tr("Overlay"),
+            ui_language::metric_label(metric)
+        );
+        self.map.install(overlay, data);
+    }
+
+    pub(super) fn pick_overlay_block(&mut self, target: Target, name: &str) {
+        let append = target == Target::OverlayAdd;
+        if let Some((span, text)) = target.replacement(&self.map.data, name, append)
+            && let Err(error) = self.insert_choice(Field::OverlayData, span, &text)
+        {
+            self.view_error(error);
+        }
+    }
+
+    pub(super) fn overlay_metric_control(&self, cx: &mut Context<Self>) -> Div {
+        let picker = Action::Map(Control::FindOverlay(Target::OverlayMetric));
+        let control = row()
+            .child(
+                row()
+                    .id("overlay-metric")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(32.))
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(EDGE))
+                    .bg(rgb(BASE))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0x273443)))
+                    .on_click(cx.listener(move |s, _, win, cx| s.act(picker, win, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(13.))
+                            .child(ui_language::metric_label(self.map.overlay.metric)),
+                    )
+                    .child(div().text_color(rgb(ACCENT)).child("▾")),
+            )
+            .child(button(cx, "Next", Action::Map(Control::Cycle), false));
+        #[cfg(test)]
+        let control = control.on_children_prepainted(|buttons, _, _| {
+            METRIC_BUTTON.set(buttons.first().copied());
+        });
+        control
+    }
+
+    pub(super) fn overlay_block_controls(&self, cx: &mut Context<Self>) -> Div {
+        let data = self.map.data.trim_end();
+        let label = if data.contains(',') && !data.ends_with(',') {
+            "Replace last"
+        } else {
+            "Choose block"
+        };
+        row()
+            .flex_wrap()
+            .child(button(
+                cx,
+                label,
+                Action::Map(Control::FindOverlay(Target::OverlayBlock)),
+                false,
+            ))
+            .when(!data.is_empty() && !data.ends_with(','), |row| {
+                row.child(button(
+                    cx,
+                    "Add",
+                    Action::Map(Control::FindOverlay(Target::OverlayAdd)),
+                    false,
+                ))
+            })
+    }
+
     pub(super) fn hue_panel(&self, cx: &mut Context<Self>) -> Div {
         let enabled = self.map.hues.is_some();
         div()
