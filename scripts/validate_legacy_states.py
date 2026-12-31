@@ -140,7 +140,8 @@ def additions(checkout, mapping):
                 baseline.add((name, int(block) * 16 + int(value)))
     # Compare against the registry also for corrections to existing rows.
     # Remove stale variants that could select and replace the wrong block.
-    obsolete = {("smooth_sandstone", 24 * 16 + 2),
+    obsolete = {("infested_chiseled:stone_bricks", 97 * 16 + 5),
+                ("smooth_sandstone", 24 * 16 + 2),
                 ("smooth_red_sandstone", 179 * 16 + 1),
                 ("chiseled_red_sandstone", 179 * 16 + 2)}
     for name, state in baseline:
@@ -154,7 +155,7 @@ def additions(checkout, mapping):
             obsolete.add((name, state))
     obsolete.update(("wall_sign", 68 * 16 + meta) for meta in range(16)
                     if f"68:{meta}" not in registry)
-    assert len(obsolete) == 134
+    assert len(obsolete) == 135
     assert obsolete <= baseline
     baseline -= obsolete
     aliases = {"bed": "red_bed", "dirt_path": "grass_path", "short_grass": "grass",

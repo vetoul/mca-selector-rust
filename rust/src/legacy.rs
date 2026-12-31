@@ -1277,6 +1277,7 @@ mod tests {
         {
             if let Some(block) = row.strip_prefix("B ") {
                 let name = block.split_whitespace().next().unwrap();
+                assert!(!name.contains(':'), "namespaced numeric alias {name}");
                 assert!(seen.insert(name), "duplicate block name {name}");
                 assert!(!variants(name).is_empty());
                 assert_eq!(variants(name), variants(&format!("minecraft:{name}")));

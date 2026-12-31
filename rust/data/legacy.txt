@@ -188,7 +188,6 @@ B hay_block 2720 2724 2728
 B heavy_weighted_pressure_plate 2368 2369 2370 2371 2372 2373 2374 2375 2376 2377 2378 2379 2380 2381 2382 2383
 B hopper 2464 2465 2466 2467 2468 2469 2472 2474 2475 2476 2477
 B ice 1264
-B infested_chiseled:stone_bricks 1557
 B infested_chiseled_stone_bricks 1557
 B infested_cobblestone 1553
 B infested_cracked_stone_bricks 1556

@@ -127,7 +127,6 @@ def legacy_states(blocks):
         "redstone_wire": "redstone_dust", "spawner": "mob_spawner",
         "lit_furnace": "furnace_on", "standing_sign": "sign",
         "oak_sign": "sign", "oak_wall_sign": "wall_sign",
-        "infested_chiseled_stone_bricks": "infested_chiseled:stone_bricks",
         "dirt_path": "grass_path", "short_grass": "grass",
     }.items():
         blocks.setdefault(new, list(blocks[old]))
@@ -148,6 +147,12 @@ def generate(source):
         if not 0 <= int(block) < 256 or min(values) < 0 or max(values) > 15:
             raise ValueError(row)
         for name in names.split(","):
+            # Java 2.9 has a colon in the path for 97:5. Keeping it as an
+            # alias would give a custom namespace a vanilla numeric state.
+            if name == "infested_chiseled:stone_bricks":
+                name = "infested_chiseled_stone_bricks"
+            if ":" in name:
+                raise ValueError(f"Expected an unqualified block path in {row}")
             blocks.setdefault(name, []).extend(int(block) * 16 + value for value in values)
     legacy_states(blocks)
     biomes = json.loads((mappings / "registry/biome_name_to_id.json").read_text(encoding="utf8"))

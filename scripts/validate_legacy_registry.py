@@ -366,7 +366,7 @@ def check_aliases(exe, mapping, table):
                 groups.setdefault(key, []).append(name)
     aliases = [(min(states) // 16, list(permutations(names, 2)))
                for states, names in groups.items() if len(names) > 1]
-    assert len(aliases) == len({block for block, _ in aliases}) == 42
+    assert len(aliases) == len({block for block, _ in aliases}) == 41
     count = 0
     for step in range(max(len(pairs) for _, pairs in aliases)):
         cases = [(block, pairs[step]) for block, pairs in aliases if step < len(pairs)]
@@ -386,6 +386,7 @@ def check_aliases(exe, mapping, table):
                 assert src.read_bytes() == original
                 assert (out / REGION).read_bytes() == original, rules
                 count += len(batch)
+    assert count == 86
     print(f"Verified {count} alias directions on {count * 16} numeric states and as many Add controls")
 
 
@@ -698,9 +699,10 @@ def check_original(exe, mapping, blocks, client, classpath, explicit):
         for row in data.read_text(encoding="utf8").splitlines():
             if row.startswith("B "):
                 _, name, first, *_ = row.split()
+                assert ":" not in name, ("namespaced numeric alias", name)
                 assert int(first) in mapping, (name, "reserved target", first)
                 targets.append((name, int(first)))
-    assert len(targets) == len(dict(targets)) == 545
+    assert len(targets) == len(dict(targets)) == 544
     check_placements(exe, targets)
     with TemporaryDirectory() as tmp:
         world = Path(tmp) / "input"

@@ -305,6 +305,7 @@ Patterns match the entire original ID in a named palette. Start with `minecraft:
 
 * Valid resource IDs stay literal, including dots. Use `.*` to match any sequence of characters.
 * Exact sources take priority. If two patterns still match one palette ID, the edit stops. Replacements never trigger another rule.
+* In v0.1.0, avoid `infested_chiseled:stone_bricks` on pre-1.13 worlds. A typo in the mapping lets that custom ID count or replace vanilla blocks with ID 97 and metadata 5. Use `minecraft:infested_chiseled_stone_bricks` for the vanilla block. Builds after v0.1.0 keep the two names separate.
 * Use exact names for pre-1.13 numeric blocks. A pattern can replace stored air. Only an explicit `air` source can fill missing sections.
 
 ### Structure block modes

@@ -75,6 +75,65 @@ fn modern_and_historical_names_share_counts_without_double_counting() -> Result<
 }
 
 #[test]
+fn custom_namespace_in_an_old_mapping_never_aliases_vanilla_blocks() -> Result<()> {
+    use mca_selector::changes::NumericBlockError;
+
+    const CUSTOM: &str = "infested_chiseled:stone_bricks";
+    const VANILLA: &str = "minecraft:infested_chiseled_stone_bricks";
+    let count = |dir: &Path, name: &str| -> Result<i64> {
+        Ok(Overlay::preset(Metric::Blocks)
+            .with_data(name)?
+            .read(dir, Region(-1, 0))?[31])
+    };
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("numeric");
+    let mut ids = vec![1i8; 4096];
+    ids[..2].fill(97);
+    let mut data = vec![0i8; 2048];
+    data[0] = 0x45; // Chiseled and cracked infested bricks share a byte.
+    let old = nbt!({"DataVersion":1343,"Level":{"Sections":[
+        {"Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data)}]}});
+    store(&src, "region", old.clone())?;
+    let world = World::open(&src)?;
+    for (name, expected) in [(CUSTOM, 0), (VANILLA, 1)] {
+        let query = Query::parse(&format!("Palette contains {name}"))?;
+        assert_eq!(
+            world.count_selected(&query.run(&world, None)?),
+            u64::from(expected != 0)
+        );
+        assert_eq!(count(&src, name)?, expected);
+    }
+
+    let rule = format!("ReplaceBlocks={CUSTOM}=stone");
+    let skipped = tmp.path().join("skipped");
+    edit(&src, &skipped, &rule)?;
+    assert_eq!(read(&skipped, "region")?, old);
+    let rejected = tmp.path().join("rejected");
+    let err = edit(&src, &rejected, &format!("ReplaceBlocks=stone={CUSTOM}")).unwrap_err();
+    assert!(matches!(err.downcast_ref(), Some(NumericBlockError::UnknownId(id)) if id == CUSTOM));
+    assert!(!rejected.exists());
+    let replaced = tmp.path().join("replaced");
+    edit(&src, &replaced, &format!("ReplaceBlocks={VANILLA}=stone"))?;
+    assert_eq!(count(&replaced, "stone")?, 4095);
+    assert_eq!(count(&replaced, "infested_cracked_stone_bricks")?, 1);
+    assert_eq!(read(&src, "region")?, old);
+
+    let named = tmp.path().join("named");
+    let dst = tmp.path().join("edited");
+    let section = |y: i8, id: &str| nbt!({"Y":y,"block_states":{"palette":[{"Name":id}]}});
+    store(
+        &named,
+        "region",
+        nbt!({"DataVersion":3465,"yPos":-4,"sections":[section(0,CUSTOM),section(1,VANILLA)]}),
+    )?;
+    assert_eq!(count(&named, CUSTOM)?, 4096);
+    edit(&named, &dst, &rule)?;
+    assert_eq!(count(&dst, "stone")?, 4096);
+    assert_eq!(count(&dst, VANILLA)?, 4096);
+    Ok(())
+}
+
+#[test]
 fn unknown_opacity_aborts_an_alias_edit_before_publishing() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let src = tmp.path().join("world");
