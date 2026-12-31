@@ -7,6 +7,12 @@ use std::time::{Duration, Instant};
 
 #[test]
 #[ignore = "Requires a large generated terrain fixture and a Windows GPU"]
+fn fit_activity_overview() -> Result<()> {
+    measure(Exercise::Overview)
+}
+
+#[test]
+#[ignore = "Requires a large generated terrain fixture and a Windows GPU"]
 fn zoom_during_activity() -> Result<()> {
     measure(Exercise::Zoom {
         check_frames: false,
@@ -95,6 +101,7 @@ enum Search {
 }
 
 enum Exercise {
+    Overview,
     Search(Search),
     Zoom { check_frames: bool },
     Pan,
@@ -111,7 +118,7 @@ fn measure(exercise: Exercise) -> Result<()> {
             matches!(world.regions.len(), 144 | 4096),
             "Use a 12 or 64 region side fixture"
         );
-    } else if !matches!(exercise, Exercise::Zoom { .. }) {
+    } else if !matches!(exercise, Exercise::Zoom { .. } | Exercise::Overview) {
         ensure!(world.regions.len() == 144, "Use a 12 × 12 region fixture");
     } else {
         ensure!(
@@ -170,6 +177,7 @@ fn measure(exercise: Exercise) -> Result<()> {
                     Exercise::Search(search) => {
                         return filter_searches(cx, handle, world, &changes, search).await;
                     }
+                    Exercise::Overview => return fit_overview(cx, handle, world, &changes).await,
                     Exercise::Pan => return pan_views(cx, handle, world, &changes).await,
                     Exercise::Gestures => return gesture_views(cx, handle, world, &changes).await,
                     Exercise::Range(metric) => return change_ranges(cx, handle, world, &changes, metric).await,
@@ -196,8 +204,8 @@ fn measure(exercise: Exercise) -> Result<()> {
                         studio.read(cx).pending.len()
                     })?;
                     ensure!(
-                        queued == 16 * rayon::current_num_threads().min(3),
-                        "Expected a distant terrain batch, got {queued}"
+                        queued == rayon::current_num_threads().min(3),
+                        "Expected one initial overlay tile per worker, got {queued}"
                     );
                     cx.background_executor()
                         .timer(Duration::from_millis(20))
@@ -275,6 +283,69 @@ fn measure(exercise: Exercise) -> Result<()> {
         .detach();
     });
     rx.recv()?
+}
+
+// Measure the first drawn activity tile separately from the complete map.
+// Read back the final image outside both timed intervals.
+async fn fit_overview(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    world: Arc<World>,
+    changes: &async_channel::Receiver<()>,
+) -> Result<()> {
+    let expected = world.regions.len();
+    let start = cx.update_window(handle, |root, win, cx| {
+        let studio = root.downcast::<Studio>().unwrap();
+        win.draw(cx).clear(cx);
+        studio.update(cx, |s, cx| {
+            s.accept_index(world);
+            let start = Instant::now();
+            s.act(Action::Fit, win, cx);
+            s.act(Action::Heat(true), win, cx);
+            start
+        })
+    })?;
+    let mut first = None;
+    let elapsed = loop {
+        let (ready, pending, batches, failed) = cx.update_window(handle, |root, win, cx| {
+            win.draw(cx).clear(cx);
+            let studio = root.downcast::<Studio>().unwrap();
+            let s = studio.read(cx);
+            (s.ready_tiles, s.pending.len(), s.batches, s.failed.len())
+        })?;
+        ensure!(
+            failed == 0 && ready <= expected,
+            "Unexpected overview tiles"
+        );
+        if ready > 0 {
+            first.get_or_insert_with(|| start.elapsed());
+        }
+        if pending == 0 {
+            ensure!(
+                ready == expected && batches == 0,
+                "Incomplete overview ({ready}/{expected})"
+            );
+            break start.elapsed();
+        }
+        ensure!(changes.recv().await.is_ok(), "Overview did not settle");
+    };
+    let hash = cx.update_window(handle, |root, win, cx| -> Result<u32> {
+        let studio = root.downcast::<Studio>().unwrap();
+        let s = studio.read(cx);
+        ensure!(s.map.active && s.images.len() == expected);
+        ensure!(
+            s.images
+                .values()
+                .all(|img| img.values.is_some() && img.unreadable.is_none())
+        );
+        s.map_checksum(win, &win.render_to_image()?)
+    })??;
+    println!(
+        "activity regions={expected} first_ms={:.2} complete_ms={:.2} checksum={hash}",
+        first.unwrap().as_secs_f64() * 1000.,
+        elapsed.as_secs_f64() * 1000.
+    );
+    Ok(())
 }
 
 async fn pan_views(

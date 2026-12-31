@@ -1767,9 +1767,22 @@ Use the test executables above. Run separately for each budget and use a new out
 python scripts/benchmark_pan.py target/pan-world $tests.executable --baseline $previousTest --tile-mib 32 --csv target/pan32.csv
 ```
 
+## First activity tile on a large map
+
+The map now requests one region per worker before switching to 16 at a time on activity overviews above 2,048 regions. This changes when the first center tiles appear. The rest of the map still renders in batches.
+
+| Time from fitting the world and enabling Activity | Previous Rust | Updated Rust |
+| --- | ---: | ---: |
+| First draw with a terrain tile | 100.0 ms | 21.8 ms |
+| All 2,116 regions drawn | 4.261 s | 4.297 s |
+
+The first tile appeared sooner in the updated build in all six pairs. Full completion took about 0.8% longer at the median. The two builds alternated launch order after one warm-up each on a Windows PC in use. Each launch used a fresh application profile, six Rayon threads and the same generated 46 × 46 terrain world with 2,166,784 chunks. The Windows file cache stayed warm. The hidden GPUI window drew at 1,280 × 820. Timing excludes indexing, monitor presentation and the final image readback. Every run produced the same map checksum and left input hashes and timestamps unchanged.
+
+To reproduce this measurement, use the terrain fixture and commands below with `RAYON_NUM_THREADS` set to `6` and replace `zoom_during_activity` with `fit_activity_overview`. For the baseline, run the same test with [the earlier scheduler](https://github.com/vetoul/mca-selector-rust/blob/1286b7ae12b72740198c0e21568815d7ca727e51/rust/src/preview.rs).
+
 ## Zooming during a scan
 
-A hidden GPUI window fits the generated world, turns on Activity and requests 48 coarse tiles. After a 20 ms timer it resets zoom to 100%. Timing starts with the zoom command and ends when a draw has all four center tiles at full resolution with no pending work. It includes map rendering and scheduling. It excludes monitor presentation and Java.
+A hidden GPUI window fits the generated world and turns on Activity. The earlier tests below issued 48 initial tile requests. Current builds start with three when at least three workers are available. After a 20 ms timer it resets zoom to 100%. Timing starts with the zoom command and ends when a draw has all four center tiles at full resolution with no pending work. It includes map rendering and scheduling. It excludes monitor presentation and Java.
 
 ### Returning to full detail
 

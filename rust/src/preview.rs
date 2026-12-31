@@ -58,6 +58,14 @@ impl Plan {
             batch: if count > 2048 { 16 } else { stride.min(8) },
         })
     }
+    // The first reply makes the overlay visible. Avoid waiting for a full
+    // batch per worker, then resume normal batching for throughput.
+    fn for_view(mut self, initial_overlay: bool) -> Self {
+        if initial_overlay && self.batch == 16 {
+            self.batch = 1;
+        }
+        self
+    }
     fn workers(self, workers: usize, overlay: bool, budget: Budget) -> usize {
         // Coarse tiles have tiny upload buffers and no high-resolution atlas.
         // Leave at least half of a large Rayon pool free for filters and edits.
@@ -250,7 +258,11 @@ impl Studio {
         let plan = if headers {
             None
         } else {
-            Plan::new(visible.len(), self.camera.scale, budget)
+            let initial_overlay = self.map.active
+                && self.scripts.map_session.is_none()
+                && self.images.is_empty()
+                && self.failed.is_empty();
+            Plan::new(visible.len(), self.camera.scale, budget).map(|p| p.for_view(initial_overlay))
         };
         let workers = plan.map_or(0, |p| {
             // The session shares one stateful script binding. More map
@@ -538,6 +550,18 @@ mod tests {
                 assert!(images.len() <= budget as usize);
             }
             assert_eq!(images.len(), (budget as usize).min(48));
+        }
+    }
+
+    #[test]
+    fn only_the_first_large_overlay_batch_uses_single_regions() {
+        for budget in Budget::ALL {
+            let large = Plan::new(2116, 0.4, budget).unwrap();
+            assert_eq!(large.for_view(true).batch, 1);
+            assert_eq!(large.for_view(false).batch, 16);
+            assert_eq!(large.for_view(true).stride, large.stride);
+            let smaller = Plan::new(2048, 0.4, budget).unwrap();
+            assert_eq!(smaller.for_view(true).batch, smaller.batch);
         }
     }
 
