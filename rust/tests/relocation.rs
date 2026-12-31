@@ -2,7 +2,10 @@ use anyhow::Result;
 use fastnbt::{Value, nbt};
 use mca_selector::{
     operations::{Edit, apply},
+    query::get,
     region::{LAYERS, Reader, Writer, encode_as},
+    relocate::translate,
+    sections::Sections,
     selection::{Region, Selection},
     world::World,
 };
@@ -200,6 +203,117 @@ fn swapping_references_remaps_only_the_two_moved_start_positions() -> Result<()>
             assert_eq!(&bytes[..neighbor.len()], &neighbor);
             assert_eq!(reader.slots[1].timestamp, 24);
         }
+    }
+    Ok(())
+}
+
+fn tick(id: &str, x: i32, y: i32, z: i32, delay: i32) -> Value {
+    nbt!({"i":id,"x":x,"y":y,"z":z,"t":delay,"p":-1,"mod:opaque":{"x":11,"z":13}})
+}
+
+#[test]
+fn upgrade_neighbor_ticks_move_with_plain_and_populated_terrain() -> Result<()> {
+    // Without ordinary ticks, a coordinate-only fast path must still notice
+    // the two lists. A nonempty tick list forces the full relocation path.
+    for wrapped in [false, true] {
+        for populated in [false, true] {
+            let chunk = |cx: i32, cz: i32| {
+                let (x, z) = (cx * 16, cz * 16);
+                let mut body = nbt!({"xPos":cx,"zPos":cz,
+                    "UpgradeData":{"Sides":1i8,"Indices":{"4":[I;21,55]},
+                        "neighbor_block_ticks":[tick("minecraft:sand",x+16,64,z+1,4)],
+                        "neighbor_fluid_ticks":[tick("minecraft:water",x+1,66,z-1,7)]},
+                    "mod:data":{"neighbor_block_ticks":[tick("mod:block",16,64,1,3)]}});
+                let Value::Compound(tags) = &mut body else {
+                    unreachable!()
+                };
+                if populated {
+                    let key = if wrapped { "TileTicks" } else { "block_ticks" };
+                    tags.insert(
+                        key.into(),
+                        nbt!([tick("minecraft:gravel", x + 2, 65, z + 3, 2)]),
+                    );
+                }
+                if wrapped {
+                    nbt!({"DataVersion":2730,"Level":body})
+                } else {
+                    tags.insert("DataVersion".into(), nbt!(3465));
+                    body
+                }
+            };
+            let input = fastnbt::to_bytes(&chunk(0, 0))?;
+            let moved = translate(&input, "region", (0, 0), (32, -1))?;
+            assert_eq!(fastnbt::from_bytes::<Value>(&moved)?, chunk(32, -1));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shifted_paste_replaces_only_neighbor_ticks_in_the_target_sections() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("src");
+    let dir = src.join("region");
+    fs::create_dir_all(&dir)?;
+    let file = dir.join("r.0.0.mca");
+    let mut writer = Writer::create(&file)?;
+    let section = |y: i8| {
+        nbt!({"Y":y,"block_states":{"palette":[{"Name":"minecraft:stone"}]},
+        "biomes":{"palette":["minecraft:plains"]}})
+    };
+    for cx in [0, 1] {
+        let x = cx * 16;
+        let chunk = nbt!({"DataVersion":3465,"xPos":cx,"zPos":0,"yPos":0,"Status":"minecraft:full",
+            "sections":[section(0),section(1)],"PostProcessing":[[],[]],
+            "UpgradeData":{"Sides":(1+cx) as i8,"mod:owner":cx,
+                "Indices":{"0":fastnbt::IntArray::new(vec![cx+8]),"1":[I;5]},
+                "neighbor_block_ticks":[tick("minecraft:sand",x+16,4,1,5+cx),tick("minecraft:sand",x+16,24,1,9)],
+                "neighbor_fluid_ticks":[tick("minecraft:water",x+1,6,-1,7+cx),tick("minecraft:water",x+1,27,-1,10)]}});
+        writer.push(cx as usize, 10, &encode_as(&fastnbt::to_bytes(&chunk)?, 2)?)?;
+    }
+    writer.finish()?;
+    let original = fs::read(&file)?;
+    let world = World::open(&src)?;
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    let out = tmp.path().join("paste");
+    let sections = Sections::parse("0", 1)?;
+    apply(
+        &world,
+        &selected,
+        Edit::Paste {
+            source: &world,
+            offset: (1, 0),
+            sections: Some(&sections),
+            destination: None,
+            overwrite: true,
+            structure_links: None,
+        },
+        &out,
+    )?;
+    let mut reader = Reader::open(&out.join("region"), Region(0, 0))?;
+    let mut bytes = Vec::new();
+    reader.decode(1, &mut Vec::new(), &mut bytes)?;
+    let moved = fastnbt::from_bytes::<Value>(&bytes)?;
+    // Both pending edge flags survive. Rows are counted from yPos.
+    let expected = nbt!({"Sides":3i8,"mod:owner":1, "Indices":{"0":[I;9],"1":[I;8]},
+        "neighbor_block_ticks":[tick("minecraft:sand",32,4,1,6),tick("minecraft:sand",32,20,1,5)],
+        "neighbor_fluid_ticks":[tick("minecraft:water",17,6,-1,8),tick("minecraft:water",17,22,-1,7)]});
+    assert_eq!(get(&moved, "UpgradeData"), Some(&expected));
+    assert_eq!(fs::read(file)?, original);
+    Ok(())
+}
+
+#[test]
+fn invalid_upgrade_neighbor_ticks_cannot_silently_keep_their_old_positions() -> Result<()> {
+    for fields in [
+        nbt!({"neighbor_block_ticks":[tick("minecraft:sand",i32::MAX,64,1,4)]}),
+        nbt!({"neighbor_fluid_ticks":[42]}),
+        nbt!({"neighbor_block_ticks":[{"x":8,"y":5}]}),
+        nbt!({"neighbor_fluid_ticks":false}),
+    ] {
+        let chunk = nbt!({"DataVersion":3465,"xPos":0,"zPos":0,"UpgradeData":fields});
+        assert!(translate(&fastnbt::to_bytes(&chunk)?, "region", (0, 0), (1, 0)).is_err());
     }
     Ok(())
 }

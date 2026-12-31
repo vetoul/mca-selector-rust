@@ -32,6 +32,8 @@ impl ListOrder {
 #[derive(Default)]
 pub(crate) struct Records {
     lists: HashMap<&'static str, ListOrder>,
+    // Keep nested upgrade ticks separate from identically named mod tags.
+    pub(crate) upgrade_ticks: std::collections::BTreeMap<&'static str, Vec<Option<u32>>>,
     poi: Option<HashMap<String, String>>,
     starts: Starts,
     poi_records: HashMap<String, Vec<Option<u32>>>,
@@ -195,6 +197,10 @@ impl Records {
         // A surviving element supplies the type at serialization. Do not
         // allocate a patch or re-walk the output just for populated lists.
         let moves = match path {
+            [Step::Key(b"UpgradeData"), Step::Key(name)] => std::str::from_utf8(name)
+                .ok()
+                .and_then(|key| self.upgrade_ticks.get(key))
+                .map(Vec::as_slice),
             [Step::Key(name)] => std::str::from_utf8(name)
                 .ok()
                 .and_then(|key| self.lists.get(key))
@@ -221,6 +227,18 @@ impl Records {
         } else {
             path
         };
+        if let [
+            Step::Key(b"UpgradeData"),
+            Step::Key(name),
+            Step::Index(index),
+            ..,
+        ] = path
+            && let Some(order) = std::str::from_utf8(name)
+                .ok()
+                .and_then(|key| self.upgrade_ticks.get(key))
+        {
+            return move_index(order, index);
+        }
         if let [
             Step::Key(parent),
             Step::Key(key),
@@ -408,6 +426,49 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_tick_extensions_follow_their_original_row_after_splicing() -> Result<()> {
+        let tick = |y| nbt!({"x":16,"y":y,"z":1,"mod:extra":[]});
+        let mut src = nbt!({"DataVersion":3465,"yPos":-4,
+            "UpgradeData":{"Indices":{"2":[I;24],"3":[I;43]},
+                "neighbor_block_ticks":[tick(5),tick(-13)]}});
+        let mut dst = nbt!({"DataVersion":3465,"yPos":-4,
+            "UpgradeData":{"Indices":{"4":[I;33],"5":[I;13]},
+                "neighbor_block_ticks":[tick(3),tick(23)]}});
+        let source = typed(&src, &[Tag::Byte, Tag::Long])?;
+        let base = typed(&dst, &[Tag::String, Tag::Double])?;
+        let mut edits = SectionEdits::default();
+        let slice = Sections::parse("-1", 1)?;
+        let span = slice.extract(&mut src, "region", &mut edits.source)?;
+        crate::sections::upgrade_data::translate(crate::sections::body(&mut src)?, (0, 0), 16)?;
+        assert!(slice.merge(&mut src, &mut dst, "region", span, &mut edits)?);
+        let out = edits.encode(&dst, &source, Some(&base))?;
+        assert_eq!(kinds(&out)?, [Tag::Double as u8, Tag::Long as u8]);
+        let data = crate::query::get(&dst, "UpgradeData").unwrap();
+        assert_eq!(
+            crate::query::get(data, "Indices"),
+            Some(&nbt!({"4":[I;43],"5":[I;13]}))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn clearing_neighbor_updates_preserves_a_typed_empty_tick_list() -> Result<()> {
+        let mut chunk = nbt!({"DataVersion":3465,"yPos":-4,
+            "UpgradeData":{"Sides":1i8,"Indices":{"3":[I;1],"4":[I;32]},
+                "neighbor_fluid_ticks":[{"x":-1,"y":-13,"z":5}] }});
+        let original = fastnbt::to_bytes(&chunk)?;
+        let mut records = Records::default();
+        assert!(Sections::parse("-1", 0)?.clear(&mut chunk, "region", &mut records)?);
+        let output = records.encode(&chunk, &original)?;
+        assert_eq!(kinds(&output)?, [Tag::Compound as u8]);
+        assert_eq!(
+            crate::query::get(&chunk, "UpgradeData"),
+            Some(&nbt!({"Sides":1i8,"Indices":{"4":[I;32]},"neighbor_fluid_ticks":[]}))
+        );
         Ok(())
     }
 

@@ -461,6 +461,7 @@ impl Offset<'_> {
     fn terrain(&self, t: &mut Tags, to: Coord) -> Result<()> {
         t.insert("xPos".into(), Value::Int(to.0));
         t.insert("zPos".into(), Value::Int(to.1));
+        crate::sections::upgrade_data::translate(t, self.blocks, self.dy)?;
         for list in ["TileEntities", "block_entities"] {
             each(t, list, |item| self.block_entity(item, 0))?;
         }

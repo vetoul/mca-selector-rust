@@ -9,6 +9,8 @@ use std::collections::HashMap;
 
 #[path = "section_biomes.rs"]
 mod section_biomes;
+#[path = "upgrade_data.rs"]
+pub(crate) mod upgrade_data;
 pub(crate) use section_biomes::convert_grids;
 
 type Tags = HashMap<String, Value>;
@@ -426,6 +428,7 @@ impl Sections {
         }
         if layer == "region" {
             let bottom = span.min;
+            changed |= self.retain_upgrades(t, role, bottom, build.as_ref(), records)?;
             for &name in INDEXED {
                 if let Some(value) = t.get_mut(name) {
                     let Value::List(rows) = value else {
@@ -557,6 +560,7 @@ impl Sections {
         if layer == "region" {
             let bottom = span.min;
             self.merge_biomes(s, d, span)?;
+            upgrade_data::merge(s, d, bottom, destination_range.as_ref(), edits)?;
             crate::structure_slice::merge(s, d, edits)?;
             for &name in INDEXED {
                 if let Some(Value::List(rows)) = s.remove(name) {

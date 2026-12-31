@@ -57,6 +57,9 @@ fn locate(cursor: &mut Walk<'_>, size: usize, root: bool) -> Result<Option<(usiz
                     return Ok(None);
                 }
             }
+            // UpgradeData can schedule ticks at absolute coordinates in
+            // neighboring chunks. Leave their validation to the full walk.
+            b"UpgradeData" => return Ok(None),
             b"Structures" | b"structures" => {
                 if tag != Tag::Compound || !empty_structures(cursor)? {
                     return Ok(None);
