@@ -31,6 +31,7 @@ pub struct Transfer<'a> {
 enum Mapping {
     Translate(Coord),
     Swap(Coord, Coord),
+    Move(Coord, Coord),
 }
 fn swapped(point: Coord, a: Coord, b: Coord) -> Coord {
     if point == a {
@@ -42,18 +43,29 @@ fn swapped(point: Coord, a: Coord, b: Coord) -> Coord {
     }
 }
 impl Mapping {
-    // References contain absolute chunk coordinates. When swapping A and B,
-    // a reference in A to B must point back to A, even though A moves to B.
-    fn reference(self, packed: i64) -> Result<i64> {
-        let (mut x, mut z) = (packed as i32, (packed >> 32) as i32);
-        let target = match self {
+    // A move only displaces its source. Existing links to the empty
+    // destination must never be redirected back to the vacated slot.
+    fn destination(self, point: Coord) -> Result<Coord> {
+        let (mut x, mut z) = point;
+        Ok(match self {
             Self::Translate((dx, dz)) => {
                 add(&mut x, dx)?;
                 add(&mut z, dz)?;
                 (x, z)
             }
-            Self::Swap(a, b) => swapped((x, z), a, b),
-        };
+            Self::Swap(a, b) => swapped(point, a, b),
+            Self::Move(from, to) => {
+                if point == from {
+                    to
+                } else {
+                    point
+                }
+            }
+        })
+    }
+
+    fn reference(self, packed: i64) -> Result<i64> {
+        let target = self.destination((packed as i32, (packed >> 32) as i32))?;
         Ok(crate::structures::packed(target))
     }
 }
@@ -174,6 +186,29 @@ fn visit_targets(
     Ok(())
 }
 
+fn two_positions(selection: &Selection) -> Option<[Coord; 2]> {
+    if selection.inverted || selection.regions.len() > 2 {
+        return None;
+    }
+    let mut positions = selection
+        .regions
+        .iter()
+        .flat_map(|(&r, m)| m.indices().map(move |i| r.chunk(i)));
+    let pair = [positions.next()?, positions.next()?];
+    positions.next().is_none().then_some(pair)
+}
+
+/// Only an explicit pair can name a vacant destination. Keep the raw
+/// positions until the user picks an operation, including when loading CSV.
+pub fn move_pair(world: &World, selection: &Selection) -> Option<[Coord; 2]> {
+    let [a, b] = two_positions(selection)?;
+    match (world.has_chunk(a), world.has_chunk(b)) {
+        (true, false) => Some([a, b]),
+        (false, true) => Some([b, a]),
+        _ => None,
+    }
+}
+
 impl<'a> Transfer<'a> {
     pub fn import(
         dst: &World,
@@ -248,6 +283,7 @@ impl<'a> Transfer<'a> {
                     // Only offsets with an in-range destination can reach here.
                     m.translated(r, (-dx, -dz), |to, part| merge(&mut from, to, part));
                 }
+                Mapping::Move((x, z), _) => from.set(x, z, true),
                 Mapping::Swap(..) => {
                     for slot in m.indices() {
                         let (x, z) = self.origin(r.chunk(slot));
@@ -262,30 +298,56 @@ impl<'a> Transfer<'a> {
         self.targets.clip(selection);
     }
     pub fn swap(source: &'a World, sel: &Selection) -> Result<Self> {
-        ensure!(
-            source.count_selected(sel) == 2,
-            "select exactly two existing chunks to swap"
-        );
-        let targets = source.selected(sel);
-        let chunks: Vec<_> = targets
-            .regions
-            .iter()
-            .flat_map(|(&r, m)| m.indices().map(move |i| r.chunk(i)))
-            .collect();
+        let (targets, mapping) = if let Some([from, to]) = move_pair(source, sel) {
+            let (x, z) = to;
+            ensure!(
+                World::HORIZONTAL_CHUNKS.contains(&x) && World::HORIZONTAL_CHUNKS.contains(&z),
+                "target outside Minecraft block range"
+            );
+            // An unowned external record may exist even without a region file.
+            for layer in crate::region::LAYERS {
+                let external = source.layers.dir(layer).join(format!("c.{x}.{z}.mcc"));
+                ensure!(
+                    !external.try_exists()?,
+                    "Cannot move into {to:?}. Found an external {layer} file at {}",
+                    external.display()
+                );
+            }
+            (sel.clone(), Mapping::Move(from, to))
+        } else {
+            // Existing swaps can use a generated pair from an inverted selection.
+            ensure!(
+                source.count_selected(sel) == 2,
+                "select two existing chunks or one existing chunk and one empty position"
+            );
+            let targets = source.selected(sel);
+            let [a, b] = two_positions(&targets).context("missing swap positions")?;
+            (targets, Mapping::Swap(a, b))
+        };
         Ok(Self {
             source,
             targets,
             structures: None,
             copies: copies::Plan::default(),
             overwrite: true,
-            mapping: Mapping::Swap(chunks[0], chunks[1]),
+            mapping,
             dimensions: dimensions(source, source),
         })
     }
+
+    pub(crate) fn moved_chunk(&self) -> Option<[Coord; 2]> {
+        match self.mapping {
+            Mapping::Move(from, to) => Some([from, to]),
+            _ => None,
+        }
+    }
+
+    // Both endpoints are rewritten. A move exchanges occupancy with a
+    // verified hole, even though links only follow the moving chunk.
     pub fn origin(&self, dst: Coord) -> Coord {
         match self.mapping {
             Mapping::Translate((dx, dz)) => (dst.0 - dx, dst.1 - dz),
-            Mapping::Swap(a, b) => swapped(dst, a, b),
+            Mapping::Swap(a, b) | Mapping::Move(a, b) => swapped(dst, a, b),
         }
     }
 }

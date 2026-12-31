@@ -2,9 +2,7 @@
 //! Never walk arbitrary compounds looking for coordinate-like key names.
 //! Nested inventories, passenger trees and spawn templates can refer to each
 //! other, so every recursive descent shares the same depth limit.
-use super::{
-    Coord, Mapping, Offset, Tags, block_delta, chunk_delta, each, height, pair, swapped, vec3,
-};
+use super::{Coord, Mapping, Offset, Tags, block_delta, chunk_delta, each, height, pair, vec3};
 use crate::resource_id::{same_dimension, vanilla_path};
 use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
@@ -91,11 +89,11 @@ impl Offset<'_> {
     // Imports translate all local targets together. During a swap only
     // links to one of the two displaced chunks have a new destination.
     fn link_delta(&self, locate: impl FnOnce() -> Option<Coord>) -> Result<Option<Coord>> {
-        let Mapping::Swap(a, b) = self.mapping else {
+        if matches!(self.mapping, Mapping::Translate(_)) {
             return Ok(Some(self.blocks));
-        };
+        }
         let from = locate().context("invalid linked block position")?;
-        let to = swapped(from, a, b);
+        let to = self.mapping.destination(from)?;
         if from == to {
             return Ok(None);
         }

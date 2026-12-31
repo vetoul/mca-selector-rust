@@ -236,6 +236,50 @@ fn linked_swap_crosses_regions_and_keeps_stationary_links_and_unknown_tags() -> 
 }
 
 #[test]
+fn linked_move_to_an_empty_region_keeps_only_the_moved_footprint() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("src");
+    let (a, b) = ((31, 0), (-1, 0));
+    let (from, to) = (packed(a), packed(b));
+    let chunk = |x: i32, ids: Vec<i64>| {
+        nbt!({"xPos":x,"zPos":0,"structures":{
+            "starts":{"village":{"id":"minecraft:village","ChunkX":x,"ChunkZ":0}},
+            "References":{"village":fastnbt::LongArray::new(ids)}}})
+    };
+    // Each neighbor owns a stationary start. Only the links to A move west.
+    let chunks = [
+        (a, chunk(31, vec![from, 32])),
+        ((32, 0), chunk(32, vec![32, from])),
+        ((0, 0), chunk(0, vec![0])),
+        ((96, 0), chunk(96, vec![96, from])),
+        ((64, 0), chunk(64, vec![64])),
+    ];
+    let world = fixture(&src, &chunks, Some(a))?;
+    let pair = selection(a, b);
+    for scope in [LinkScope::Nearby, LinkScope::Dimension] {
+        let out = tmp.path().join(format!("{scope:?}"));
+        apply(&world, &pair, Edit::SwapLinked(scope), &out)?;
+        let moved = World::open(&out)?;
+        assert_eq!(moved.count, world.count);
+        assert!(!moved.regions[&Region(0, 0)].contains(31));
+        assert!(!out.join("region/c.31.0.mcc").exists());
+        assert_eq!(read(&out, b)?, (130, 131, chunk(-1, vec![to])));
+        assert_eq!(read(&out, (32, 0))?.2, chunk(32, vec![32]));
+        assert_eq!(read(&out, (0, 0))?.2, chunk(0, vec![0, to]));
+        if scope == LinkScope::Dimension {
+            assert_eq!(read(&out, (96, 0))?.2, chunk(96, vec![96]));
+            assert_eq!(read(&out, (64, 0))?.2, chunk(64, vec![64, to]));
+        } else {
+            for at in [(96, 0), (64, 0)] {
+                assert_eq!(raw(&out, at)?, raw(&src, at)?);
+            }
+        }
+    }
+    assert_eq!(read(&src, a)?, (130, 131, chunk(31, vec![from, 32])));
+    Ok(())
+}
+
+#[test]
 fn overlapping_footprints_move_once_in_both_directions_through_the_cli() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let src = tmp.path().join("src");

@@ -343,7 +343,17 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                         Entry::Occupied(e) => e.into_mut(),
                         Entry::Vacant(e) => e.insert(maybe_open(plan.source, layer, from)?),
                     };
-                    if reader.as_ref().is_some_and(|file| file.mask.contains(j)) {
+                    let present = reader.as_ref().is_some_and(|file| file.mask.contains(j));
+                    if plan.moved_chunk().is_some_and(|[_, to]| src == to) {
+                        // The vacated slot gets no record. Terrain alone cannot
+                        // establish that the other two layers are also empty.
+                        ensure!(
+                            !present,
+                            "Cannot move into {src:?}. It already has {layer} data"
+                        );
+                        continue;
+                    }
+                    if present {
                         add.set(i, true);
                         slots[i] = Some((from, j));
                     } else {

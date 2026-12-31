@@ -1101,8 +1101,12 @@ impl Studio {
         if self.busy {
             return;
         }
-        let label = cmd.progress_label();
         let world = self.world.clone();
+        let label = if cmd.move_route(world.as_deref(), &selection).is_some() {
+            "Moving a chunk in a new copy…"
+        } else {
+            cmd.progress_label()
+        };
         if !cmd.writes() {
             let folder = self.tools.saves_folder.clone();
             return self.start_scan(ScanKind::Index(label), move |progress| {

@@ -386,6 +386,14 @@ impl ChangeScope {
 }
 
 impl Command {
+    pub fn move_route(self, world: Option<&World>, selection: &Selection) -> Option<String> {
+        if !matches!(self, Self::Swap | Self::SwapLinked) {
+            return None;
+        }
+        let [(x, z), (tx, tz)] = mca_selector::relocate::move_pair(world?, selection)?;
+        Some(format!("({x}, {z}) → ({tx}, {tz})"))
+    }
+
     pub const fn progress_label(self) -> &'static str {
         match self {
             Self::Reload => "Reloading world…",
@@ -656,8 +664,12 @@ pub fn run(
             tr("Regions rendered")
         )));
     }
+    let route = action.move_route(Some(&w), &selection);
     if matches!(action, Command::Swap | Command::SwapLinked) {
-        anyhow::ensure!(count == 2, "Select exactly two existing chunks to swap");
+        anyhow::ensure!(
+            count == 2 || route.is_some(),
+            "Select two existing chunks or one chunk and one empty position"
+        );
     } else if matches!(action, Command::Paste) {
         anyhow::ensure!(
             tools.clipboard.is_some() && tools.offset.is_some(),
@@ -726,9 +738,17 @@ pub fn run(
             .save_file(),
         Command::Change(scope) => change_destination(&w, scope),
         Command::Paste | Command::Swap | Command::SwapLinked | Command::Compact => dialog
-            .set_title(tr("Save as a new world outside the original"))
+            .set_title(match &route {
+                Some(path) => format!(
+                    "{}   ·   {path}   ·   {}",
+                    tr("Move chunk"),
+                    tr("Save as a new world outside the original")
+                ),
+                None => tr("Save as a new world outside the original").to_owned(),
+            })
             .set_file_name(match action {
                 Command::Paste => tr("Imported world"),
+                Command::Swap | Command::SwapLinked if route.is_some() => tr("Edited world"),
                 Command::Swap | Command::SwapLinked => tr("Swapped world"),
                 _ => tr("Compacted world"),
             })

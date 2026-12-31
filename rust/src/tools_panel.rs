@@ -161,6 +161,7 @@ impl Studio {
         if let Some(offset) = self.tools.offset {
             return self.placement_panel(offset, cx);
         }
+        let route = Command::Swap.move_route(self.world.as_deref(), &self.selected);
         let script = self.editing_script(Field::Changes).is_some();
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let transfers = div().flex().flex_col().gap(px(6.));
@@ -242,9 +243,21 @@ impl Studio {
                 )
                 .child(divider())
                 .child(label("WORLD COPIES"))
+                .when_some(route.as_ref(), |d, path| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(0xffce77))
+                            .child(path.clone()),
+                    )
+                })
                 .child(button(
                     cx,
-                    "Swap two selected chunks",
+                    if route.is_some() {
+                        "Move chunk"
+                    } else {
+                        "Swap two selected chunks"
+                    },
                     Action::Job(Command::Swap),
                     false,
                 ))
@@ -258,7 +271,11 @@ impl Studio {
                 .child(link_hint(self.tools.copy_links))
                 .child(button(
                     cx,
-                    "Swap with structure links",
+                    if route.is_some() {
+                        "Move with structure links"
+                    } else {
+                        "Swap with structure links"
+                    },
                     Action::Job(Command::SwapLinked),
                     false,
                 ))

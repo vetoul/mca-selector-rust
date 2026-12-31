@@ -37,7 +37,7 @@ impl Movement {
 pub(super) struct Plan {
     scope: LinkScope,
     moves: Vec<Movement>,
-    originals: BTreeMap<Coord, (u32, References)>,
+    originals: BTreeMap<Coord, References>,
     changes: Changes,
 }
 
@@ -56,7 +56,7 @@ struct Changes {
 impl Changes {
     fn record(
         &mut self,
-        world: &World,
+        transfer: &Transfer,
         at: Coord,
         sector: u32,
         name: &str,
@@ -72,8 +72,8 @@ impl Changes {
             at.0 + (movement.to.0 - movement.from.0),
             at.1 + (movement.to.1 - movement.from.1),
         );
-        let (region, slot) = Region::at(to.0, to.1);
-        if world.regions.get(&region).is_some_and(|m| m.contains(slot)) {
+        // Resolve occupancy after the move from the immutable input mask.
+        if transfer.source.has_chunk(transfer.origin(to)) {
             self.additions.entry(to).or_default().push(Addition {
                 source: (Region::at(at.0, at.1).0, sector),
                 name: name.to_owned(),
@@ -149,7 +149,7 @@ impl Plan {
                         changes
                             .lock()
                             .unwrap()
-                            .record(world, at, sector, name, movement)?;
+                            .record(transfer, at, sector, name, movement)?;
                     }
                 }
             }
@@ -186,6 +186,15 @@ impl Plan {
                     })
                 })?;
         }
+        // Only the scan needs sector numbers. A vacant receiver has no
+        // stationary references, so it must not inherit the donor's links.
+        let mut originals: BTreeMap<_, _> = originals
+            .into_iter()
+            .map(|(at, (_, arrays))| (at, arrays))
+            .collect();
+        if let Some([_, to]) = transfer.moved_chunk() {
+            originals.entry(to).or_default();
+        }
         let mut changes = changes.into_inner().unwrap();
         // Preserve the original region and sector traversal order even when
         // overlapping footprints arrived from different scan workers.
@@ -211,11 +220,7 @@ impl Plan {
     pub(super) fn apply(&self, at: Coord, data: &mut Vec<u8>) -> Result<bool> {
         let mut budget = LIMIT;
         let slot = ReferenceTable::read(data, &mut budget)?;
-        let mut next = self
-            .originals
-            .get(&at)
-            .map_or(&slot.arrays, |(_, arrays)| arrays)
-            .clone();
+        let mut next = self.originals.get(&at).unwrap_or(&slot.arrays).clone();
         for (name, ids) in &mut next {
             let key = canonical(name);
             for movement in &self.moves {

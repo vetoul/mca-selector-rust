@@ -142,7 +142,7 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Ctrl+U, Ctrl+Shift+U, Ctrl+L | Invert, invert within selected regions or clear |
 | Ctrl+Q | Close the window, with the same checks as the title bar close button |
 | Ctrl+F, Ctrl+N, Ctrl+H | Focus the query, field changes or overlay controls |
-| Ctrl+D, Ctrl+M | Save a new world with the selection removed or two chunks swapped |
+| Ctrl+D, Ctrl+M | Save a new world with the selection removed, two chunks swapped or a chunk moved |
 | Ctrl+K, Ctrl+Shift+K, Ctrl+J | Clear cached tiles for visible regions, this dimension or selected regions |
 | Page Up, Page Down | Raise or lower Y by one block |
 | Top, Layer, Caves | Show the surface, one horizontal slice, or the first floor below a roof and gap |
@@ -347,9 +347,11 @@ On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selecti
 
 **Update structure links** in the import panel also updates references in nearby chunks in the saved copy. For example, if you paste a village start near a selection edge, an existing chunk just outside the selection can receive a link to that village. Its blocks stay in place. The option starts off for each placement. Use **Include structure pieces** before copying to bring the buildings too.
 
+In builds after v0.1.0, turn on **Select empty chunks** to move a chunk. Mark one existing chunk and one empty position. Check the direction in **Tools → Move chunk**, then press **Ctrl+M** and save a new world. The old position becomes empty in the copy. Minecraft can generate new terrain there when you visit it.
+
 For a two-chunk swap, **Ctrl+M** changes only the selected chunks. A villager in one of those chunks remembers the new location of a job site in the other. A job site outside the pair keeps its old coordinates. The same rule applies to lodestone compasses, bees’ hive and flower locations, and fence leashes in the two chunks. [Check swaps from earlier previews](cli.md#check-older-edits).
 
-**Tools → Swap with structure links** also updates references in neighboring chunks in the new copy. Blocks in those neighbors stay in place. To move an entire build, use **Include structure pieces**, check the selection and copy the chunks together.
+**Tools → Swap with structure links** (or **Move with structure links** for an empty destination) also updates references in neighboring chunks in the new copy. Blocks in those neighbors stay in place. To move an entire build, use **Include structure pieces**, check the selection and copy the chunks together.
 
 For modded structures that span more than eight chunks in either direction, turn on **Include distant links**. In **Tools → World copies**, this affects **Swap with structure links** and **Remove chunks and links**. For an import, turn on **Update structure links** first. Each new placement starts with both switches off.
 

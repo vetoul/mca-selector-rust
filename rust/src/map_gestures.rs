@@ -298,6 +298,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn selecting_across_empty_terrain_offers_a_move_and_undo_clears_it(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        let start = view.update(cx, |s, cx| {
+            s.include_empty = true;
+            s.camera.x = 31.5;
+            cx.notify();
+            s.bounds.get().center()
+        });
+        let end = start + point(px(12.), px(0.));
+        // Drag from the empty slot back to terrain. Selection order does
+        // not decide which chunk gets moved.
+        cx.simulate_mouse_down(end, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(start, MouseButton::Left, Default::default());
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, 1);
+            for cmd in [Command::Swap, Command::SwapLinked] {
+                assert_eq!(
+                    cmd.move_route(s.world.as_deref(), &s.selected).as_deref(),
+                    Some("(31, 16) → (32, 16)")
+                );
+            }
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        view.read_with(cx, |s, _| {
+            assert!(s.selected.regions.is_empty());
+            assert!(
+                Command::Swap
+                    .move_route(s.world.as_deref(), &s.selected)
+                    .is_none()
+            );
+        });
+    }
+
+    #[gpui::test]
     fn release_finishes_a_rectangle_or_the_last_brush_segment(cx: &mut TestAppContext) {
         use MouseButton::{Left, Right};
         let (_tmp, view, cx) = setup(cx);

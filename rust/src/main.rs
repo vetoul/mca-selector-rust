@@ -68,7 +68,7 @@ enum Mode {
     /// Rewrite selected regions in a new copy without unused sectors.
     #[value(alias = "defragment")]
     Compact,
-    /// Exchange two selected chunks in a new copy.
+    /// Exchange two chunks or move one to a selected empty position in a new copy.
     Swap,
 }
 

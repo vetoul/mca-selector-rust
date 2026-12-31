@@ -176,6 +176,21 @@ def smoke_test(tested, version):
             select(importer, world, "Status = full AND InhabitedTime < 1200", selection)
             print(f"{importer} selected all {len(expected)} expected chunks without changing the world")
 
+            # Only the source exists. Both binaries must preserve the empty
+            # CSV position through selection, relocate the chunk and clear its old slot.
+            pair = root / f"pair {shift}.csv"
+            pair.write_text("0;0;31;0\n1;0;32;0\n", encoding="utf8")
+            moved = root / f"moved {shift}"
+            links = ("--move-structure-references",) if shift > 0 else ()
+            batch(importer, "swap", world, moved, "-s", pair, *links)
+            row = "xPos >= 31 AND zPos = 0"
+            select(editor, moved, row, root / f"destination {shift}.csv", {"1;0;32;0"})
+            restored = root / f"restored {shift}"
+            batch(editor, "swap", moved, restored, "-s", pair, *links)
+            select(importer, restored, row + " AND InhabitedTime = 5983",
+                   root / f"source {shift}.csv", {"0;0;31;0"})
+            print(f"{importer} and {editor} moved a chunk across a region boundary and back")
+
             # Each chunk has one solid section at Y=3. Clearing the pasted
             # section by its expected Y catches a paste at the wrong height.
             cleared = root / f"cleared {shift}"

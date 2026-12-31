@@ -666,6 +666,13 @@ impl World {
         }
     }
 
+    pub(crate) fn has_chunk(&self, (x, z): (i32, i32)) -> bool {
+        let (region, slot) = Region::at(x, z);
+        self.regions
+            .get(&region)
+            .is_some_and(|mask| mask.contains(slot))
+    }
+
     pub fn selected(&self, selection: &Selection) -> Selection {
         let mut out = Selection::default();
         for (r, mask) in self.selection_masks(selection) {
