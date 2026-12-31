@@ -602,7 +602,7 @@ impl Studio {
         {
             scan.progress.cancel();
         }
-        edit.swap(&mut self.selected, &mut self.count, self.world.as_deref());
+        edit.swap(&mut self.selected, &mut self.count, self.world.as_ref());
         if self.count == 0 {
             self.tools.limit = false;
         }

@@ -213,6 +213,7 @@ mod tests {
             count: 2048,
             regions: [(Region(-1, 0), Mask::FULL), (Region(0, 0), Mask::FULL)].into(),
         };
+        let world = Arc::new(world);
         let mut stroke = Stroke::new((-5, 0), false, true, &world);
         stroke.extend((5, 10), &world);
         let apply = |stroke: Stroke, base: &Selection| {

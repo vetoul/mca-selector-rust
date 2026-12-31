@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn empty_positions_match_java_rectangles_and_brush_strokes() {
-        let world = one_chunk();
+        let world = Arc::new(one_chunk());
         for whole in [false, true] {
             for add in [true, false] {
                 for inverted in [true, false] {
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn empty_positions_guard_huge_fills_and_discard_rejected_brush_segments() {
-        let world = one_chunk();
+        let world = Arc::new(one_chunk());
         let mut base = Selection::default();
         base.set(-20, 11, true);
         let mut rect = Rect {

@@ -168,6 +168,22 @@ Across all 60 actions, the median fell from 204.2 to 46.3 ms for whole regions a
 
 In a separate 12-pair comparison, the same 20 dense whole-region drags took **31.1 ms in Java 2.9 and 21.1 ms in Rust**. The Java harness used the original JAR’s [selection API](https://github.com/Querz/mcaselector/blob/88884a9b41dc834189eb90a872388fb226d77985/src/main/java/net/querz/mcaselector/selection/Selection.java) in the desktop's coordinate order on JDK 24. Only Rust recorded undo history. Both programs checked all regions and live counts. Chunk mode differs on empty positions, so its timings above compare only Rust builds.
 
+### Undo on partly generated terrain
+
+Long drags now share repeated masks within an edit. Undo and redo reuse the previous live count while the same world index is open. Reloading the world forces a recount, even when the new index has just as many chunks.
+
+The [pointer tests](testing.md#run-the-optional-windows-tests) ran against [0b4e8f9](https://github.com/vetoul/mca-selector-rust/commit/0b4e8f9aaff7ac24a1fff78b8588d55ae0782d0c) and the updated Rust build. Both used the same 65,536-region fixtures, including the new irregular generator. Values are medians from eight pairs after a warmup, alternating launch order on the same four logical processors. Each cell goes from previous to updated. The last timing column measures the full sequence within each process.
+
+| Terrain | 20 drags (ms) | 20 undos (ms) | 20 redos (ms) | All 60 (ms) | Peak working set (MiB) |
+|---|---:|---:|---:|---:|---:|
+| 64 repeating patterns | 122.5 → 108.1 | 58.3 → 25.6 | 58.2 → 26.2 | 238.8 → 161.0 | 134.1 → 43.1 |
+| Distinct partial masks | 122.1 → 125.7 | 57.3 → 26.6 | 57.7 → 27.1 | 239.4 → 178.0 | 134.1 → 134.2 |
+| Dense, whole regions | 29.1 → 30.1 | 17.4 → 9.5 | 16.8 → 9.5 | 62.3 → 48.9 | 28.3 → 28.3 |
+
+All three sequences finished faster in every pair. Drags alone took about 3% longer on dense and irregular terrain. Memory savings depend on repetition in the first 512 partial regions. The tests exclude drawing and verify selection masks and counts after each action.
+
+In a separate repeat of the Java comparison above, 20 dense whole-region drags took a median **45.2 ms in Java 2.9 and 31.3 ms in Rust**. The updated Rust build was faster in 11 of 12 pairs. This comparison covers recording the selection, excluding undo, redo and rendering.
+
 ### Horizontal drags
 
 A narrow selection can skip offscreen rows in each region column. For very wide or sparse rectangles, the editor still scans the stored keys in order. The [horizontal drag test](testing.md#run-the-optional-windows-tests) times 128 full-width drags and their undos on dense in-memory grids. Each drag selects one row of regions or one row of chunks. The timer includes live counts and history, excluding setup, mask verification and drawing.

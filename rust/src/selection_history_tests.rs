@@ -7,6 +7,7 @@ fn whole_runs_leave_untouched_csv_slots_inside_and_between_columns() {
     let mut world = tests::world(14);
     world.regions.retain(|&Region(x, z), _| (x + z) % 5 != 0);
     world.count = world.regions.len() as u64 * 1024;
+    let world = Arc::new(world);
     for inverted in [false, true] {
         let mut base = Selection {
             inverted,
@@ -42,6 +43,85 @@ fn whole_runs_leave_untouched_csv_slots_inside_and_between_columns() {
 }
 
 #[test]
+fn undo_recounts_when_an_equally_large_world_moves_its_chunks() {
+    let make_world = |left: bool| {
+        let mut w = tests::world(16);
+        for (&Region(x, _), mask) in &mut w.regions {
+            if (x < 0) == left {
+                *mask = Mask([1; 16]);
+            }
+        }
+        w.count = w.regions.values().map(|m| u64::from(m.len())).sum();
+        Arc::new(w)
+    };
+    let world = make_world(false);
+    let weak = Arc::downgrade(&world);
+    let mut selected = Arc::new(Selection {
+        inverted: false,
+        regions: world
+            .regions
+            .keys()
+            .filter(|r| r.0 < 0)
+            .map(|&r| (r, Mask::FULL.into()))
+            .collect(),
+    });
+    let initial = selected.clone();
+    let mut count = world.count_selected(&selected);
+    let mut edit = Rect {
+        start: (0, -512),
+        end: (511, 511),
+        whole: true,
+        add: true,
+    }
+    .finish(&selected, &world)
+    .unwrap();
+    edit.swap(&mut selected, &mut count, Some(&world));
+    assert_eq!(count, world.count);
+    let moved = make_world(true);
+    assert_eq!(moved.count, world.count);
+    drop(world);
+    assert!(weak.upgrade().is_none());
+    for _ in 0..3 {
+        edit.swap(&mut selected, &mut count, Some(&moved));
+        assert_eq!(selected, initial);
+        assert_eq!(count, 512 * 16);
+        edit.swap(&mut selected, &mut count, Some(&moved));
+        assert_eq!(count, moved.count);
+    }
+}
+
+#[test]
+fn switching_between_bulk_and_incremental_undo_keeps_the_live_count() {
+    let world = Arc::new(tests::world(16));
+    let mut selected = Arc::new(Selection {
+        inverted: false,
+        regions: world
+            .regions
+            .keys()
+            .filter(|r| r.0 < 8)
+            .map(|&r| (r, Mask::FULL.into()))
+            .collect(),
+    });
+    let mut count = world.count_selected(&selected);
+    let mut edit = Rect {
+        start: (256, -512),
+        end: (511, 511),
+        whole: true,
+        add: true,
+    }
+    .finish(&selected, &world)
+    .unwrap();
+    // The 256 changed keys are a third of the original selection but
+    // only a quarter of the result. Each direction uses a different path.
+    for _ in 0..3 {
+        edit.swap(&mut selected, &mut count, Some(&world));
+        assert_eq!(count, world.count);
+        edit.swap(&mut selected, &mut count, Some(&world));
+        assert_eq!(count, world.count * 3 / 4);
+    }
+}
+
+#[test]
 fn broad_edits_restore_csv_exceptions_and_recount_after_reload() {
     let mut world = tests::world(18);
     world.regions.retain(|&Region(x, z), m| {
@@ -57,6 +137,8 @@ fn broad_edits_restore_csv_exceptions_and_recount_after_reload() {
         (x - z) % 4 != 0
     });
     reloaded.count = reloaded.regions.values().map(|m| u64::from(m.len())).sum();
+    let world = Arc::new(world);
+    let reloaded = Arc::new(reloaded);
     for inverted in [false, true] {
         let mut original = Selection {
             inverted,
@@ -114,6 +196,7 @@ fn time_horizontal_drags() {
             .flat_map(|x| (-depth / 2..depth / 2).map(move |z| (Region(x, z), Mask::FULL)))
             .collect();
         world.count = world.regions.len() as u64 * 1024;
+        let world = Arc::new(world);
         let mut selected = Arc::new(Selection::default());
         let mut count = 0;
         for whole in [true, false] {
@@ -155,16 +238,29 @@ fn time_horizontal_drags() {
 #[test]
 #[ignore = "manual timing of a full pointer undo stack on a large region index"]
 fn time_selection_history() {
-    time_history(true);
+    time_history(Terrain::Full);
 }
 
 #[test]
 #[ignore = "manual timing of chunk drags on partially generated regions"]
 fn time_occupied_selection_history() {
-    time_history(false);
+    time_history(Terrain::Repeated);
 }
 
-fn time_history(whole: bool) {
+#[test]
+#[ignore = "manual timing of chunk drags with distinct occupancy masks"]
+fn time_irregular_selection_history() {
+    time_history(Terrain::Irregular);
+}
+
+enum Terrain {
+    Full,
+    Repeated,
+    Irregular,
+}
+
+fn time_history(terrain: Terrain) {
+    let whole = matches!(terrain, Terrain::Full);
     let mut world = tests::world(128);
     // Start with all CSV positions selected, including empty slots. Chunk
     // strokes must retain the empty slots in four out of five regions.
@@ -175,12 +271,23 @@ fn time_history(whole: bool) {
     if !whole {
         for (&Region(x, z), present) in &mut world.regions {
             if (x + z) % 5 != 0 {
-                let word = 0x8888_5555_3333_ffffu64.rotate_left((x * 13 + z) as u32);
-                *present = Mask([word; 16]);
+                *present = if matches!(terrain, Terrain::Irregular) {
+                    let mut state = 1 + ((x + 128) * 256 + z + 128) as u64;
+                    Mask(std::array::from_fn(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        state
+                    }))
+                } else {
+                    let word = 0x8888_5555_3333_ffffu64.rotate_left((x * 13 + z) as u32);
+                    Mask([word; 16])
+                };
             }
         }
         world.count = world.regions.values().map(|m| u64::from(m.len())).sum();
     }
+    let world = Arc::new(world);
     let mut count = world.count;
     let edge = |pair: usize| 32 + 4 * pair as i32;
     let verify = |step: usize, selected: &Selection, count: u64| {

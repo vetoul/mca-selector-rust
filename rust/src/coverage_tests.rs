@@ -164,7 +164,7 @@ fn coverage_cost() {
 
 #[test]
 fn inverted_selection_and_live_brush_respect_missing_regions() {
-    let w = sample();
+    let w = Arc::new(sample());
     let mut c = Camera::default();
     c.fit(&w);
     let mut selection = Selection {

@@ -1,8 +1,10 @@
 //! Sparse XOR masks shared by drag and brush history. Inverting both sides
 //! leaves their XOR unchanged, so these also apply to raw CSV exceptions.
-use super::{Mask, Region, Selection};
+use super::{Mask, Region, Selection, World};
 use mca_selector::selection::StoredMask;
 use std::collections::BTreeMap;
+use std::hash::BuildHasher;
+use std::sync::{Arc, Weak};
 
 struct Run {
     x: i32,
@@ -10,24 +12,137 @@ struct Run {
     last: i32,
 }
 
+// A long drag can cross thousands of regions with the same clipped edge
+// or the same gaps. Try sharing masks once, before the first large growth
+// of the plain vector. Short strokes and irregular terrain stay inline.
+const SAMPLE: usize = 512;
+
+enum Partials {
+    Plain(Vec<(Region, Mask)>),
+    Shared(Box<Shared>),
+}
+
+impl Default for Partials {
+    fn default() -> Self {
+        Self::Plain(Vec::new())
+    }
+}
+
+struct Shared {
+    rows: Vec<(Region, usize)>,
+    masks: Vec<Mask>,
+    // Only used while recording. Bound the lookup even if a drag goes
+    // from a straight edge into highly irregular terrain.
+    lookup: hashbrown::HashTable<usize>,
+    hasher: hashbrown::DefaultHashBuilder,
+}
+
+impl Shared {
+    fn sample(entries: &[(Region, Mask)]) -> Option<Box<Self>> {
+        let mut shared = Self {
+            rows: Vec::with_capacity(SAMPLE),
+            masks: Vec::new(),
+            lookup: hashbrown::HashTable::with_capacity(SAMPLE),
+            hasher: Default::default(),
+        };
+        for &(r, mask) in entries {
+            shared.push(r, mask);
+            if shared.masks.len() > SAMPLE * 3 / 4 {
+                return None;
+            }
+        }
+        Some(Box::new(shared))
+    }
+
+    fn push(&mut self, region: Region, mask: Mask) {
+        // Long straight edges often have a single mask for the entire drag.
+        if self.masks.first() == Some(&mask) {
+            self.rows.push((region, 0));
+            return;
+        }
+        let hash = self.hasher.hash_one(mask);
+        let slot = if let Some(&slot) = self.lookup.find(hash, |&i| self.masks[i] == mask) {
+            slot
+        } else {
+            let slot = self.masks.len();
+            self.masks.push(mask);
+            if slot < SAMPLE {
+                self.lookup
+                    .insert_unique(hash, slot, |&i| self.hasher.hash_one(self.masks[i]));
+            }
+            slot
+        };
+        self.rows.push((region, slot));
+    }
+}
+
+impl Partials {
+    #[inline]
+    fn push(&mut self, region: Region, mask: Mask) {
+        match self {
+            Self::Shared(shared) => shared.push(region, mask),
+            Self::Plain(entries) => {
+                entries.push((region, mask));
+                if entries.len() == SAMPLE
+                    && let Some(shared) = Shared::sample(entries)
+                {
+                    *self = Self::Shared(shared);
+                }
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Plain(entries) => entries.len(),
+            Self::Shared(shared) => shared.rows.len(),
+        }
+    }
+
+    fn trim(&mut self) {
+        match self {
+            Self::Plain(entries) if entries.len() >= 256 => entries.shrink_to_fit(),
+            Self::Plain(_) => (),
+            Self::Shared(shared) => {
+                shared.lookup = hashbrown::HashTable::new();
+                shared.rows.shrink_to_fit();
+                shared.masks.shrink_to_fit();
+            }
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (Region, &Mask)> {
+        let (plain, rows, masks) = match self {
+            Self::Plain(entries) => (entries.as_slice(), &[][..], &[][..]),
+            Self::Shared(shared) => (&[][..], shared.rows.as_slice(), shared.masks.as_slice()),
+        };
+        plain
+            .iter()
+            .map(|(r, mask)| (*r, mask))
+            .chain(rows.iter().map(move |&(r, slot)| (r, &masks[slot])))
+    }
+}
+
 #[derive(Default)]
 pub struct Changes {
     runs: Vec<Run>,
-    partial: Vec<(Region, Mask)>,
+    partial: Partials,
     len: usize,
     partial_key_changes: usize,
+    previous_count: Option<(Weak<World>, u64)>,
 }
 
 impl Changes {
     /// Record raw CSV exceptions in increasing (x, z) order. A delta
     /// equal to the old mask removes its key, and undo recreates it.
+    #[inline]
     pub(super) fn push(&mut self, region: Region, before: Option<&Mask>, bits: Mask) {
         if bits == Mask::FULL {
             self.push_full(region);
         } else if !bits.is_empty() {
             self.partial_key_changes += usize::from(before.is_none_or(|mask| *mask == bits));
             self.len += 1;
-            self.partial.push((region, bits));
+            self.partial.push(region, bits);
         }
     }
 
@@ -54,9 +169,30 @@ impl Changes {
     pub(super) fn trim(&mut self) {
         // A long drag can leave megabytes of spare capacity in each
         // of the 20 undo steps. Leave short strokes alone.
-        if self.partial.len() >= 256 {
-            self.partial.shrink_to_fit();
-        }
+        self.partial.trim();
+    }
+
+    // Undo and redo visit the two sides of this edit in strict alternation.
+    // Reuse the count only for the very same immutable world index. A weak
+    // reference lets the old region map drop immediately on reload.
+    pub(super) fn swap_count(
+        &mut self,
+        world: Option<&Arc<World>>,
+        selected: &Selection,
+        count: &mut u64,
+    ) {
+        let previous = self.previous_count.take();
+        *count = world.map_or(0, |world| {
+            let key = Arc::downgrade(world);
+            let cached = previous.filter(|(index, _)| index.ptr_eq(&key));
+            self.previous_count = Some((key, *count));
+            cached.map_or_else(|| world.count_selected(selected), |(_, n)| n)
+        });
+    }
+
+    pub(super) fn forget_count(&mut self) {
+        // A stroke can cross the bulk threshold when its key count changes.
+        self.previous_count = None;
     }
 
     pub(super) fn prefer_patch(&self) -> bool {
@@ -110,7 +246,7 @@ impl Changes {
             {
                 return whole.next().map(|key| (key, &Mask::FULL));
             }
-            partial.next().map(|(key, mask)| (*key, mask))
+            partial.next()
         })
     }
 
@@ -153,7 +289,7 @@ impl Changes {
     /// Bulk-load in order. Rebuilding is cheaper than separate tree searches
     /// and a potential copy-on-write clone for each broad sweep.
     pub(super) fn merged(&self, base: &Selection) -> Selection {
-        if self.partial.is_empty() {
+        if self.partial.len() == 0 {
             return Selection {
                 inverted: base.inverted,
                 regions: self.merge_full(base),
@@ -188,6 +324,68 @@ pub(super) fn xor(before: &Mask, bits: &Mask) -> Mask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_and_irregular_strokes_keep_masks_inline() {
+        let mut changes = Changes::default();
+        for z in 0..SAMPLE as i32 - 1 {
+            changes.push(Region(0, z), None, Mask([1; 16]));
+        }
+        changes.trim();
+        assert!(matches!(changes.partial, Partials::Plain(_)));
+
+        let mut changes = Changes::default();
+        for z in 1..=2048 {
+            changes.push(Region(0, z), None, Mask([z as u64; 16]));
+        }
+        changes.trim();
+        assert!(matches!(changes.partial, Partials::Plain(_)));
+        assert!(changes.iter().all(|(r, &m)| m == Mask([r.1 as u64; 16])));
+    }
+
+    #[test]
+    fn repeated_masks_keep_order_and_key_changes_when_terrain_varies() {
+        let mut changes = Changes::default();
+        let entries = (-1024..1024).map(|z: i32| {
+            let mut mask = Mask([z.rem_euclid(4) as u64 + 1; 16]);
+            if z > 0 {
+                mask.0[9] = z as u64;
+            }
+            if z % 7 == 0 {
+                mask = Mask::FULL;
+            }
+            (Region(-2, z), mask)
+        });
+        let mut base = Selection::default();
+        let mut expected = Selection::default();
+        for (r, mask) in entries.clone() {
+            let old = if r.1 % 2 == 0 { mask } else { Mask::FULL };
+            base.set_mask(r, old);
+            expected.set_mask(r, xor(&old, &mask));
+            changes.push(r, Some(&old), mask);
+        }
+        changes.trim();
+        let Partials::Shared(shared) = &changes.partial else {
+            panic!("expected shared edge masks");
+        };
+        assert_eq!(shared.lookup.capacity(), 0);
+        assert_eq!(
+            shared.masks.len(),
+            4 + (1..1024).filter(|z| z % 7 != 0).count()
+        );
+        assert!(changes.iter().map(|(r, &m)| (r, m)).eq(entries));
+        assert_eq!(
+            changes.changed_keys(),
+            base.regions.len() - expected.regions.len()
+        );
+        assert_eq!(changes.merged(&base), expected);
+        assert_eq!(changes.merged(&expected), base);
+        let mut patched = base.clone();
+        changes.patch_masks(&mut patched);
+        assert_eq!(patched, expected);
+        changes.patch_masks(&mut patched);
+        assert_eq!(patched, base);
+    }
 
     #[test]
     fn full_columns_use_one_run_each_and_split_at_gaps_and_partial_masks() {

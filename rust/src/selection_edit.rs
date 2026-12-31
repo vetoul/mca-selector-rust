@@ -66,7 +66,12 @@ impl SelectionEdit {
 
     /// Apply or undo this edit. Counts use the live region masks because
     /// reloading the same world can add or remove chunks between edits.
-    pub fn swap(&mut self, selection: &mut Arc<Selection>, count: &mut u64, world: Option<&World>) {
+    pub fn swap(
+        &mut self,
+        selection: &mut Arc<Selection>,
+        count: &mut u64,
+        world: Option<&Arc<World>>,
+    ) {
         match self {
             Self::Replace(other) => {
                 std::mem::swap(selection, other);
@@ -106,9 +111,10 @@ impl SelectionEdit {
                 } else {
                     *selection = Arc::new(changes.merged(selection));
                 }
-                *count = world.map_or(0, |w| w.count_selected(selection));
+                changes.swap_count(world, selection, count);
             }
             Self::Toggle(changes) => {
+                changes.forget_count();
                 // Keep job snapshots immutable and invalidate weak overview
                 // and field preview caches even with a single strong owner.
                 let selected = Arc::make_mut(selection);
@@ -189,6 +195,7 @@ mod tests {
         w.regions
             .insert(Region(0, 0), Mask([0x5288_466a_ee0f_f032; 16]));
         w.count = w.regions.values().map(|m| u64::from(m.len())).sum();
+        let w = Arc::new(w);
         for inverted in [false, true] {
             let mut selected = Arc::new(Selection {
                 inverted,
@@ -245,6 +252,7 @@ mod tests {
         let mut w = world(4);
         w.regions.remove(&Region(-2, 0));
         w.count -= 1024;
+        let w = Arc::new(w);
         for inverted in [false, true] {
             let mut original = Selection {
                 inverted,
@@ -289,7 +297,8 @@ mod tests {
             (x - z) % 17 != 0
         });
         world.count = world.regions.values().map(|m| u64::from(m.len())).sum();
-        let reloaded = self::world(13);
+        let world = Arc::new(world);
+        let reloaded = Arc::new(self::world(13));
         for inverted in [false, true] {
             let full = Selection {
                 inverted,
@@ -341,7 +350,7 @@ mod tests {
 
     #[test]
     fn undo_uses_reloaded_masks_and_preserves_job_snapshots() {
-        let mut w = world(2);
+        let mut w = Arc::new(world(2));
         let mut selected = Arc::<Selection>::default();
         let mut count = 0;
         let drag = Rect {
@@ -362,8 +371,9 @@ mod tests {
         assert_eq!(count, w.count - 30);
         replace.swap(&mut selected, &mut count, Some(&w));
         assert_eq!(count, 0);
-        w.regions.remove(&Region(0, 0));
-        w.count -= 1024;
+        let changed = Arc::get_mut(&mut w).unwrap();
+        changed.regions.remove(&Region(0, 0));
+        changed.count -= 1024;
         replace.swap(&mut selected, &mut count, Some(&w));
         assert_eq!(count, w.count - 14);
         invert.swap(&mut selected, &mut count, Some(&w));
@@ -380,7 +390,7 @@ mod tests {
     #[ignore = "manual timing of pointer edits over a 4M chunk world"]
     fn time_selection_edits() {
         use std::{hint::black_box, time::Instant};
-        let w = world(32);
+        let w = Arc::new(world(32));
         for add in [false, true] {
             let base = Selection {
                 regions: if add {
