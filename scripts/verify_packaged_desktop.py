@@ -14,6 +14,7 @@ the terrain is ready, without sending keyboard shortcuts.
 import argparse
 import ctypes as ct
 from ctypes import wintypes as win
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 import hashlib
 import os
@@ -69,6 +70,11 @@ if sys.platform == "win32":
     send_timeout = api(user, "SendMessageTimeoutW", ct.c_ssize_t, win.HWND, win.UINT, win.WPARAM,
                win.LPARAM, win.UINT, win.UINT, ct.POINTER(ct.c_size_t))
     scan_code = api(user, "MapVirtualKeyW", win.UINT, win.UINT, win.UINT)
+    thread_id = api(kernel, "GetCurrentThreadId", win.DWORD)
+    use_desktop = api(user, "SetThreadDesktop", win.BOOL, win.HANDLE)
+    peek = api(user, "PeekMessageW", win.BOOL, ct.POINTER(win.MSG), win.HWND, win.UINT, win.UINT, win.UINT)
+    attach = api(user, "AttachThreadInput", win.BOOL, win.DWORD, win.DWORD, win.BOOL)
+    set_keyboard = api(user, "SetKeyboardState", win.BOOL, ct.POINTER(ct.c_ubyte))
     create_process = api(kernel, "CreateProcessW", win.BOOL, win.LPCWSTR, win.LPWSTR,
                          ct.c_void_p, ct.c_void_p, win.BOOL, win.DWORD, ct.c_void_p,
                          win.LPCWSTR, ct.POINTER(StartupInfo), ct.POINTER(ProcessInfo))
@@ -112,6 +118,27 @@ class Editor:
     def send(self, window, message, key=0, params=0):
         require(self.running() and self.owns(window), "Editor window changed")
         checked(post(window, message, key, params))
+
+    @contextmanager
+    def test_keyboard(self, window):
+        # Posted WM_KEYDOWN messages do not update Windows' modifier state.
+        # Use a neutral key table shared only with our private editor thread.
+        # SetThreadDesktop affects this worker, without switching desktops.
+        checked(use_desktop(self.desktop))
+        peek(ct.byref(win.MSG()), None, 0, 0, 0)  # Create the worker's message queue.
+        pid = win.DWORD()
+        target = owner(window, ct.byref(pid))
+        require(self.running() and pid.value == self.child.pid and target == self.child.tid,
+                "Unexpected editor input thread")
+        worker = thread_id()
+        checked(attach(worker, target, True))
+        try:
+            checked(set_keyboard((ct.c_ubyte * 256)()))
+            yield
+        finally:
+            detached = attach(worker, target, False)
+            if not detached and self.running():
+                checked(detached)
 
     def key(self, window, key, *events, hold=False):
         self.read_events([])
@@ -243,14 +270,13 @@ def exercise(folder, root, world, locale, *, shutdown, cycles=1):
     indexed = r"desktop_index regions=4 chunks=4096 "
     complete = r"visible=4 ready=4 failed=0 .*view=terrain"
 
+    ready = "desktop_ready " + complete
+
     def transition(action):
         return (f"view_change action={action} visible=4 ", f"view_ready action={action} " + complete)
 
-    with launch(args, root, profile(root)) as editor:
-        ready = "desktop_ready " + complete
-        editor.expect(indexed, ready)
-        window = editor.window()
-        if not shutdown:
+    def shortcuts(editor, window):
+        with editor.test_keyboard(window):
             for cycle in range(1, cycles + 1):
                 try:
                     editor.key(window, ord("H"), *transition("overlay"), hold=True)
@@ -263,6 +289,15 @@ def exercise(folder, root, world, locale, *, shutdown, cycles=1):
                 except Exception as error:
                     error.add_note(f"Shortcut cycle {cycle}/{cycles}")
                     raise
+
+    with launch(args, root, profile(root)) as editor:
+        editor.expect(indexed, ready)
+        window = editor.window()
+        if not shutdown:
+            # A new worker has no windows on the interactive desktop. Let
+            # it exit before the test desktop and process handles are closed.
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                worker.submit(shortcuts, editor, window).result()
         editor.close(window)
         editor.read_events([], final=True)
 
