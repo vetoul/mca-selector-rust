@@ -55,8 +55,8 @@ impl<'a> Sections<'a> {
             && let Some(rest) = input.bytes.strip_prefix(*encoded)
         {
             input.bytes = rest;
-            // Membership predicates have already seen every name in this
-            // list. Full projections retain the original order and repeats.
+            // Every block filter has already seen these names. Keep repeats
+            // only when comparing the complete walk against a full decoder.
             if !self.membership {
                 self.blocks.extend_from_within(entries.clone());
             }
@@ -97,6 +97,7 @@ impl<'a> SectionNames<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn blocks(bytes: &'a [u8], names: bool) -> Option<Self> {
         Self::scan::<true, false>(bytes, names, Layer::Terrain, false)
     }
@@ -105,6 +106,7 @@ impl<'a> SectionNames<'a> {
         Self::scan::<false, true>(bytes, names, Layer::Terrain, false)
     }
 
+    #[cfg(test)]
     pub(crate) fn both(bytes: &'a [u8], names: bool) -> Option<Self> {
         Self::scan::<true, true>(bytes, names, Layer::Terrain, false)
     }

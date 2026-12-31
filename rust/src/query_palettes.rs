@@ -138,13 +138,16 @@ impl<'a> Palettes<'a> {
     pub fn read(bytes: &'a [u8], projection: Projection, lists: Lists) -> Option<Self> {
         use crate::nbt_wire::SectionNames;
         let names = lists == Lists::Names;
-        if let Some(raw) = match (projection.blocks, projection.biomes) {
-            (Some(Blocks::Selected(_)), biomes) => SectionNames::membership(bytes, names, biomes),
-            (Some(Blocks::All), false) => SectionNames::blocks(bytes, names),
-            (Some(Blocks::All), true) => SectionNames::both(bytes, names),
-            (None, true) => SectionNames::biomes(bytes, names),
-            (None, false) => return None,
-        } {
+        // Even exact block filters compare sets of stored names. The limit
+        // on numeric probes only applies to the fallback for older chunks.
+        let raw = if projection.needs_blocks() {
+            SectionNames::membership(bytes, names, projection.biomes)
+        } else if projection.biomes {
+            SectionNames::biomes(bytes, names)
+        } else {
+            return None;
+        };
+        if let Some(raw) = raw {
             // The wire reader can decode both layouts. Defer conflicting
             // storage to the checked reader for a chunk and section path.
             if raw.grid.is_some() && raw.has_section_biomes {
@@ -388,6 +391,37 @@ mod tests {
     }
 
     #[test]
+    fn exact_and_long_filters_visit_each_consecutive_named_palette_once() -> anyhow::Result<()> {
+        use super::super::{Op, palette_filter::PaletteSet};
+
+        let wanted =
+            ["stone", "dirt", "sand", "clay", "gravel"].map(|name| format!("minecraft:{name}"));
+        let base = nbt!({"block_states":{"palette":wanted.clone()},
+            "biomes":{"palette":["minecraft:plains"]}});
+        for changed in [false, true] {
+            let mut sections = vec![base.clone(); 24];
+            if changed {
+                sections[23] = nbt!({"block_states":{"palette":["minecraft:gold_block"]},
+                    "biomes":{"palette":["minecraft:forest"]}});
+            }
+            let bytes = fastnbt::to_bytes(&nbt!({"DataVersion":5141,"sections":sections}))?;
+            for plan in [BLOCKS, BOTH] {
+                let actual = Palettes::read(&bytes, plan, Lists::Skip).unwrap();
+                assert_eq!(actual.blocks.len(), wanted.len() + usize::from(changed));
+                assert_eq!(actual.biomes.len(), if plan.biomes { 24 } else { 0 });
+                for (op, expected) in [(Op::Eq, !changed), (Op::Ne, changed), (Op::All, true)] {
+                    let filter = PaletteSet::identifiers(op, &wanted);
+                    assert_eq!(
+                        filter.matches(op, actual.blocks.iter().map(Name::as_str)),
+                        expected
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn partial_palettes_require_bounded_membership_tests() -> anyhow::Result<()> {
         for text in [
             "Palette contains stone",
@@ -439,7 +473,8 @@ mod tests {
     #[ignore = "requires the MCWorldLib copy at MCA_SELECTOR_ENTITY_FIXTURE"]
     fn compare_named_block_projection() -> anyhow::Result<()> {
         use super::super::{get, list, short};
-        use crate::{region::Reader, world::World};
+        use crate::{nbt_wire::SectionNames, region::Reader, world::World};
+        use std::collections::HashSet;
 
         let path = std::env::var_os("MCA_SELECTOR_ENTITY_FIXTURE").unwrap();
         let world = World::open(path.as_ref())?;
@@ -460,8 +495,21 @@ mod tests {
                 });
                 let actual = Palettes::read(&nbt, BLOCKS, Lists::Counts)
                     .expect("sample contains only named sections");
+                // Check order and repeats against the complete reader, then
+                // compare the names a filter sees, independent of duplicates.
+                let raw = SectionNames::blocks(&nbt, false);
+                let ordered = raw.as_ref().map_or(&actual.blocks, |raw| &raw.blocks);
                 assert!(
-                    actual.blocks.iter().map(Name::as_str).eq(expected),
+                    ordered.iter().map(Name::as_str).eq(expected.clone()),
+                    "{pos:?} {slot}"
+                );
+                assert_eq!(
+                    actual
+                        .blocks
+                        .iter()
+                        .map(Name::as_str)
+                        .collect::<HashSet<_>>(),
+                    expected.collect::<HashSet<_>>(),
                     "{pos:?} {slot}"
                 );
                 let lists = actual.lists.unwrap();
