@@ -56,6 +56,24 @@ python scripts/benchmark_biome_filters.py $before $after $jar --javafx $mods --m
 python scripts/benchmark_biome_filters.py $before $after $jar --javafx $mods --metadata --side 4 --vary-palettes --csv rotating.csv
 ```
 
+## Matching block palettes
+
+An exact eight-block search on 16,384 generated chunks took 25% less time when neighboring sections repeated a palette. With a different order in every section the gain was 2%. Both layouts placed the same blocks at the same coordinates.
+
+| DataVersion | Query | Palette order | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/0f6b1c6d3206ecdba7b9da8fb08ee28e14389573) | [Updated Rust](https://github.com/vetoul/mca-selector-rust/commit/8f5aec8cd0f05e12af5af8af12fdcdc888ee66cf) | Java 2.9 |
+| --- | --- | --- | ---: | ---: | ---: |
+| 3465 | Exact match | Repeated | 129.51 ms | 97.75 ms | 3,134.43 ms |
+| 3465 | Exact match | Rotating | 156.56 ms | 153.40 ms | Unmeasured |
+| 3465 | Contains all nine blocks | Repeated | 128.04 ms | 98.55 ms | 3,140.25 ms |
+| 3465 | Contains all nine blocks | Rotating | 154.74 ms | 152.59 ms | Unmeasured |
+
+These are median CLI times including startup on a Windows PC in use. Each program ran once to warm up, then six times in rotating order with one worker, one writer and a fresh application cache. Every launch matched the expected coordinates, 12,288 chunks for the exact search and 4,096 for the nine-block search. Input hashes and modification times stayed unchanged. Use the same CLI and Java paths as above.
+
+```powershell
+python scripts/benchmark_biome_filters.py $before $after $jar --javafx $mods --blocks --side 4 --rounds 6 --csv blocks.csv
+python scripts/benchmark_biome_filters.py $before $after --blocks --side 4 --rounds 6 --vary-palettes --csv blocks-rotating.csv
+```
+
 ## Editing numeric arrays
 
 Changing an array element used to decode the whole NBT record again. The editor now copies the decoded tree once, writes just the affected words and checks the entire array against the encoded bytes. In [ten alternating pairs](testing.md#desktop-workflows) on Windows, the updated Rust build took less time in every pair for each operation below. Both builds used the same test source with the desktop feature disabled.
