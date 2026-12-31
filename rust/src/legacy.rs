@@ -643,6 +643,30 @@ impl Palette {
             || variants(name).iter().any(|&state| self.contains(state))
     }
 
+    pub(crate) fn contains_exact_name(&self, name: &str) -> bool {
+        // Java 2.9 checks every original ID row for equality. Metadata
+        // within a row is interchangeable. Keep later aliases (such as
+        // single and double slabs) out of this rule.
+        match name {
+            "minecraft:comparator"
+            | "minecraft:daylight_detector"
+            | "minecraft:dead_bush"
+            | "minecraft:furnace"
+            | "minecraft:redstone_lamp"
+            | "minecraft:redstone_ore"
+            | "minecraft:redstone_torch"
+            | "minecraft:redstone_wall_torch"
+            | "minecraft:repeater" => {
+                let states = variants(name);
+                !states.is_empty()
+                    && states
+                        .chunk_by(|a, b| a >> 4 == b >> 4)
+                        .all(|row| row.iter().any(|&state| self.contains(state)))
+            }
+            _ => self.contains_name(name),
+        }
+    }
+
     pub(crate) fn covered_by(&self, allowed: &AllowedStates, names: &[String]) -> bool {
         // Extended IDs are outside the registry. Reject a nonempty high
         // mask even if the low byte happens to match an allowed block.

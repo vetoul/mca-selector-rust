@@ -75,6 +75,70 @@ fn modern_and_historical_names_share_counts_without_double_counting() -> Result<
 }
 
 #[test]
+fn exact_numeric_palettes_require_every_original_block_id() -> Result<()> {
+    // Each name occupies two rows in the Java 2.9 numeric block table.
+    // The first two columns contain one ID each. The third mixes both,
+    // the fourth adds stone, and the fifth contains only stone.
+    let cases: [(&str, u8, u8, u8); 9] = [
+        ("redstone_lamp", 123, 124, 0),
+        ("redstone_ore", 73, 74, 0),
+        ("redstone_torch", 75, 76, 5),
+        ("redstone_wall_torch", 75, 76, 1),
+        ("repeater", 93, 94, 0),
+        ("comparator", 149, 150, 0),
+        ("daylight_detector", 151, 178, 0),
+        ("dead_bush", 31, 32, 0),
+        ("furnace", 61, 62, 2),
+    ];
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("region");
+    fs::create_dir(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    for (z, &(_, a, b, meta)) in cases.iter().enumerate() {
+        for x in 0..5 {
+            let mut ids = vec![(if x == 1 { b } else { a }) as i8; 4096];
+            let mut data = vec![(meta * 17) as i8; 2048];
+            if x >= 2 {
+                ids[1] = b as i8;
+            }
+            if x == 3 {
+                ids[2] = 1;
+                data[1] &= !15;
+            } else if x == 4 {
+                ids.fill(1);
+                data.fill(0);
+            }
+            let chunk = nbt!({"DataVersion":1343,"Level":{"xPos":x as i32,"zPos":z as i32,
+                "Sections":[{"Y":3i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data)}]}});
+            writer.push(z * 32 + x, 1, &encode(&fastnbt::to_bytes(&chunk)?)?)?;
+        }
+    }
+    writer.finish()?;
+    let world = World::open(temp.path())?;
+    for (z, (name, ..)) in cases.into_iter().enumerate() {
+        for (op, expected) in [
+            ("=", [false, false, true, false, false]),
+            ("!=", [true, true, false, true, true]),
+            ("contains", [true, true, true, true, false]),
+            ("!contains", [false, false, false, false, true]),
+            ("intersects", [true, true, true, true, false]),
+        ] {
+            for extra in ["", " AND #TileEntities = 0"] {
+                let expr = format!("Palette {op} {name}{extra}");
+                let selected = Query::parse(&expr)?.run(&world, None)?;
+                let actual: [bool; 5] =
+                    std::array::from_fn(|x| selected.contains(x as i32, z as i32));
+                assert_eq!(actual, expected, "{expr}");
+            }
+        }
+    }
+    // Distinct aliases still refer to just one state.
+    let only_off = Query::parse("Palette = redstone_lamp_off")?.run(&world, None)?;
+    assert!(only_off.contains(0, 0) && !only_off.contains(2, 0));
+    Ok(())
+}
+
+#[test]
 fn custom_namespace_in_an_old_mapping_never_aliases_vanilla_blocks() -> Result<()> {
     use mca_selector::changes::NumericBlockError;
 

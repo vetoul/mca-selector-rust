@@ -29,7 +29,13 @@ impl Blocks {
                 &self.names,
                 // Numeric IDs represent registered blocks. A literal such as
                 // 'stone' can only occur in a palette with stored names.
-                |s| s.starts_with("minecraft:") && found.contains_name(s),
+                |s| {
+                    s.starts_with("minecraft:")
+                        && match op {
+                            Op::Eq | Op::Ne => found.contains_exact_name(s),
+                            _ => found.contains_name(s),
+                        }
+                },
                 || {
                     let allowed = self
                         .allowed
