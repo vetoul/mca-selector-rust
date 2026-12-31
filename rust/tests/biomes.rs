@@ -1356,6 +1356,38 @@ fn literal_biomes_keep_the_saved_namespace_in_every_projection() -> Result<()> {
 }
 
 #[test]
+fn quoted_numeric_biomes_keep_signed_ids_and_qualified_paths_distinct() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cells = |id| nbt!({"DataVersion":2730,"Level":{"Biomes":IntArray::new(vec![id;1024])}});
+    let input = [
+        cells(i32::MIN),
+        cells(i32::MAX),
+        cells(65537),
+        palette(3465, "minecraft:2147483648"),
+    ];
+    let world = write(&tmp.path().join("biomes"), &input)?;
+    for (x, name) in [
+        "-2147483648",
+        "+2147483647",
+        "65537",
+        "minecraft:2147483648",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let filter = format!(r#"Biome contains "'{name}'""#);
+        let mut wanted = Selection::default();
+        wanted.set(x as i32, 0, true);
+        assert_eq!(
+            Query::parse(&filter)?.run(&world, None)?,
+            wanted,
+            "{filter}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn qualified_numeric_biome_paths_do_not_select_unrelated_terrain() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut input = numeric(3).to_vec();

@@ -336,13 +336,43 @@ impl StoredMaps {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Span {
     pub min: i32,
-    /// Known height in sections for layouts with a numeric 3D biome grid.
-    /// Unfinished chunks can have a height before they have any biome IDs.
+    /// Height of a numeric 3D biome grid or a wrapped post-processing
+    /// grid. Unfinished chunks can have a height before any biome IDs.
     pub layers: Option<usize>,
     has_grid: bool,
     pub version: i64,
     inferred: bool,
     stored: StoredMaps,
+}
+
+// Light-only boundary markers sit outside the dimension. A section that
+// contains only biomes still pins its height in a wrapped 1.18 snapshot,
+// even though there are no block states for the surface scan.
+fn terrain_bounds(
+    tags: &Tags,
+    version: i64,
+    terrain: &[(i32, States<'_>)],
+) -> Result<Option<[i32; 2]>> {
+    let mut bounds = terrain
+        .last()
+        .zip(terrain.first())
+        .map(|(lo, hi)| [lo.0, hi.0]);
+    if (2834..2841).contains(&version)
+        && let Some(Value::List(rows)) = tags.get("Sections")
+    {
+        for row in rows {
+            if get(row, "biomes").is_some() {
+                let y = get(row, "Y")
+                    .and_then(section_coordinate)
+                    .context("missing biome section Y")?;
+                i8::try_from(y).context("invalid biome section Y")?;
+                let [low, high] = bounds.get_or_insert([y, y]);
+                *low = (*low).min(y);
+                *high = (*high).max(y);
+            }
+        }
+    }
+    Ok(bounds)
 }
 
 // A shifted 1.17 dimension can still be exactly 256 blocks tall.
@@ -351,17 +381,27 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
     use conic_worldmap::GridOrigin;
 
     let terrain = sections(tags)?;
-    let heights = terrain.iter().map(|(y, _)| *y);
+    let bounds = terrain_bounds(tags, version, &terrain)?;
+    let heights = || bounds.into_iter().flatten();
     let version = i32::try_from(version)?;
-    let fallback = match GridOrigin::for_sections(layers, version, heights) {
+    // 21w37a–21w42a use section palettes but still save Level without
+    // yPos. The Overworld is back to 24 sections, other dimensions to 16.
+    let wrapped_overworld = (2834..2841).contains(&version) && layers == 24;
+    let fallback = match GridOrigin::for_sections(layers, version, heights()) {
         GridOrigin::Fixed(y) => {
             // Exact endpoints can pin a custom origin without WORLD_SURFACE.
             // A cut may remove either one, so preserve the origin on write.
-            let custom = GridOrigin::standard_base(layers, version) != Some(y);
+            let custom = GridOrigin::standard_base(layers, version) != Some(y)
+                && !(wrapped_overworld && y == -4);
             if custom {
                 check_rows(tags, layers)?;
             }
             return Ok((y, custom));
+        }
+        GridOrigin::FromSurface { .. }
+            if wrapped_overworld && heights().all(|y| (-4..20).contains(&y)) =>
+        {
+            Some(-4)
         }
         GridOrigin::FromSurface { fallback } => fallback,
     };
@@ -398,9 +438,7 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
         return Ok((min, false));
     }
     ensure!(
-        terrain
-            .iter()
-            .all(|(y, _)| (min..min + layers as i32).contains(y)),
+        heights().all(|y| (min..min + layers as i32).contains(&y)),
         BiomeGridError::TerrainOutsideGrid
     );
     check_rows(tags, layers)?;
@@ -489,9 +527,9 @@ pub(crate) fn light_marker(tags: &Tags) -> bool {
 
 // Starting with 21w06a, a dimension's PostProcessing list has one row
 // per section, including empty sections above and below sparse terrain.
-// Later section palettes have their own height handling.
+// After packed tick migration, the new chunk format stores its own origin.
 pub(crate) fn processing_layers(tags: &Tags, version: i64) -> Result<Option<usize>> {
-    if !(2694..2834).contains(&version) {
+    if !(2694..2841).contains(&version) {
         return Ok(None);
     }
     match tags.get("PostProcessing") {
@@ -507,14 +545,11 @@ pub(crate) fn processing_layers(tags: &Tags, version: i64) -> Result<Option<usiz
 }
 
 impl Span {
-    // sections() sorts terrain from top to bottom and excludes light markers.
-    fn keeps_bounds(self, terrain: &[(i32, States<'_>)]) -> bool {
-        self.layers.is_some_and(|layers| {
-            terrain.last().is_some_and(|(y, _)| *y == self.min)
-                && terrain
-                    .first()
-                    .is_some_and(|(y, _)| *y == self.min + layers as i32 - 1)
-        })
+    fn keeps_bounds(self, tags: &Tags, terrain: &[(i32, States<'_>)]) -> Result<bool> {
+        let bounds = terrain_bounds(tags, self.version, terrain)?;
+        Ok(self
+            .layers
+            .is_some_and(|layers| bounds == Some([self.min, self.min + layers as i32 - 1])))
     }
 
     // Before 21w06a, ordinary Anvil columns have 16 sections even when
@@ -532,10 +567,11 @@ impl Span {
     }
 
     pub fn read(root: &Value) -> Result<Self> {
+        let level = get(root, "Level");
         let version = get(root, "DataVersion")
+            .or_else(|| level.and_then(|tags| get(tags, "DataVersion")))
             .and_then(Value::as_i64)
             .unwrap_or_default();
-        let level = get(root, "Level");
         let Value::Compound(tags) = level.unwrap_or(root) else {
             bail!("invalid terrain chunk")
         };
@@ -719,7 +755,7 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
         );
         // Unfinished terrain has no runtime heightmaps to carry the origin.
         ensure!(
-            !span.inferred || span.keeps_bounds(&sections(tags)?),
+            !span.inferred || span.keeps_bounds(tags, &sections(tags)?)?,
             BiomeGridError::LastSurface
         );
         return Ok(false);
@@ -819,7 +855,9 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
     }
     let maps = scan::<5, _>(&sections, enabled, |state| classify(state, column))?;
     ensure!(
-        !span.inferred || maps[0].iter().any(Option::is_some) || span.keeps_bounds(&sections),
+        !span.inferred
+            || maps[0].iter().any(Option::is_some)
+            || span.keeps_bounds(tags, &sections)?,
         BiomeGridError::LastSurface
     );
     let mut changed = false;

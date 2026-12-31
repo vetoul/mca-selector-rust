@@ -549,12 +549,9 @@ impl Batch {
             }
             let replaced = match &self.replacements {
                 Some(rules) => {
-                    rules.prepare_air(
-                        body,
-                        version,
-                        span.context("missing terrain dimensions")?,
-                    )?;
-                    rules.apply(body, version, chunk, legacy, records, sites)?
+                    let span = span.context("missing terrain dimensions")?;
+                    rules.prepare_air(body, version, span)?;
+                    rules.apply(body, version, chunk, legacy.then_some(span), records, sites)?
                 }
                 None => Outcome::Unchanged,
             };

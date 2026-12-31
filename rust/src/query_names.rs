@@ -1,7 +1,7 @@
 //! A misspelling under NOT, != or !contains can select the entire world.
 //! Resolve identifiers before evaluating any chunk, in positive clauses too.
 //! A quoted literal opts out of registry lookup for modded or future saves.
-use super::{short, syntax};
+use super::{FilterRange, short, syntax};
 use anyhow::{Result, ensure};
 use std::{collections::HashSet, fmt, sync::LazyLock};
 
@@ -104,14 +104,29 @@ fn known(field: &str, name: &str) -> bool {
 }
 
 pub(super) fn parse<'a>(field: &str, item: &'a str) -> Result<&'a str> {
-    let name = item.trim();
-    if let Some(literal) = name.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
-        && !literal.trim().is_empty()
-    {
-        return Ok(literal);
+    let item = item.trim();
+    let literal = item
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .filter(|s| !s.trim().is_empty());
+    let name = literal.unwrap_or(item);
+    // Quoting skips the registry, but a bare decimal is still a biome ID.
+    // An overflowing ID must not become a never-matching palette literal.
+    if field == "biome" {
+        let digits = name.strip_prefix(['-', '+']).unwrap_or(name);
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            ensure!(
+                name.parse::<i32>().is_ok(),
+                FilterRange {
+                    min: i32::MIN,
+                    max: i32::MAX,
+                }
+            );
+            return Ok(name);
+        }
     }
     ensure!(
-        known(field, name),
+        literal.is_some() || known(field, name),
         UnknownFilterName {
             field: field.to_owned(),
             name: name.to_owned()
@@ -164,6 +179,25 @@ mod tests {
             ] {
                 let error = Query::parse(&source).err().expect(&source);
                 assert!(error.is::<UnknownFilterName>(), "{source}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn biome_filter_overflow_stops_the_entire_query() {
+        for id in [
+            "2147483648",
+            "+2147483648",
+            "-2147483649",
+            "9999999999999999999999",
+        ] {
+            for source in [
+                format!("Biome != {id}"),
+                format!(r#"Biome !contains "'{id}'""#),
+                format!(r#"xPos = 0 OR Biome intersects "plains,'{id}'""#),
+            ] {
+                let error = Query::parse(&source).err().expect(&source);
+                assert!(error.is::<FilterRange>(), "{source}: {error}");
             }
         }
     }

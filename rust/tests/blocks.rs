@@ -26,6 +26,8 @@ mod legacy_heights;
 mod notes;
 #[path = "blocks/numeric_aliases.rs"]
 mod numeric_aliases;
+#[path = "blocks/packed_ticks.rs"]
+mod packed_ticks;
 #[path = "blocks/pistons.rs"]
 mod pistons;
 #[path = "blocks/pots.rs"]

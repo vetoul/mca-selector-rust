@@ -171,7 +171,7 @@ fn stays_active(from: &str, props: Option<&Value>, rule: &Target) -> bool {
     active_properties(&rule.state.name, edits)
 }
 
-fn keep_named_update(from: &str, props: Option<&Value>, rule: &Target) -> bool {
+pub(super) fn keep_named_update(from: &str, props: Option<&Value>, rule: &Target) -> bool {
     if keeps_own_update(rule) {
         return true;
     }
@@ -255,7 +255,7 @@ fn water_tick(tick: &Value) -> bool {
     )
 }
 
-fn waterlogged(props: Option<&Value>) -> bool {
+pub(super) fn waterlogged(props: Option<&Value>) -> bool {
     props
         .and_then(|p| get(p, "waterlogged"))
         .and_then(Value::as_str)

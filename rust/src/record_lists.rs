@@ -120,6 +120,21 @@ impl Records {
         }
     }
 
+    /// Emptying a packed tick row does not shift later rows. A preceding
+    /// DeleteSections may already have cleared other rows in the same list.
+    pub fn clear_row(&mut self, name: &'static str, count: usize, row: usize) -> Result<()> {
+        let order = self.lists.entry(name).or_insert_with(|| ListOrder {
+            positions: (0..count as u32).map(Some).collect(),
+            keep_empty_rows: true,
+        });
+        *order
+            .positions
+            .get_mut(row)
+            .context("missing original tick row")? = None;
+        order.keep_empty_rows = true;
+        Ok(())
+    }
+
     pub fn palette(&mut self, key: &'static str, section: usize, indices: PaletteOrder) {
         self.palettes.insert((key.as_bytes(), section), indices);
     }

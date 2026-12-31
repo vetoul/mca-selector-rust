@@ -145,6 +145,8 @@ mod doors;
 mod legacy_properties;
 #[path = "note_blocks.rs"]
 mod notes;
+#[path = "packed_ticks.rs"]
+mod packed_ticks;
 #[path = "structure_blocks.rs"]
 mod structure_blocks;
 use container_changes::ContainerChanges;
@@ -1075,6 +1077,7 @@ impl ChunkRules<'_> {
         chunk: Point,
         work: &mut Pending,
         sites: Option<&mut Affected>,
+        edits: &mut packed_ticks::SectionEdits<'_>,
     ) -> Result<Option<PaletteOrder>> {
         if t.contains_key("Blocks") {
             if !self.base.named.is_empty() {
@@ -1134,6 +1137,7 @@ impl ChunkRules<'_> {
             return Ok(None);
         }
         work.control_ticks.named(y, &states, &rules)?;
+        edits.filter_ticks(y, &states, &rules)?;
         let strings = states.palette[0].as_str().is_some();
         let fmt = if strings
             && !rules.iter().flatten().any(|(r, _)| {
@@ -1319,10 +1323,11 @@ impl Replacements {
         t: &mut Tags,
         version: i64,
         chunk: Point,
-        legacy: bool,
+        legacy_span: Option<crate::heights::Span>,
         moves: &mut Records,
         mut sites: Option<&mut Affected>,
     ) -> Result<Outcome> {
+        let legacy = legacy_span.is_some();
         for (key, coord) in [("xPos", chunk.0), ("zPos", chunk.1)] {
             if let Some(tag) = t.get(key) {
                 ensure!(
@@ -1344,10 +1349,9 @@ impl Replacements {
         if rules.changes_controls || rules.check_water_ticks {
             work.control_ticks = control_ticks::ControlTicks::read(t, chunk, &rules);
         }
-        if let Some(list) = t.get_mut(section_key) {
-            let Value::List(sections) = list else {
-                bail!("invalid section list")
-            };
+        if let Some((sections, mut edits)) =
+            packed_ticks::SectionEdits::split(t, section_key, legacy_span, moves)?
+        {
             if rules.changes_doors {
                 rules.validate_doors(sections, &work.tiles)?;
             }
@@ -1356,10 +1360,15 @@ impl Replacements {
                 let Value::Compound(tags) = section else {
                     bail!("invalid terrain section")
                 };
-                if let Some(order) =
-                    rules.section(tags, version, chunk, &mut work, sites.as_deref_mut())?
-                {
-                    moves.palette(section_key, index, order);
+                if let Some(order) = rules.section(
+                    tags,
+                    version,
+                    chunk,
+                    &mut work,
+                    sites.as_deref_mut(),
+                    &mut edits,
+                )? {
+                    edits.records.palette(section_key, index, order);
                 }
             }
         }
@@ -1711,7 +1720,8 @@ mod tests {
             moves: &mut Records,
             sites: Option<&mut Affected>,
         ) -> Result<bool> {
-            Ok(self.apply(t, version, chunk, legacy, moves, sites)? != Outcome::Unchanged)
+            let span = legacy.then(crate::heights::Span::default);
+            Ok(self.apply(t, version, chunk, span, moves, sites)? != Outcome::Unchanged)
         }
     }
 
