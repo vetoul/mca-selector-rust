@@ -56,6 +56,30 @@ python scripts/benchmark_biome_filters.py $before $after $jar --javafx $mods --m
 python scripts/benchmark_biome_filters.py $before $after $jar --javafx $mods --metadata --side 4 --vary-palettes --csv rotating.csv
 ```
 
+## Combining metadata and block filters
+
+On 16,384 generated 1.20.1 chunks, Rust and Java 2.9 returned identical selections for all six searches below. Each combines `Palette contains "gold_block"` with a metadata condition. The section list comes first on disk. Changing the palette order in each section preserves the block positions.
+
+| Condition | Matches | Order | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/f69a8a82055a225b82201549537c5dd5c1669303) | Updated Rust | Java 2.9 |
+|---|---:|---|---:|---:|---:|
+| Status = full | 4,096 | Repeated | 136.87 ms | 133.50 ms | 3,518.68 ms |
+| InhabitedTime < 1200 | 2,048 | Repeated | 127.10 ms | 132.30 ms | 3,443.95 ms |
+| Status = empty | 0 | Repeated | 117.33 ms | 113.52 ms | 3,409.35 ms |
+| Status = full | 4,096 | Rotating | 200.36 ms | 201.25 ms | 3,574.23 ms |
+| InhabitedTime < 1200 | 2,048 | Rotating | 170.22 ms | 167.75 ms | 3,470.26 ms |
+| Status = empty | 0 | Rotating | 133.08 ms | 132.42 ms | 3,380.47 ms |
+
+These Windows CLI medians include startup. After a warmup, six runs used all launch orders on the same PC while it was in use. Each launch had a fresh application cache, one processing thread and one writer. Median peak working set ranged from 8.30 to 8.64 MiB for the two Rust builds and 917 to 928 MiB for Java on JDK 24 with a 1 GiB heap limit. All input hashes and timestamps stayed unchanged.
+
+Checking each storage tag’s type and name together had a small effect. The six-run results above varied in both directions. In a separate 24-run comparison alternating just the Rust builds, the updated medians were 0.7–2.4% lower. Expect variation of this size on a shared PC.
+
+Set `$before` to the linked Rust revision’s CLI, `$after` to the updated CLI and use the [Java settings](testing.md#run-the-optional-windows-tests). Omit the JAR and JavaFX arguments and add `--rounds 24` for the Rust-only comparison. Choose a fresh CSV path each time.
+
+```powershell
+python scripts/benchmark_biome_filters.py $before $after $jar --javafx $mods --combined --side 4 --csv combined.csv
+python scripts/benchmark_biome_filters.py $before $after $jar --javafx $mods --combined --side 4 --vary-palettes --csv combined-rotating.csv
+```
+
 ## Matching block palettes
 
 An exact eight-block search on 16,384 generated chunks took 25% less time when neighboring sections repeated a palette. With a different order in every section the gain was 2%. Both layouts placed the same blocks at the same coordinates.

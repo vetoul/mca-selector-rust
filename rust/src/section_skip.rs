@@ -126,17 +126,21 @@ impl<'a> SkippedPalette<'a> {
     }
 
     pub(super) fn states(&mut self, input: &mut Walk<'a>, child_depth: usize) -> Option<()> {
+        // Match the complete tag type and key together. Storage can put
+        // either field first and can contain extension tags in any order.
         loop {
-            let tag = input.tag().ok()?;
-            if tag == Tag::End {
-                return Some(());
-            }
-            let key = input.string().ok()?;
-            if tag == Tag::List && key == b"palette" {
+            if let Some(rest) = input.bytes.strip_prefix(b"\x09\0\x07palette") {
+                input.bytes = rest;
                 self.list(input, child_depth)?;
-            } else if tag == Tag::LongArray && key == b"data" {
+            } else if let Some(rest) = input.bytes.strip_prefix(b"\x0c\0\x04data") {
+                input.bytes = rest;
                 skip_indices(input)?;
             } else {
+                let tag = input.tag().ok()?;
+                if tag == Tag::End {
+                    return Some(());
+                }
+                input.string().ok()?;
                 input.skip_values_at(tag, 1, child_depth).ok()?;
             }
         }

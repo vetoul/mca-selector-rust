@@ -97,6 +97,16 @@ METADATA_CASES = {
 }
 
 
+# All section lists precede the scalar tags on this 1.20.1 fixture.
+# Full status admits every chunk, activity admits half, empty admits none.
+GOLD = 'Palette contains "gold_block"'
+COMBINED_CASES = {
+    "status-gold": (3465, f"Status = full AND {GOLD}"),
+    "activity-gold": (3465, f"{ACTIVITY} AND {GOLD}"),
+    "reject-gold": (3465, f"Status = empty AND {GOLD}"),
+}
+
+
 ENTITY_NAMES = 'Entities contains "pig,cow"'
 ENTITY_CASES = {
     f"{era}-{case}": (version, query)
@@ -296,6 +306,12 @@ def run_case(root, programs, case, query, side, threads, writer, rounds):
 
     def matches(x, z):
         even, gold = x % 2 == 0, z % 4 == 1
+        if case == "reject-gold":
+            return False
+        if case == "status-gold":
+            return gold
+        if case == "activity-gold":
+            return even and gold
         if case == "branches":
             return even or gold
         if case in ("single", "pair") or query in (HAS_GOLD, START, ENTITY_NAMES):
@@ -316,7 +332,7 @@ def run_case(root, programs, case, query, side, threads, writer, rounds):
             output = root / f"{case}-{turn}-{name}.csv"
             command = [*programs[name], "-m", "select", "-w", world, "-q", query,
                        "--process-threads", str(threads), "--write-threads", "1", "-o", output]
-            if case in METADATA_CASES:
+            if case in METADATA_CASES or case in COMBINED_CASES:
                 # Each launch gets an empty application cache, including the warmup.
                 profile = output.with_suffix("")
                 profile.mkdir()
@@ -361,6 +377,7 @@ def main():
     mode.add_argument("--sets", action="store_true", help="Exercise 24-biome lists and merged numeric IDs")
     mode.add_argument("--numeric-biomes", action="store_true",
                       help="Scan 1.17 integer grids for one quoted ID and check exact inequality (Rust only)")
+    mode.add_argument("--combined", action="store_true", help="Check metadata and block palettes with fresh caches")
     mode.add_argument("--metadata", action="store_true", help="Time late activity and status fields with fresh caches")
     mode.add_argument("--entities", action="store_true", help="Check embedded and separate entity lists")
     mode.add_argument("--structures", action="store_true", help="Check structure references and starts")
@@ -396,6 +413,8 @@ def main():
             cases = MEMBERSHIP
         elif args.numeric_biomes:
             cases = NUMERIC_BIOMES
+        elif args.combined:
+            cases = COMBINED_CASES
         elif args.metadata:
             cases = METADATA_CASES
         elif args.structures:
@@ -409,7 +428,7 @@ def main():
                     generate_entities(root / "source", version, args.side)
                 else:
                     generate(root / "source", version, args.side, args.sets, args.vary_palettes,
-                             args.legacy_membership, args.structures, activity=args.metadata)
+                             args.legacy_membership, args.structures, activity=args.metadata or args.combined)
                 for case, (target, query) in cases.items():
                     if version == target:
                         rust_only = (version >= 5116 or case in ("set-exact", "numeric-exact")

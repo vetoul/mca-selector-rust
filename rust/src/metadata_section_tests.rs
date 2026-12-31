@@ -152,14 +152,18 @@ fn section_skips_match_the_generic_walk_after_single_byte_changes() -> Result<()
         assert_eq!(new.bytes, old.bytes);
         Ok(())
     };
-    check(&list)?;
-    for i in 0..list.len() {
-        let saved = list[i];
-        for tag in [0, 1, 7, 8, 9, 10, 11, 12, 0xff] {
-            list[i] = tag;
-            check(&list)?;
+    // Also mutate both orders of the modern palette and data headers,
+    // including their type, key length, spelling and compound terminator.
+    for mut list in [list, sections(false)?] {
+        check(&list)?;
+        for i in 0..list.len() {
+            let saved = list[i];
+            for tag in [0, 1, 7, 8, 9, 10, 11, 12, 0xff] {
+                list[i] = tag;
+                check(&list)?;
+            }
+            list[i] = saved;
         }
-        list[i] = saved;
     }
     Ok(())
 }
