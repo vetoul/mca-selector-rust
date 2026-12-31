@@ -926,34 +926,23 @@ impl Studio {
                     }
                 }
                 Message::Fields(result) => self.field_preview.complete(result),
-                Message::Markers(epoch, r, result) => {
+                Message::Markers(epoch, r, preview) => {
                     self.scanning.remove(&(epoch, r));
                     if self.epoch == epoch
                         && let Some(image) = self.images.get_mut(&r)
                     {
                         let cached = image.markers.get_or_insert_default();
-                        match result {
-                            Ok(layers) => {
-                                if layers.starts.is_some() {
-                                    cached.starts = layers.starts;
-                                }
-                                if layers.banners.is_some() {
-                                    cached.banners = layers.banners;
-                                }
-                            }
-                            Err(e) => {
-                                self.error = true;
-                                self.status =
-                                    ui_language::region_error("Could not load map markers", r, &e);
-                                // Avoid retrying a broken region every frame, and keep
-                                // any previously loaded layer available.
-                                if self.map.structures {
-                                    cached.starts.get_or_insert_default();
-                                }
-                                if self.map.banners {
-                                    cached.banners.get_or_insert_default();
-                                }
-                            }
+                        let layers = preview.layers;
+                        if layers.starts.is_some() {
+                            cached.starts = layers.starts;
+                        }
+                        if layers.banners.is_some() {
+                            cached.banners = layers.banners;
+                        }
+                        if let Some(error) = preview.warning {
+                            self.error = true;
+                            self.status =
+                                ui_language::region_error("Could not load map markers", r, &error);
                         }
                     }
                 }

@@ -152,7 +152,7 @@ pub enum Message {
         requested: Vec<Region>,
         rendered: Vec<(Region, Result<Image>)>,
     },
-    Markers(u64, Region, Result<mca_selector::structures::MapMarkers>),
+    Markers(u64, Region, mca_selector::structures::MarkerPreview),
 }
 
 pub fn open_layers(

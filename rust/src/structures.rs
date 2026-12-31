@@ -200,39 +200,104 @@ pub struct MapMarkers {
     pub banners: Option<BTreeMap<usize, Vec<Banner>>>,
 }
 
-/// Share the region file, decompression pass and scratch storage if the
-/// user enables both layers. Names never enter the structure start index.
+impl MapMarkers {
+    fn requested(structures: bool, banners: bool) -> Self {
+        Self {
+            starts: structures.then(Markers::new),
+            banners: banners.then(BTreeMap::new),
+        }
+    }
+}
+
+/// Strict callers must never mistake a partial index for a complete one.
 pub fn read_markers(
     dir: &Path,
     region: Region,
     structures: bool,
     banners: bool,
 ) -> Result<MapMarkers> {
+    scan_markers(dir, region, structures, banners, |_, error| Err(error))
+}
+
+/// The map can still display healthy points. Keep a single diagnostic,
+/// even when many chunks in the same region cannot be decoded.
+pub struct MarkerPreview {
+    pub layers: MapMarkers,
+    pub warning: Option<anyhow::Error>,
+}
+
+impl MarkerPreview {
+    pub fn read(dir: &Path, region: Region, structures: bool, banners: bool) -> Self {
+        let mut warning = None;
+        let result = scan_markers(dir, region, structures, banners, |slot, error| {
+            warning.get_or_insert_with(|| {
+                let (x, z) = region.chunk(slot);
+                error.context(format!("chunk {x}, {z}"))
+            });
+            Ok(())
+        });
+        match result {
+            Ok(layers) => Self { layers, warning },
+            Err(error) => Self::failed(structures, banners, error),
+        }
+    }
+
+    // A failed file open or worker must complete only the requested layers.
+    // Visibility switches may have changed while the job was running.
+    pub fn failed(structures: bool, banners: bool, error: anyhow::Error) -> Self {
+        Self {
+            layers: MapMarkers::requested(structures, banners),
+            warning: Some(error),
+        }
+    }
+}
+
+/// Share the region file, decompression pass and scratch storage if the
+/// user enables both layers. Names never enter the structure start index.
+fn scan_markers(
+    dir: &Path,
+    region: Region,
+    structures: bool,
+    banners: bool,
+    mut report: impl FnMut(usize, anyhow::Error) -> Result<()>,
+) -> Result<MapMarkers> {
     let mut file = Reader::open(dir, region)?;
-    let mut markers = MapMarkers {
-        starts: structures.then(Markers::new),
-        banners: banners.then(BTreeMap::new),
-    };
+    let mut markers = MapMarkers::requested(structures, banners);
     let (mut buf, mut data) = (Vec::new(), Vec::new());
-    let mut count = 0;
-    let mut remaining = 2048;
+    let mut remaining_starts = 8192;
+    let mut remaining_banners = 2048;
     for i in file.scan_order(file.mask) {
-        let (_, bytes) = file.decode_view(i, &mut buf, &mut data)?;
+        let bytes = match file.decode_view(i, &mut buf, &mut data) {
+            Ok((_, bytes)) => bytes,
+            Err(error) => {
+                report(i, error)?;
+                continue;
+            }
+        };
         if let Some(layer) = &mut markers.starts {
-            let ids =
-                starts(bytes).with_context(|| format!("invalid structure starts in slot {i}"))?;
-            if !ids.is_empty() {
-                count += ids.len();
-                ensure!(count <= 8192, "too many markers in one region");
-                layer.insert(i, ids);
+            match starts(bytes) {
+                Err(error) => report(
+                    i,
+                    error.context(format!("invalid structure starts in slot {i}")),
+                )?,
+                Ok(ids) if ids.len() > remaining_starts => {
+                    report(i, anyhow::anyhow!("too many markers in one region"))?;
+                }
+                Ok(ids) if !ids.is_empty() => {
+                    remaining_starts -= ids.len();
+                    layer.insert(i, ids);
+                }
+                Ok(_) => {}
             }
         }
         if let Some(layer) = &mut markers.banners {
-            let names = crate::nbt_wire::banners(bytes, region.chunk(i), remaining)
-                .with_context(|| format!("invalid banner data in slot {i}"))?;
-            if !names.is_empty() {
-                remaining -= names.len();
-                layer.insert(i, names);
+            match crate::nbt_wire::banners(bytes, region.chunk(i), remaining_banners) {
+                Err(error) => report(i, error.context(format!("invalid banner data in slot {i}")))?,
+                Ok(names) if !names.is_empty() => {
+                    remaining_banners -= names.len();
+                    layer.insert(i, names);
+                }
+                Ok(_) => {}
             }
         }
     }

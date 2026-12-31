@@ -208,9 +208,15 @@ impl Studio {
                 let (tx, dir, epoch) = (self.tx.clone(), world.layers.region.clone(), self.epoch);
                 rayon::spawn(move || {
                     let result = std::panic::catch_unwind(|| {
-                        structures::read_markers(&dir, r, need_starts, need_banners)
+                        structures::MarkerPreview::read(&dir, r, need_starts, need_banners)
                     })
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("Map marker reader failed")));
+                    .unwrap_or_else(|_| {
+                        structures::MarkerPreview::failed(
+                            need_starts,
+                            need_banners,
+                            anyhow::anyhow!("Map marker reader failed"),
+                        )
+                    });
                     let _ = tx.try_send(Message::Markers(epoch, r, result));
                 });
             }

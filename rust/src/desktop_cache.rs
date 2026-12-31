@@ -117,6 +117,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn failed_marker_scan_only_completes_the_requested_layer(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
+        let temp = tempfile::tempdir().unwrap();
+        view.update(cx, |s, cx| {
+            let r = Region(2, -1);
+            s.images.insert(r, image());
+            s.scanning.insert((s.epoch, r));
+            // A structures-only scan failed to open the file. The user
+            // switched layers before the worker's reply reached the UI.
+            let result = mca_selector::structures::MarkerPreview::read(temp.path(), r, true, false);
+            s.map.structures = false;
+            s.map.banners = true;
+            s.inbox.push_back(Message::Markers(s.epoch, r, result));
+            s.poll(cx);
+            assert!(s.error && s.scanning.is_empty());
+            let layers = s.images[&r].markers.as_ref().unwrap();
+            assert!(layers.banners.is_none(), "banners still need a scan");
+            assert!(layers.starts.as_ref().unwrap().is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn clearing_waits_for_renders_and_keeps_images_outside_original_view(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -147,7 +169,11 @@ mod tests {
             s.inbox.push_back(Message::Markers(
                 epoch,
                 outside,
-                Err(anyhow::anyhow!("stale")),
+                mca_selector::structures::MarkerPreview::failed(
+                    true,
+                    true,
+                    anyhow::anyhow!("stale"),
+                ),
             ));
             s.poll(cx);
             assert!(!s.busy && !s.error && matches!(s.cache_clear, CacheClear::Idle));

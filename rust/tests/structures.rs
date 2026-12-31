@@ -71,6 +71,86 @@ fn named_banners_read_legacy_json_and_native_names_without_changing_starts() -> 
 }
 
 #[test]
+fn marker_preview_keeps_healthy_chunks_and_independent_layers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    std::fs::create_dir(&dir)?;
+    let region = Region(-1, 0);
+    let path = dir.join(region.name());
+    let mut file = Writer::create(&path)?;
+    let mixed = nbt!({"structures":{"starts":42},"block_entities":[
+        {"id":"minecraft:banner","x":-511,"y":5,"z":4,"CustomName":"Port"}
+    ]});
+    file.push(0, 1, &encode(&fastnbt::to_bytes(&mixed)?)?)?;
+    // A missing external payload must not prevent reading the next slot.
+    file.push(1, 1, &[0, 0, 0, 1, 130])?;
+    let good = nbt!({"structures":{"starts":{"minecraft:fortress":{"id":"fortress"}}},
+        "block_entities":[{"id":"minecraft:banner","x":-479,"y":5,"z":4,"CustomName":"Gate"}]});
+    file.push(2, 1, &encode(&fastnbt::to_bytes(&good)?)?)?;
+    file.finish()?;
+    let original = std::fs::read(&path)?;
+
+    assert!(structures::read(tmp.path(), region).is_err());
+    assert!(structures::read_markers(&dir, region, false, true).is_err());
+    let preview = structures::MarkerPreview::read(&dir, region, true, true);
+    let warning = format!("{:#}", preview.warning.unwrap());
+    assert!(
+        warning.contains("chunk -32, 0") && warning.contains("structure starts"),
+        "{warning}"
+    );
+    let layers = preview.layers;
+    let starts = layers.starts.unwrap();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[&2], ["fortress"]);
+    let banners = layers.banners.unwrap();
+    assert_eq!(banners.len(), 2);
+    assert_eq!(banners[&0][0].name, "Port");
+    assert_eq!(banners[&2][0].name, "Gate");
+
+    let only = structures::MarkerPreview::read(&dir, region, false, true);
+    assert!(only.layers.starts.is_none());
+    assert_eq!(only.layers.banners.unwrap(), banners);
+    assert!(only.warning.unwrap().to_string().contains("chunk -31, 0"));
+    assert_eq!(std::fs::read(&path)?, original);
+    Ok(())
+}
+
+#[test]
+fn marker_preview_keeps_starts_when_the_banner_budget_is_full() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let region = Region(0, 0);
+    let mut file = Writer::create(&tmp.path().join(region.name()))?;
+    let names = (0..2048)
+        .map(|i| {
+            let (x, y, z) = (i % 16, i / 256, (i / 16) % 16);
+            nbt!({"id":"minecraft:banner","x":x,"y":y,"z":z,"CustomName":"Base"})
+        })
+        .collect::<Vec<_>>();
+    file.push(
+        0,
+        1,
+        &encode(&fastnbt::to_bytes(&nbt!({"block_entities":names}))?)?,
+    )?;
+    let extra = nbt!({"structures":{"starts":{"minecraft:igloo":{"id":"igloo"}}},
+        "block_entities":[{"id":"minecraft:banner","x":20,"y":5,"z":4,"CustomName":"Extra"}]});
+    file.push(1, 1, &encode(&fastnbt::to_bytes(&extra)?)?)?;
+    file.finish()?;
+
+    let preview = structures::MarkerPreview::read(tmp.path(), region, true, true);
+    let warning = format!("{:#}", preview.warning.unwrap());
+    assert!(
+        warning.contains("chunk 1, 0") && warning.contains("too many named banners"),
+        "{warning}"
+    );
+    let banners = preview.layers.banners.unwrap();
+    assert_eq!(banners.len(), 1);
+    assert_eq!(banners[&0].len(), 2048);
+    assert_eq!(preview.layers.starts.unwrap()[&1], ["igloo"]);
+    assert!(structures::read_markers(tmp.path(), region, true, true).is_err());
+    Ok(())
+}
+
+#[test]
 fn reference_footprints_and_start_points_are_distinct_across_versions() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("region");
