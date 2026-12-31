@@ -19,16 +19,19 @@ pub struct Preset {
 }
 
 impl Preset {
-    fn from_overlay(overlay: &Overlay, data: String) -> Self {
-        Self {
-            metric: overlay.metric,
-            low: overlay.low,
-            high: overlay.high,
-            data,
-            hues: overlay.hues(),
-            smooth: overlay.smooth,
+    fn prepare(style: &Overlay, data: &str) -> Result<(Self, Overlay)> {
+        ensure!(data.len() <= 4096, "Overlay data exceeds 4096 bytes");
+        let preset = Self {
+            metric: style.metric,
+            low: style.low,
+            high: style.high,
+            data: data.to_owned(),
+            hues: style.hues(),
+            smooth: style.smooth,
             enabled: true,
-        }
+        };
+        let overlay = preset.build()?;
+        Ok((preset, overlay))
     }
 
     pub fn build(&self) -> Result<Overlay> {
@@ -110,9 +113,7 @@ impl TryFrom<Vec<Preset>> for Presets {
 
 impl Presets {
     pub fn remember(&mut self, style: &Overlay, data: &str) -> Result<Overlay> {
-        ensure!(data.len() <= 4096, "Overlay data exceeds 4096 bytes");
-        let preset = Preset::from_overlay(style, data.to_owned());
-        let overlay = preset.build()?;
+        let (preset, overlay) = Preset::prepare(style, data)?;
         if let Some(i) = self.iter().position(|p| p.same_range(&preset)) {
             if !self[i].enabled {
                 self.toggle(i);
@@ -121,6 +122,22 @@ impl Presets {
             ensure!(self.len() < LIMIT, "Remove a preset before adding another");
             Arc::make_mut(&mut self.0).push(preset);
         }
+        Ok(overlay)
+    }
+
+    /// Update a range without changing its keyboard rotation order or enabled state.
+    pub fn replace(&mut self, index: usize, style: &Overlay, data: &str) -> Result<Overlay> {
+        ensure!(index < self.len(), "Choose a saved overlay");
+        let (mut preset, overlay) = Preset::prepare(style, data)?;
+        if self[index].same_range(&preset) {
+            return Ok(overlay);
+        }
+        ensure!(
+            !self.iter().any(|p| p.same_range(&preset)),
+            "Duplicate saved overlay"
+        );
+        preset.enabled = self[index].enabled;
+        Arc::make_mut(&mut self.0)[index] = preset;
         Ok(overlay)
     }
 
@@ -141,6 +158,55 @@ impl Presets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_preserves_disabled_slot_and_neighbours_at_capacity() -> Result<()> {
+        let mut list = Presets::default();
+        let mut style = Overlay::preset(Metric::Entities);
+        for i in 1..=LIMIT {
+            style.high = style.low + i as i64;
+            list.remember(&style, "")?;
+        }
+        let index = LIMIT / 2;
+        list.toggle(index);
+        let original = list.clone();
+        let blocks =
+            Overlay::parse(Metric::Blocks, "1", "64", Some((0.8, 0.1)))?.with_smoothing(true);
+        assert!(list.remember(&blocks, "sand").is_err());
+        let overlay = list.replace(index, &blocks, "sand")?;
+        assert_eq!(overlay, blocks.with_data("sand")?);
+        assert_eq!(list[index].build()?, overlay);
+        assert!(!list[index].enabled);
+        assert_eq!(original[index].metric, Metric::Entities);
+        assert_eq!(list[..index], original[..index]);
+        assert_eq!(list[index + 1..], original[index + 1..]);
+        assert_eq!(Presets::try_from(list.to_vec())?, list);
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_and_rejected_replacements_keep_the_snapshot() -> Result<()> {
+        let mut list = Presets::default();
+        let blocks = Overlay::preset(Metric::Blocks);
+        let entities = Overlay::preset(Metric::Entities);
+        list.remember(&blocks, "stone")?;
+        list.remember(&entities, "")?;
+        list.toggle(0);
+        let original = list.clone();
+        assert_eq!(list.replace(0, &blocks, "stone")?, blocks);
+        assert!(list.replace(1, &blocks, "stone").is_err());
+        assert!(list.replace(0, &entities, "").is_err());
+        assert!(list.replace(2, &blocks, "sand").is_err());
+        assert!(list.replace(0, &entities, "sand").is_err());
+        assert!(list.replace(1, &blocks, &"a".repeat(4097)).is_err());
+        let script = Overlay::preset(Metric::Script);
+        assert!(list.replace(0, &script, "1").is_err());
+        let mut invalid = blocks;
+        invalid.high = invalid.low;
+        assert!(list.replace(0, &invalid, "sand").is_err());
+        assert!(Arc::ptr_eq(&list.0, &original.0));
+        Ok(())
+    }
 
     #[test]
     fn snapshots_are_shared_until_an_actual_change_and_never_contain_scripts() -> Result<()> {

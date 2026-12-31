@@ -5,6 +5,8 @@ use mca_selector::overlay::{Metric, Overlay};
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static FLIP_BUTTON: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+    pub(super) static UPDATE_BUTTON: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
     pub(super) static METRIC_BUTTON: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
 
@@ -19,18 +21,44 @@ impl Studio {
         }
     }
 
-    pub(super) fn stale_overlay_action(&self, action: Action) -> bool {
-        let current = self.overlay_search();
-        let visible = self.map.open
+    pub(super) fn overlay_panel_visible(&self) -> bool {
+        self.map.open
             && self.map.section == map_controls::Section::Overlay
             && self.sidebar == Sidebar::Main
-            && self.world.is_some();
+            && self.world.is_some()
+            && self.png.is_none()
+            && self.dimension_picker.is_none()
+            && self.color_picker.is_none()
+    }
+
+    pub(super) fn stale_overlay_action(&self, action: Action) -> bool {
+        let current = self.overlay_search();
+        let visible = self.overlay_panel_visible();
         let allowed = |t| match t {
             Target::OverlayMetric => true,
             Target::OverlayBlock | Target::OverlayAdd => self.map.overlay.metric == Metric::Blocks,
             _ => false,
         };
         match action {
+            Action::Map(Control::FlipHues) | Action::Edit(Field::Hue(_)) => {
+                !visible || current.is_some() || self.map.hues.is_none()
+            }
+            Action::Map(Control::Hues | Control::Page(_) | Control::Remember) => {
+                !visible || current.is_some()
+            }
+            Action::Map(
+                Control::Choose(i)
+                | Control::Toggle(i)
+                | Control::Remove(i)
+                | Control::UpdatePreset(i),
+            ) => {
+                !visible
+                    || current.is_some()
+                    || i >= self.map.presets.len()
+                    || i / PAGE != self.preset_page()
+                    || (matches!(action, Action::Map(Control::UpdatePreset(_)))
+                        && !self.map.editing_preset(i))
+            }
             Action::Map(Control::FindOverlay(target)) => {
                 !visible || current.is_some() || !allowed(target)
             }
@@ -39,8 +67,7 @@ impl Studio {
             }
             Action::Edit(Field::Find(target)) if target.overlay() => current != Some(target),
             Action::Map(Control::Panel | Control::Section(_)) => false,
-            Action::Map(_)
-            | Action::Edit(Field::OverlayData | Field::Low | Field::High | Field::Hue(_)) => {
+            Action::Map(_) | Action::Edit(Field::OverlayData | Field::Low | Field::High) => {
                 current.is_some()
             }
             _ => false,
@@ -145,7 +172,21 @@ impl Studio {
                     .child(button(cx, "Hues", Action::Map(Control::Hues), enabled)),
             )
             .when(enabled, |p| {
-                p.child(label("HUES  ·  0 – 1")).child(
+                let header = row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(label("HUES  ·  0 – 1"))
+                    .child(button(
+                        cx,
+                        "Flip gradient",
+                        Action::Map(Control::FlipHues),
+                        false,
+                    ));
+                #[cfg(test)]
+                let header = header.on_children_prepainted(|buttons, _, _| {
+                    FLIP_BUTTON.set(buttons.last().copied());
+                });
+                p.child(header).child(self.gradient_track(cx)).child(
                     row()
                         .child(
                             div()
@@ -162,6 +203,12 @@ impl Studio {
                         ),
                 )
             })
+    }
+
+    fn preset_page(&self) -> usize {
+        self.map
+            .preset_page
+            .min(self.map.presets.len().saturating_sub(1) / PAGE)
     }
 
     pub(super) fn preset_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -185,7 +232,7 @@ impl Studio {
             return panel;
         }
         let last = (list.len() - 1) / PAGE;
-        let page = self.map.preset_page.min(last);
+        let page = self.preset_page();
         panel = panel.child(
             row()
                 .child(label("OVERLAY PRESETS"))
@@ -211,8 +258,10 @@ impl Studio {
                     ))
                 }),
         );
+        let cursor = self.map.preset_cursor();
         for (i, p) in list.iter().enumerate().skip(page * PAGE).take(PAGE) {
-            let current = self.map.active && p.matches(&self.map.overlay, &self.map.data);
+            let selected = self.map.editing_preset(i);
+            let current = selected || (self.map.active && cursor == Some(i));
             let caption = if p.data.is_empty() {
                 ui_language::metric_label(p.metric).to_string()
             } else {
@@ -294,6 +343,19 @@ impl Studio {
                             .child("×"),
                     ),
             );
+            if selected {
+                let update = row().justify_center().child(button(
+                    cx,
+                    "Update preset",
+                    Action::Map(Control::UpdatePreset(i)),
+                    false,
+                ));
+                #[cfg(test)]
+                let update = update.on_children_prepainted(|buttons, _, _| {
+                    UPDATE_BUTTON.set(buttons.first().copied());
+                });
+                panel = panel.child(update);
+            }
         }
         panel.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr(
             "N cycles enabled types. O cycles ranges. Save view defaults to keep presets.",
@@ -301,12 +363,7 @@ impl Studio {
     }
 
     pub(super) fn reveal_preset(&mut self) {
-        if let Some(i) = self
-            .map
-            .presets
-            .iter()
-            .position(|p| p.matches(&self.map.overlay, &self.map.data))
-        {
+        if let Some(i) = self.map.preset_cursor() {
             self.map.preset_page = i / PAGE;
         }
     }

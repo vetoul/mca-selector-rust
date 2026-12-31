@@ -9,6 +9,7 @@ pub(super) fn hue_fields(hues: Option<(f32, f32)>) -> Option<[String; 2]> {
 
 impl Settings {
     pub fn install(&mut self, overlay: Overlay, data: String) {
+        self.selected_preset = None;
         self.low = overlay.low.to_string();
         self.high = overlay.high.to_string();
         self.hues = hue_fields(overlay.hues());
@@ -28,6 +29,7 @@ impl Settings {
     pub fn remember(&mut self) -> Result<()> {
         let style = self.style_only()?;
         self.overlay = self.presets.remember(&style, &self.data)?;
+        self.selected_preset = self.matching_preset();
         self.active = true;
         Ok(())
     }
@@ -37,7 +39,46 @@ impl Settings {
             return Ok(());
         };
         self.install(preset.build()?, preset.data.clone());
+        self.selected_preset = Some(index);
         Ok(())
+    }
+
+    fn matching_preset(&self) -> Option<usize> {
+        self.presets
+            .iter()
+            .position(|p| p.matches(&self.overlay, &self.data))
+    }
+
+    // A draft can change any of the fields used for equality. Keep O anchored
+    // to the row being edited, even when Apply has updated the map.
+    pub fn preset_cursor(&self) -> Option<usize> {
+        self.selected_preset
+            .filter(|&i| self.editing_preset(i))
+            .or_else(|| self.matching_preset())
+    }
+
+    pub fn editing_preset(&self, index: usize) -> bool {
+        self.selected_preset == Some(index)
+            && self
+                .presets
+                .get(index)
+                .is_some_and(|p| p.metric == self.overlay.metric)
+    }
+
+    pub fn update_preset(&mut self, index: usize) -> Result<()> {
+        anyhow::ensure!(self.editing_preset(index), "Choose a saved overlay");
+        let style = self.style_only()?;
+        self.overlay = self.presets.replace(index, &style, &self.data)?;
+        self.active = true;
+        Ok(())
+    }
+
+    pub fn remove_preset(&mut self, index: usize) {
+        self.presets.remove(index);
+        self.selected_preset = self
+            .selected_preset
+            .filter(|&i| i != index)
+            .map(|i| if i > index { i - 1 } else { i });
     }
 
     /// O rotates enabled variants of this metric in creation order.
@@ -46,14 +87,11 @@ impl Settings {
             return None;
         }
         let count = self.presets.len();
-        let first = self
-            .presets
-            .iter()
-            .position(|p| p.matches(&self.overlay, &self.data))
-            .map_or(0, |i| i + 1);
-        (first..first + count).map(|i| i % count).find(|&i| {
+        let cursor = self.preset_cursor();
+        let first = cursor.map_or(0, |i| i + 1);
+        (first..count).chain(0..cursor.unwrap_or(0)).find(|&i| {
             let p = &self.presets[i];
-            p.enabled && p.metric == self.overlay.metric && !p.matches(&self.overlay, &self.data)
+            p.enabled && p.metric == self.overlay.metric
         })
     }
 
@@ -80,6 +118,27 @@ impl Settings {
 mod tests {
     use super::*;
     use mca_selector::overlay::Presets;
+
+    #[test]
+    fn rotation_follows_the_selected_slot_during_edits() -> Result<()> {
+        let mut map = Settings::default();
+        map.install(Overlay::preset(Metric::Blocks), "stone".into());
+        for block in ["stone", "sand", "dirt"] {
+            map.data = block.into();
+            map.remember()?;
+        }
+        map.choose(1)?;
+        map.data = "clay".into();
+        assert_eq!(map.next_range(), Some(2));
+        map.overlay = map.parsed()?;
+        assert_eq!(map.next_range(), Some(2));
+        map.presets.toggle(2);
+        assert_eq!(map.next_range(), Some(0));
+        map.presets.toggle(0);
+        assert_eq!(map.next_range(), None);
+        assert_eq!(map.presets[1].data, "sand");
+        Ok(())
+    }
 
     #[test]
     fn rotate_variants_then_types_then_off() -> Result<()> {

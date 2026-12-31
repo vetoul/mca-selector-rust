@@ -1450,6 +1450,86 @@ fn compact_errors_in_every_language() -> Result<()> {
 
 #[test]
 #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_gradient_in_every_language() -> Result<()> {
+    use overlay_controls::{FLIP_BUTTON, UPDATE_BUTTON};
+
+    compact_async(
+        "MCA_SELECTOR_GRADIENT_FRAMES",
+        async |cx, handle, output| {
+            let temp = tempfile::tempdir()?;
+            std::fs::create_dir(temp.path().join("region"))?;
+            let world = Arc::new(World::open(temp.path())?);
+            for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                cx.update_window(handle, |root, win, cx| -> Result<()> {
+                    let studio = root.downcast::<Studio>().unwrap();
+                    studio.update(cx, |s, cx| {
+                        ui_language::set(index);
+                        s.accept_index(world.clone());
+                        s.map = Settings::default();
+                        for control in [
+                            Control::Section(map_controls::Section::Overlay),
+                            Control::Hues,
+                            Control::Remember,
+                        ] {
+                            s.act(Action::Map(control), win, cx);
+                        }
+                    });
+                    win.draw(cx).clear(cx);
+                    let s = studio.read(cx);
+                    ensure!(!s.error && s.map.editing_preset(0), "{}", s.status);
+                    let scroll = s.panel_scroll(ScrollPanel::View).clone();
+                    let panel = scroll.bounds();
+                    let visible = |b: Bounds<Pixels>| !b.is_empty() && panel.intersect(&b) == b;
+                    ensure!(scroll.max_offset().x == px(0.), "{} overflow", lang.code);
+                    for (view, offset, button) in [
+                        ("hues", px(100.), &FLIP_BUTTON),
+                        ("preset", scroll.max_offset().y, &UPDATE_BUTTON),
+                    ] {
+                        scroll.set_offset(point(px(0.), -offset));
+                        win.draw(cx).clear(cx);
+                        button.set(None);
+                        win.draw(cx).clear(cx);
+                        ensure!(button.get().is_some_and(visible), "{} {view}", lang.code);
+                        let frame = win.render_to_image()?;
+                        if view == "hues" {
+                            let track = studio.read(cx).gradient.track.get();
+                            ensure!(
+                                visible(track) && track.size.width >= px(150.),
+                                "{}",
+                                lang.code
+                            );
+                            // Sample clear of the two default handles at red and blue.
+                            let pixel = |p: Pixels| (f32::from(p) * win.scale_factor()) as u32;
+                            for (hue, expected) in [
+                                (1_f32 / 3., [0, 255, 0]),
+                                (0.5, [0, 255, 255]),
+                                (5. / 6., [155, 12, 155]), // Dimmed beyond blue
+                            ] {
+                                let x = track.left() + px(9.) + (track.size.width - px(18.)) * hue;
+                                let rgb = frame.get_pixel(pixel(x), pixel(track.center().y)).0;
+                                ensure!(
+                                    rgb.into_iter()
+                                        .zip(expected)
+                                        .all(|(v, e)| v.abs_diff(e) < 64),
+                                    "{} hue {hue} rendered {rgb:?}",
+                                    lang.code
+                                );
+                            }
+                        }
+                        if let Some(dir) = &output {
+                            frame.save(dir.join(format!("{view}-{}.png", lang.code)))?;
+                        }
+                    }
+                    Ok(())
+                })??;
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
 fn compact_overlay_scale_in_every_language() -> Result<()> {
     compact_async("MCA_SELECTOR_SCALE_FRAMES", async |cx, handle, output| {
         let temp = tempfile::tempdir()?;

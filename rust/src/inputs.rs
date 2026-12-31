@@ -302,7 +302,8 @@ impl Studio {
             Field::High => ("high", &self.map.high),
             Field::Hue(i) => (
                 if i == 0 { "low-hue" } else { "high-hue" },
-                &self.map.hues.as_ref().expect("custom hues enabled")[i],
+                self.gradient
+                    .field(self.map.hues.as_ref().expect("custom hues enabled"), i),
             ),
             Field::ProcessThreads => ("process-threads", &self.processing.process),
             Field::WriteThreads => ("write-threads", &self.processing.write),

@@ -67,6 +67,8 @@ mod map_style;
 mod markers;
 #[path = "overlay_controls.rs"]
 mod overlay_controls;
+#[path = "overlay_gradient.rs"]
+mod overlay_gradient;
 #[path = "overlay_presets.rs"]
 mod overlay_presets;
 #[path = "overlay_scale.rs"]
@@ -400,6 +402,7 @@ struct Studio {
     display: Display,
     height: i32,
     height_picker: height_control::Picker,
+    gradient: overlay_gradient::Picker,
     color_picker: Option<Box<color_picker::Picker>>,
     #[cfg(all(test, windows))]
     swatches: Rc<[Cell<Bounds<Pixels>>; 4]>,
@@ -534,6 +537,7 @@ impl Studio {
             display: Display::default(),
             height: map_controls::DEFAULT_HEIGHT,
             height_picker: Default::default(),
+            gradient: Default::default(),
             color_picker: None,
             #[cfg(all(test, windows))]
             swatches: Default::default(),
@@ -1010,6 +1014,7 @@ impl Studio {
             self.release_panel_input();
         }
         self.height_picker.preview = None;
+        self.gradient.drag = None;
         self.stop_groovy_map();
         self.scripts.total = None;
         if let Some(t) = &mut self.timing {
@@ -1101,6 +1106,7 @@ impl Studio {
         self.color_picker = None;
         self.jump_anchor = None;
         self.height_picker.preview = None;
+        self.gradient.drag = None;
     }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
         // A click queued in the last frame must not reach the map through
@@ -1150,6 +1156,7 @@ impl Studio {
             self.editing = None;
         }
         self.height_picker.preview = None;
+        self.gradient.drag = None;
         self.jump_anchor = None;
         self.focus.focus(win, cx);
         self.sidebar = self.sidebar.after(action);
@@ -1479,7 +1486,10 @@ impl Studio {
         MapHover::at(chunk, self.camera.at(p))
     }
     fn down(&mut self, e: &MouseDownEvent, win: &mut Window, cx: &mut Context<Self>) {
-        if self.height_picker.preview.is_some() || self.scroll_drag.is_some() {
+        if self.height_picker.preview.is_some()
+            || self.gradient.drag.is_some()
+            || self.scroll_drag.is_some()
+        {
             return;
         }
         if let Some(owner) = self.map_button() {
@@ -1538,7 +1548,10 @@ impl Studio {
         cx.notify();
     }
     fn motion(&mut self, e: &MouseMoveEvent, win: &mut Window, cx: &mut Context<Self>) {
-        if self.world.is_none() || self.height_picker.preview.is_some() {
+        if self.world.is_none()
+            || self.height_picker.preview.is_some()
+            || self.gradient.drag.is_some()
+        {
             return;
         }
         let p = viewport::local(e.position, self.bounds.get());
@@ -1591,6 +1604,11 @@ impl Studio {
         true
     }
     fn up(&mut self, e: &MouseUpEvent, win: &mut Window, cx: &mut Context<Self>) {
+        if e.button == MouseButton::Left && self.gradient.drag.is_some() {
+            self.finish_gradient(e.position.x);
+            cx.notify();
+            return;
+        }
         if e.button == MouseButton::Left && self.height_picker.preview.take().is_some() {
             let y = self.height_picker.at(e.position.x);
             self.act(Action::Height(y - self.height), win, cx);
@@ -1667,6 +1685,7 @@ impl Studio {
             && (((self.builder.is_some() || self.inspector.is_some())
                 && cx.active_drag_cursor_style() == Some(CursorStyle::OpenHand)
                 && cx.stop_active_drag(win))
+                || self.gradient.drag.take().is_some()
                 || self.height_picker.preview.take().is_some())
         {
             cx.notify();
@@ -2247,6 +2266,10 @@ impl Render for Studio {
                     style.border_2().border_color(rgb(ACCENT))
                 })
                 .on_drop(cx.listener(Self::drop_files))
+            })
+            .when(self.gradient.drag.is_some(), |root| {
+                root.on_mouse_move(cx.listener(Self::drag_gradient))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))
             })
             .when(self.height_picker.preview.is_some(), |root| {
                 root.on_mouse_move(cx.listener(Self::drag_height))

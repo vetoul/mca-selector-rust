@@ -78,6 +78,7 @@ impl DimensionView {
         self.map.jump = std::mem::take(&mut session.jump);
         self.map.presets = std::mem::take(&mut session.presets);
         self.map.preset_page = session.preset_page;
+        self.map.selected_preset = None;
         // Prefer the live editor over the snapshot from when we entered the dimension.
         let script = session.take_script();
         if self.map.overlay.metric == Metric::Script {

@@ -854,6 +854,7 @@ mod tests {
             jump: "16 32".into(),
             presets: Default::default(),
             preset_page: 0,
+            selected_preset: None,
             hues: Some(["0.875".into(), "0.12".into()]),
         };
         map.remember()?;

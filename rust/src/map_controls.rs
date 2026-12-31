@@ -26,7 +26,9 @@ pub(super) enum Control {
     Apply,
     Smooth,
     Hues,
+    FlipHues,
     Remember,
+    UpdatePreset(usize),
     Range,
     Group,
     Choose(usize),
@@ -75,6 +77,7 @@ pub(super) struct Settings {
     pub overlay: Overlay,
     pub presets: mca_selector::overlay::Presets,
     pub preset_page: usize,
+    pub selected_preset: Option<usize>,
     pub hues: Option<[String; 2]>,
     pub data: String,
     // The Script editor belongs to the session, even while another metric is visible.
@@ -101,6 +104,7 @@ impl Default for Settings {
             overlay: Overlay::preset(Metric::InhabitedTime),
             presets: Default::default(),
             preset_page: 0,
+            selected_preset: None,
             hues: None,
             data: String::new(),
             parked_script: None,
@@ -158,6 +162,7 @@ impl Settings {
         self.show_groups = false;
         self.show_all_markers();
         self.active = false;
+        self.selected_preset = None;
         self.overlay.smooth = false;
     }
 
@@ -240,7 +245,7 @@ impl Studio {
     pub(super) fn view_error(&mut self, error: anyhow::Error) {
         self.error = true;
         let Some(bound) = error.downcast_ref::<InvalidBound>() else {
-            self.status = error.to_string();
+            self.status = tr(&error.to_string()).to_owned();
             return;
         };
         let (low, high) = self.map.overlay.metric.default_range();
@@ -344,13 +349,18 @@ impl Studio {
                 return;
             }
             Control::Remove(i) => {
-                self.map.presets.remove(i);
+                self.map.remove_preset(i);
                 return;
             }
-            Control::Range | Control::Group | Control::Choose(_) | Control::Remember => {
+            Control::Range
+            | Control::Group
+            | Control::Choose(_)
+            | Control::Remember
+            | Control::UpdatePreset(_) => {
                 let previous = self.map.current();
                 let result = match control {
                     Control::Remember => self.map.remember(),
+                    Control::UpdatePreset(i) => self.map.update_preset(i),
                     Control::Choose(i) => self.map.choose(i),
                     Control::Range => {
                         let Some(i) = self.map.next_range() else {
@@ -370,7 +380,9 @@ impl Studio {
                     self.view_error(e);
                     return;
                 }
-                self.status = if self.map.active {
+                self.status = if matches!(control, Control::UpdatePreset(_)) {
+                    tr("Preset updated").into()
+                } else if self.map.active {
                     let o = &self.map.overlay;
                     format!(
                         "{}   ·   {} – {}",
@@ -385,6 +397,12 @@ impl Studio {
                 if previous == self.map.current() {
                     return;
                 }
+            }
+            Control::FlipHues => {
+                if let Some(hues) = &mut self.map.hues {
+                    hues.swap(0, 1);
+                }
+                return;
             }
             Control::Hues => {
                 self.map.hues = if self.map.hues.is_some() {
@@ -663,7 +681,7 @@ impl Studio {
                     .child(hint(
                         "Set the gradient endpoints. Hover over a chunk to read its value.",
                     ))
-                    .child(overlay_scale::scale(&self.map.overlay, overlay_sample))
+                    .child(self.gradient_scale(overlay_sample))
                     .when(self.map.overlay.metric.default_data().is_some(), |panel| {
                         let blocks = self.map.overlay.metric == Metric::Blocks;
                         let script = self.map.overlay.metric == Metric::Script;

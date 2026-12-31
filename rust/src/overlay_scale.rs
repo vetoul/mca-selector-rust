@@ -12,7 +12,7 @@ thread_local! {
     pub(super) static RAMP: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
 
-fn colors(overlay: &Overlay) -> [u32; STEPS] {
+pub(super) fn colors(overlay: &Overlay) -> [u32; STEPS] {
     let low = i128::from(overlay.low);
     let span = i128::from(overlay.high) - low;
     let steps = (STEPS - 1) as i128;

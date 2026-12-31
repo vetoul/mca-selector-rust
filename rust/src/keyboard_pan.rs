@@ -106,10 +106,12 @@ pub(super) fn watch_focus(focus: &FocusHandle, window: &mut Window, cx: &mut Con
             }
             if studio.map_button().is_some()
                 || studio.height_picker.preview.is_some()
+                || studio.gradient.drag.is_some()
                 || studio.scroll_drag.is_some()
             {
                 studio.cancel_map_gesture();
                 studio.height_picker.preview = None;
+                studio.gradient.drag = None;
                 studio.scroll_drag = None;
                 cx.notify();
             }
@@ -133,6 +135,7 @@ impl Studio {
             || self.dimension_picker.is_some()
             || self.color_picker.is_some()
             || self.height_picker.preview.is_some()
+            || self.gradient.drag.is_some()
         {
             self.navigation = KeyboardPan::default();
             return;
