@@ -750,9 +750,9 @@ pub fn run(
 }
 
 pub struct Image {
+    pub stamp: Option<Arc<str>>,
     pub stride: usize,
     pub unreadable: Option<Box<tiles::Unreadable>>,
-    pub markers: Option<mca_selector::structures::MapMarkers>,
     pub image: Arc<RenderImage>,
     pub values: Option<Box<[i64; 1024]>>,
 }
@@ -771,6 +771,7 @@ fn render(
     let size = (tiles::WIDTH / stride) as u32;
     let (
         tiles::Rendered {
+            stamp,
             pixels: mut rgba,
             values,
         },
@@ -781,9 +782,9 @@ fn render(
     }
     let bitmap = image::RgbaImage::from_raw(size, size, rgba).context("invalid map pixels")?;
     Ok(Image {
+        stamp,
         stride,
         unreadable,
-        markers: None,
         image: Arc::new(RenderImage::new([image::Frame::new(bitmap)])),
         values,
     })

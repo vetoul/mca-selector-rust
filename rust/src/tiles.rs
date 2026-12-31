@@ -61,7 +61,7 @@ use rusqlite::params;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 pub const WIDTH: usize = 512;
@@ -128,6 +128,9 @@ pub(crate) fn matches_stamp(
 }
 
 pub struct Rendered {
+    /// Validated terrain and external chunk versions for reusable map layers.
+    /// Absent on exports, partial reads and oversized revision lists.
+    pub stamp: Option<Arc<str>>,
     pub pixels: Vec<u8>,
     pub values: Option<Box<[i64; 1024]>>,
 }
@@ -329,6 +332,11 @@ impl Tiles {
             Vec::new(),
             || progress.is_some_and(Progress::cancelled),
         )?;
+        let stamp = preview
+            .as_ref()
+            .and_then(|p| p.stamp.as_deref())
+            .filter(|s| s.len() <= preview_rows::MAX_STAMP)
+            .map(Arc::from);
         let values = if let Some(overlay) = overlay {
             let allowed = preview
                 .as_ref()
@@ -366,7 +374,11 @@ impl Tiles {
         } else {
             None
         };
-        Ok(Rendered { pixels, values })
+        Ok(Rendered {
+            stamp,
+            pixels,
+            values,
+        })
     }
     fn load_batch(
         &mut self,

@@ -510,7 +510,7 @@ impl Studio {
                 if budget.pixels() < previous.pixels()
                     && (!self.pending.is_empty() || self.retained_pixels() > budget.pixels())
                 {
-                    self.reset_tiles();
+                    self.redraw_tiles();
                 }
                 return;
             }
@@ -553,7 +553,11 @@ impl Studio {
                 self.status = "Refreshing visible tiles".into();
             }
         }
-        self.reset_tiles();
+        if matches!(control, Control::Refresh) {
+            self.reset_tiles();
+        } else {
+            self.redraw_tiles();
+        }
     }
 
     fn section(&mut self, page: Section) {

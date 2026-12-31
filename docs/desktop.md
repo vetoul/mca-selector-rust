@@ -284,7 +284,9 @@ At distant zoom levels, partial selections and paste previews use transparent ma
 
 The editor reads the banner block entities in visible regions. You don’t need to register them on an in-game map. Unnamed banners and items in containers are skipped. This layer is off by default. **Save view** and **Save view defaults** remember the switch. Markers are visual aids and do not protect any chunks from deletion.
 
-If a chunk cannot supply markers, the map keeps the readable points and reports the first affected chunk in the status bar. A broken structure entry can still have a valid banner in the same chunk. After repairing the files, press **Ctrl+K** to reload the visible area.
+Changing the overlay, height or shading reuses recent structure and banner scans, including regions with no markers. Press **Ctrl+K** to read them again after an external change.
+
+If a chunk cannot supply markers, the map keeps the readable points and reports the first affected chunk in the status bar. A broken structure entry can still have a valid banner in the same chunk.
 
 Under **View → Map → Structure starts**, turn on the markers and set their size from 16 to 64 pixels. Choose a border from 0 to 5 pixels. Badges shrink to fit the available space and switch to points as you zoom out. The preview shows the requested size. **Reset markers** restores 32 pixels with a one-pixel border.
 

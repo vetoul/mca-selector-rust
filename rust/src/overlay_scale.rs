@@ -310,9 +310,9 @@ mod tests {
             s.images.insert(
                 Region(0, 0),
                 jobs::Image {
+                    stamp: None,
                     stride: 1,
                     unreadable: None,
-                    markers: None,
                     image: Arc::new(RenderImage::new([::image::Frame::new(
                         ::image::RgbaImage::new(1, 1),
                     )])),

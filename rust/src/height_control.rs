@@ -77,7 +77,7 @@ impl Studio {
     pub(super) fn set_view(&mut self, view: VerticalView) {
         if self.display.view != view {
             self.display.view = view;
-            self.reset_tiles();
+            self.redraw_tiles();
         }
     }
 

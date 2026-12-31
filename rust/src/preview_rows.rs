@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 // 128 rows of 8 KiB. Skip very long stamps (many external chunks) so
 // retained file metadata cannot dwarf the values.
 const ROWS: usize = 128;
-const MAX_STAMP: usize = 1024;
+pub(super) const MAX_STAMP: usize = 1024;
 type Values = Box<[i64; 1024]>;
 
 struct Entry {

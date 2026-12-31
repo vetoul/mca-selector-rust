@@ -176,7 +176,59 @@ impl BannerLabels {
     }
 }
 
+// Keep the current view and a second view of recent marker results apart
+// from terrain textures. Each optional layer distinguishes a completed scan
+// with no hits from a layer that has never been requested.
+#[derive(Default)]
+pub(super) struct Loaded {
+    pub layers: structures::MapMarkers,
+    pub stamp: Option<Arc<str>>,
+}
+
 impl Studio {
+    pub(super) fn accept_image(&mut self, r: Region, image: jobs::Image) {
+        // A redraw may have picked up a changed .mca or external .mcc.
+        if self
+            .markers
+            .peek(&r)
+            .is_some_and(|loaded| loaded.stamp.is_none() || loaded.stamp != image.stamp)
+        {
+            self.markers.remove(&r);
+        }
+        self.images.insert(r, image);
+    }
+
+    pub(super) fn finish_markers(
+        &mut self,
+        epoch: u64,
+        r: Region,
+        preview: structures::MarkerPreview,
+    ) {
+        let request = self.scanning.remove(&(epoch, r));
+        let Some(image) = self.images.get(&r) else {
+            return;
+        };
+        if self.epoch != epoch || request != Some(image.image.id) {
+            return;
+        }
+        let mut cached = self.markers.remove(&r).unwrap_or_else(|| Loaded {
+            stamp: image.stamp.clone(),
+            ..Default::default()
+        });
+        if let Some(starts) = preview.layers.starts {
+            cached.layers.starts = Some(starts);
+        }
+        if let Some(banners) = preview.layers.banners {
+            cached.layers.banners = Some(banners);
+        }
+        if let Some(error) = preview.warning {
+            cached.stamp = None;
+            self.error = true;
+            self.status = ui_language::region_error("Could not load map markers", r, &error);
+        }
+        self.markers.insert(r, cached);
+    }
+
     pub(super) fn marker_layer(&mut self, scene: &mut Scene) -> Legend {
         let mut legend = Legend::default();
         if !(self.map.structures || self.map.banners)
@@ -196,19 +248,27 @@ impl Studio {
             let Some(image) = self.images.get(&r) else {
                 continue;
             };
-            let markers = image.markers.as_ref();
+            let markers = self.markers.get(&r).map(|hit| &hit.layers);
             let starts = markers.and_then(|m| m.starts.as_ref());
             let banners = markers.and_then(|m| m.banners.as_ref());
             let need_starts = self.map.structures && starts.is_none();
             let need_banners = self.map.banners && banners.is_none();
             if (need_starts || need_banners)
                 && self.scanning.len() < 2
-                && self.scanning.insert((self.epoch, r))
+                && !self.scanning.contains_key(&(self.epoch, r))
             {
+                self.scanning.insert((self.epoch, r), image.image.id);
+                let stamp = image.stamp.clone();
                 let (tx, dir, epoch) = (self.tx.clone(), world.layers.region.clone(), self.epoch);
                 rayon::spawn(move || {
                     let result = std::panic::catch_unwind(|| {
-                        structures::MarkerPreview::read(&dir, r, need_starts, need_banners)
+                        structures::MarkerPreview::for_tile(
+                            &dir,
+                            r,
+                            need_starts,
+                            need_banners,
+                            stamp.as_deref(),
+                        )
                     })
                     .unwrap_or_else(|_| {
                         structures::MarkerPreview::failed(
@@ -273,7 +333,10 @@ impl Studio {
     }
 
     pub(super) fn hovered_markers(&self, r: Region, i: usize, block: Option<(i64, i64)>) -> String {
-        let Some(markers) = self.images.get(&r).and_then(|a| a.markers.as_ref()) else {
+        if !self.images.contains_key(&r) {
+            return String::new();
+        }
+        let Some(markers) = self.markers.peek(&r).map(|hit| &hit.layers) else {
             return String::new();
         };
         let mut text = String::new();

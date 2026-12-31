@@ -754,13 +754,27 @@ fn named_banner_layer_on_the_map() -> Result<()> {
         std::fs::create_dir(&dir)?;
         let region = Region(0, 0);
         let mut writer = Writer::create(&dir.join(region.name()))?;
-        let chunk = fastnbt::nbt!({"DataVersion":4325,"xPos":0,"zPos":0,"block_entities":[
+        let chunk = fastnbt::nbt!({"DataVersion":4325,"xPos":0,"zPos":0,"yPos":-4,
+            "Status":"minecraft:full","sections":[{"Y":3i8,
+                "block_states":{"palette":[{"Name":"minecraft:sand"}]},
+                "biomes":{"palette":["minecraft:plains"]}}],
+            "block_entities":[
             {"id":"minecraft:banner","x":2,"y":72,"z":3,"CustomName":{"text":"Hilltop Base"}},
             {"id":"minecraft:banner","x":14,"y":64,"z":15,"CustomName":"East gate"}
         ],"structures":{"starts":{"minecraft:fortress":{"id":"fortress"}}}});
         writer.push(0, 1, &encode(&fastnbt::to_bytes(&chunk)?)?)?;
         writer.finish()?;
         let world = Arc::new(World::open(tmp.path())?);
+        let cache = mca_selector::tiles::Tiles::open(
+            tmp.path(),
+            &tmp.path().join("map.db"),
+            Display::default(),
+        )?;
+        let stamp = cache
+            .preview_at(region, None, 1)?
+            .0
+            .stamp
+            .expect("missing terrain stamp");
         let (epoch, before) = cx.update_window(handle, |root, win, cx| -> Result<_> {
             let studio = root.downcast::<Studio>().unwrap();
             studio.update(cx, |s, _| {
@@ -773,9 +787,9 @@ fn named_banner_layer_on_the_map() -> Result<()> {
                 s.images.insert(
                     region,
                     jobs::Image {
+                        stamp: Some(stamp.clone()),
                         stride: 1,
                         unreadable: None,
-                        markers: None,
                         image: Arc::new(RenderImage::new([image::Frame::new(
                             image::RgbaImage::from_pixel(1, 1, image::Rgba([54, 73, 45, 255])),
                         )])),
@@ -787,7 +801,7 @@ fn named_banner_layer_on_the_map() -> Result<()> {
             win.draw(cx).clear(cx);
             let before = win.render_to_image()?;
             let epoch = studio.update(cx, |s, _| {
-                assert!(s.scanning.is_empty() && s.images[&region].markers.is_none());
+                assert!(s.scanning.is_empty() && !s.markers.contains_key(&region));
                 s.control(Control::Banners);
                 s.epoch
             });
@@ -801,7 +815,7 @@ fn named_banner_layer_on_the_map() -> Result<()> {
                     win.draw(cx).clear(cx);
                     let s = studio.read(cx);
                     ensure!(!s.error, "{}", s.status);
-                    let Some(layers) = &s.images[&region].markers else {
+                    let Some(layers) = s.markers.peek(&region).map(|hit| &hit.layers) else {
                         return Ok(false);
                     };
                     if layers.starts.is_some() != structures {
@@ -841,7 +855,7 @@ fn named_banner_layer_on_the_map() -> Result<()> {
                 if let Some(dir) = &output {
                     frame.save(dir.join(format!("banners-{structures}.png")))?;
                 }
-                studio.update(cx, |s, _| {
+                studio.update(cx, |s, cx| {
                     if !structures {
                         s.control(Control::Markers);
                     } else {
@@ -851,6 +865,17 @@ fn named_banner_layer_on_the_map() -> Result<()> {
                         s.control(Control::Markers);
                         assert!(s.hovered_markers(region, 0, None).contains("Hilltop Base"));
                         assert!(s.scanning.is_empty() && s.epoch == epoch);
+                        let same = s.images.remove(&region).unwrap();
+                        s.act(Action::Heat(!s.map.active), win, cx);
+                        assert_eq!(s.epoch, epoch + 1);
+                        assert!(s.images.is_empty());
+                        assert!(s.hovered_markers(region, 0, None).is_empty());
+                        s.accept_image(region, same);
+                        let mut scene = s.scene();
+                        let legend = s.marker_layer(&mut scene);
+                        assert!(!legend.labels.is_empty());
+                        assert!(s.hovered_markers(region, 0, None).contains("Hilltop Base"));
+                        assert!(s.scanning.is_empty());
                     }
                 });
                 Ok(())

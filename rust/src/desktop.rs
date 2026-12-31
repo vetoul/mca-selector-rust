@@ -437,7 +437,8 @@ struct Studio {
     pending: HashSet<(u64, Region)>,
     batches: usize,
     ready_tiles: usize,
-    scanning: HashSet<(u64, Region)>,
+    scanning: HashMap<(u64, Region), ImageId>,
+    markers: hashlink::LruCache<Region, markers::Loaded>,
     images: HashMap<Region, jobs::Image>,
     failed: HashSet<Region>,
 }
@@ -566,6 +567,7 @@ impl Studio {
             batches: 0,
             ready_tiles: 0,
             scanning: Default::default(),
+            markers: hashlink::LruCache::new(2 * MAX_DETAIL),
             images: Default::default(),
             failed: Default::default(),
         }
@@ -586,6 +588,14 @@ impl Studio {
         }));
     }
     fn reset_tiles(&mut self) {
+        self.markers.clear();
+        self.redraw_tiles();
+    }
+
+    // A change to the height, palette or overlay affects the texture only.
+    // Recheck partial marker reads so a transient failure can recover.
+    fn redraw_tiles(&mut self) {
+        self.markers.retain(|_, loaded| loaded.stamp.is_some());
         self.epoch += 1;
         // GPUI 0.3 tracks RenderImage via Weak and reclaims unused atlas
         // entries together at frame end. Explicit per-image drops repeatedly
@@ -952,24 +962,7 @@ impl Studio {
                 }
                 Message::Fields(result) => self.field_preview.complete(result),
                 Message::Markers(epoch, r, preview) => {
-                    self.scanning.remove(&(epoch, r));
-                    if self.epoch == epoch
-                        && let Some(image) = self.images.get_mut(&r)
-                    {
-                        let cached = image.markers.get_or_insert_default();
-                        let layers = preview.layers;
-                        if layers.starts.is_some() {
-                            cached.starts = layers.starts;
-                        }
-                        if layers.banners.is_some() {
-                            cached.banners = layers.banners;
-                        }
-                        if let Some(error) = preview.warning {
-                            self.error = true;
-                            self.status =
-                                ui_language::region_error("Could not load map markers", r, &error);
-                        }
-                    }
+                    self.finish_markers(epoch, r, preview);
                 }
                 Message::Tiles {
                     generation,
@@ -997,13 +990,10 @@ impl Studio {
                                         errors.first_error
                                     );
                                 }
-                                if let Some(old) = self.images.insert(r, image)
-                                    && let Some(new) = self.images.get_mut(&r)
-                                {
-                                    new.markers = old.markers;
-                                }
+                                self.accept_image(r, image);
                             }
                             Err(e) => {
+                                self.markers.remove(&r);
                                 self.failed.insert(r);
                                 self.error = true;
                                 self.status =
@@ -1484,7 +1474,7 @@ impl Studio {
             }
             Action::Heat(on) if self.map.active != on => {
                 self.map.active = on;
-                self.reset_tiles();
+                self.redraw_tiles();
             }
             Action::Heat(_) => {}
             Action::View(view) => self.set_view(view),

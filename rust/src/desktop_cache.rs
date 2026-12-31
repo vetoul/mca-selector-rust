@@ -91,6 +91,7 @@ impl Studio {
             self.epoch += 1;
             self.demand.clear_rows();
             self.images.retain(|r, _| !target.contains(*r));
+            self.markers.retain(|r, _| !target.contains(*r));
             self.failed.retain(|r| !target.contains(*r));
         }
         self.status = format!(
@@ -106,9 +107,9 @@ mod tests {
     use super::*;
     fn image() -> jobs::Image {
         jobs::Image {
+            stamp: Some(Arc::from("r1")),
             stride: 1,
             unreadable: None,
-            markers: Some(Default::default()),
             image: Arc::new(RenderImage::new([image::Frame::new(
                 image::RgbaImage::new(1, 1),
             )])),
@@ -123,7 +124,7 @@ mod tests {
         view.update(cx, |s, cx| {
             let r = Region(2, -1);
             s.images.insert(r, image());
-            s.scanning.insert((s.epoch, r));
+            s.scanning.insert((s.epoch, r), s.images[&r].image.id);
             // A structures-only scan failed to open the file. The user
             // switched layers before the worker's reply reached the UI.
             let result = mca_selector::structures::MarkerPreview::read(temp.path(), r, true, false);
@@ -132,9 +133,174 @@ mod tests {
             s.inbox.push_back(Message::Markers(s.epoch, r, result));
             s.poll(cx);
             assert!(s.error && s.scanning.is_empty());
-            let layers = s.images[&r].markers.as_ref().unwrap();
+            let layers = &s.markers.peek(&r).unwrap().layers;
             assert!(layers.banners.is_none(), "banners still need a scan");
             assert!(layers.starts.as_ref().unwrap().is_empty());
+            s.redraw_tiles();
+            assert!(!s.markers.contains_key(&r));
+        });
+    }
+
+    #[gpui::test]
+    fn overlay_and_height_changes_reuse_completed_marker_scans(cx: &mut gpui::TestAppContext) {
+        use mca_selector::selection::Mask;
+        use mca_selector::structures::{MapMarkers, MarkerPreview};
+        let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
+        let temp = tempfile::tempdir().unwrap();
+        view.update(cx, |s, cx| {
+            // Model a full detail viewport. Only the first region has a hit.
+            // All the other completed reads must survive changes too.
+            let mut scene = s.scene();
+            scene.header_color = None;
+            let mut world = sparse_world();
+            world.layers = mca_selector::world::Layers::standard(temp.path());
+            world.regions.clear();
+            s.map.structures = true;
+            s.map.banners = true;
+            let first = Region(0, 0);
+            for i in 0..MAX_DETAIL {
+                let r = Region((i % 8) as i32, (i / 8) as i32);
+                world.regions.insert(r, Mask::FULL);
+                s.images.insert(r, image());
+                scene.tiles.push(viewport::Tile {
+                    region: r,
+                    present: Mask::FULL,
+                    selected: Mask::default(),
+                    provisional: false,
+                    image: None,
+                });
+                let mut starts = mca_selector::structures::Markers::new();
+                if r == first {
+                    starts.insert(0, vec!["minecraft:fortress".into()]);
+                }
+                let layers = MapMarkers {
+                    starts: Some(starts),
+                    banners: Some(Default::default()),
+                };
+                s.scanning.insert((s.epoch, r), s.images[&r].image.id);
+                s.inbox.push_back(Message::Markers(
+                    s.epoch,
+                    r,
+                    MarkerPreview {
+                        layers,
+                        warning: None,
+                    },
+                ));
+            }
+            world.count = MAX_DETAIL as u64 * 1024;
+            s.world = Some(Arc::new(world));
+            s.poll(cx);
+            for step in 0..3 {
+                let epoch = s.epoch;
+                match step {
+                    0 => s.control(Control::Apply),
+                    1 => s.control(Control::Shading),
+                    _ => s.set_view(VerticalView::Below(32)),
+                }
+                assert_eq!(s.epoch, epoch + 1);
+                assert!(s.images.is_empty());
+                for tile in &scene.tiles {
+                    s.accept_image(tile.region, image());
+                }
+                s.marker_layer(&mut scene);
+                assert!(s.scanning.is_empty(), "unexpected scan after step {step}");
+                assert!(s.hovered_markers(first, 0, None).contains("fortress"));
+            }
+            let epoch = s.epoch;
+            s.scanning.insert((epoch, first), s.images[&first].image.id);
+            s.control(Control::Refresh);
+            s.images.insert(first, image());
+            s.finish_markers(
+                epoch,
+                first,
+                MarkerPreview {
+                    layers: MapMarkers {
+                        starts: Some(Default::default()),
+                        banners: None,
+                    },
+                    warning: None,
+                },
+            );
+            assert!(s.markers.is_empty() && s.scanning.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn banner_cache_tracks_external_chunk_replacements(cx: &mut gpui::TestAppContext) {
+        use mca_selector::{region::Writer, structures::MarkerPreview};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("region");
+        std::fs::create_dir(&dir).unwrap();
+        let r = Region(0, 0);
+        let banner = |name: &str| {
+            let chunk = fastnbt::nbt!({"DataVersion":4325,"xPos":0,"zPos":0,"yPos":-4,
+            "Status":"minecraft:full","sections":[{"Y":3i8,
+                "block_states":{"palette":[{"Name":"minecraft:sand"}]},
+                "biomes":{"palette":["minecraft:plains"]}}],
+            "block_entities":[
+                {"id":"minecraft:banner","x":2,"y":72,"z":3,"CustomName":{"text":name}}
+            ]});
+            std::fs::write(dir.join("c.0.0.mcc"), fastnbt::to_bytes(&chunk).unwrap()).unwrap();
+        };
+        banner("Old");
+        let mut writer = Writer::create(&dir.join(r.name())).unwrap();
+        writer.push(0, 1, &[0, 0, 0, 1, 131]).unwrap();
+        writer.finish().unwrap();
+        let tiles = Tiles::open(
+            temp.path(),
+            &temp.path().join("tiles.db"),
+            Display::default(),
+        )
+        .unwrap();
+        let render = || {
+            let (tile, damage) = tiles.preview_at(r, None, 1).unwrap();
+            if let Some(damage) = damage {
+                panic!("{}", damage.first_error)
+            }
+            assert!(tile.stamp.is_some());
+            jobs::Image {
+                stamp: tile.stamp,
+                ..image()
+            }
+        };
+        let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
+        view.update(cx, |s, _| {
+            s.map.banners = true;
+            let original = render();
+            let stamp = original.stamp.clone();
+            s.accept_image(r, original);
+            let read = |s: &mut Studio| {
+                s.scanning.insert((s.epoch, r), s.images[&r].image.id);
+                MarkerPreview::for_tile(&dir, r, false, true, s.images[&r].stamp.as_deref())
+            };
+            let result = read(s);
+            s.finish_markers(s.epoch, r, result);
+            assert!(s.hovered_markers(r, 0, None).contains("Old"));
+            s.redraw_tiles();
+            assert!(s.hovered_markers(r, 0, None).is_empty());
+            s.accept_image(r, render());
+            assert!(s.hovered_markers(r, 0, None).contains("Old"));
+            let late = read(s);
+            banner("New name");
+            assert!(
+                MarkerPreview::for_tile(&dir, r, false, true, stamp.as_deref())
+                    .warning
+                    .is_some()
+            );
+            s.accept_image(r, render());
+            s.finish_markers(s.epoch, r, late);
+            assert!(!s.markers.contains_key(&r));
+            let result = read(s);
+            s.finish_markers(s.epoch, r, result);
+            assert!(s.hovered_markers(r, 0, None).contains("New name"));
+            s.accept_image(
+                r,
+                jobs::Image {
+                    stamp: None,
+                    ..image()
+                },
+            );
+            assert!(!s.markers.contains_key(&r));
         });
     }
 
@@ -151,6 +317,8 @@ mod tests {
             let outside = Region(right + 1, bottom);
             s.images.insert(edge, image());
             s.images.insert(outside, image());
+            s.markers.insert(edge, Default::default());
+            s.markers.insert(outside, Default::default());
             let kept = s.images[&outside].image.clone();
             s.failed
                 .extend([Region(right, bottom), Region(left, top - 1)]);
@@ -179,6 +347,7 @@ mod tests {
             assert!(!s.busy && !s.error && matches!(s.cache_clear, CacheClear::Idle));
             assert_eq!(s.epoch, epoch + 1);
             assert_eq!(s.images.len(), 1);
+            assert!(!s.markers.contains_key(&edge) && s.markers.contains_key(&outside));
             assert!(Arc::ptr_eq(&s.images[&outside].image, &kept));
             assert_eq!(s.images[&outside].values.as_ref().unwrap()[0], 42);
             assert_eq!(s.failed, HashSet::from([Region(left, top - 1)]));

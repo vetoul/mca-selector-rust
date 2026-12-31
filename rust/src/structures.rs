@@ -129,6 +129,11 @@ impl StructureTags<'_> {
         }
         ids.sort_unstable();
         ids.dedup();
+        // Many legacy keys can collapse to one ID. Bound retained storage
+        // by the number of visible markers instead of the original keys.
+        if ids.capacity() > 4.max(2 * ids.len()) {
+            ids.shrink_to_fit();
+        }
         Ok(ids)
     }
 }
@@ -188,6 +193,30 @@ pub struct MarkerPreview {
 }
 
 impl MarkerPreview {
+    /// Refuse a layer read from a different revision than the visible terrain.
+    pub fn for_tile(
+        dir: &Path,
+        region: Region,
+        structures: bool,
+        banners: bool,
+        stamp: Option<&str>,
+    ) -> Self {
+        let result = Self::read(dir, region, structures, banners);
+        if let Some(stamp) = stamp {
+            let path = dir.join(region.name());
+            let current = crate::world::fingerprint(&path)
+                .and_then(|now| crate::tiles::matches_stamp(stamp, &now, &path, region));
+            if !current.unwrap_or(false) {
+                return Self::failed(
+                    structures,
+                    banners,
+                    anyhow::anyhow!("Region changed since rendering"),
+                );
+            }
+        }
+        result
+    }
+
     pub fn read(dir: &Path, region: Region, structures: bool, banners: bool) -> Self {
         let mut warning = None;
         let result = scan_markers(dir, region, structures, banners, |slot, error| {
