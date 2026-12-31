@@ -372,3 +372,59 @@ fn structure_exclusion_is_a_reviewable_selection_before_trimming() -> Result<()>
     assert_eq!(original, fs::read(path)?);
     Ok(())
 }
+
+#[test]
+fn ambiguous_structure_paths_stop_exclusions_before_a_copy_is_written() -> Result<()> {
+    use std::{fs, process::Command};
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("world");
+    fs::create_dir_all(src.join("region"))?;
+    let file = src.join("region/r.0.0.mca");
+    let mut writer = Writer::create(&file)?;
+    // A last-wins read would erase a live link. Both the filter and the
+    // connected-selection scan must report the conflict.
+    let mut bytes = fastnbt::to_bytes(&nbt!({"DataVersion":3465,"xPos":0,"zPos":0,
+        "structures":{"References":{"mineshaft":[L;1i64],"duplicate":fastnbt::LongArray::new(vec![])}}}))?;
+    let at = bytes.windows(9).position(|w| w == b"duplicate").unwrap();
+    bytes[at..at + 9].copy_from_slice(b"mineshaft");
+    writer.push(0, 42, &encode(&bytes)?)?;
+    writer.push(
+        1,
+        42,
+        &encode(&fastnbt::to_bytes(
+            &nbt!({"DataVersion":3465,"xPos":1,"zPos":0,
+        "structures":{"starts":{"mineshaft":{"id":"mineshaft"}}}}),
+        )?)?,
+    )?;
+    writer.finish()?;
+    let original = fs::read(&file)?;
+    for (mode, args) in [
+        ("delete", &["-q", "Structures !contains mineshaft"][..]),
+        ("select", &["-q", "xPos = 0", "--include-structures"]),
+        ("select", &["-q", "xPos = 0", "--include-structure-pieces"]),
+        (
+            "select",
+            &["-q", "xPos = 0", "--exclude-partial-structures"],
+        ),
+    ] {
+        let out = tmp.path().join("output");
+        let result = Command::new(env!("CARGO_BIN_EXE_mca-selector"))
+            .args(["-m", mode, "-w"])
+            .arg(&src)
+            .args(args)
+            .arg("-o")
+            .arg(&out)
+            .output()?;
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && !out.exists(),
+            "{args:?} {error}"
+        );
+        assert!(
+            error.contains("duplicate structure reference key"),
+            "{args:?} {error}"
+        );
+        assert_eq!(original, fs::read(&file)?);
+    }
+    Ok(())
+}

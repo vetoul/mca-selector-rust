@@ -1,7 +1,8 @@
-"""Compare biome and combined filters on identical synthetic region files.
+"""Compare biome, block and structure filters on identical synthetic region files.
 
 All selections are checked against the fixture coordinates. Only temporary
-copies are read by the editors. Rust-only checks cover pending biome upgrades and exact biome sets.
+copies are read by the editors. Rust-only checks cover
+pending biome upgrades, exact biome sets and structure starts.
 """
 import argparse
 from collections import Counter
@@ -67,11 +68,40 @@ SET_CASES = {
 }
 
 
+FOOTPRINT = "Structures contains mineshaft"
+START = "StructureStarts contains stronghold"
+BOTH_STRUCTURES = f"{FOOTPRINT} AND {START}"
+STRUCTURE_CASES = {
+    f"{era}-{case}": (version, query)
+    for era, version in [("legacy", 2730), ("modern", 3465)]
+    for case, query in [("references", FOOTPRINT), ("starts", START), ("both", BOTH_STRUCTURES)]
+}
+
+
+def structure_tables(version, footprint, start):
+    # Keep empty reference lists, inactive starts and an unrelated mod
+    # structure. A legacy start uses its ID and a modern start uses its key.
+    old = version < 2834
+    refs = nbt.Compound({"Mineshaft" if old else "minecraft:mineshaft":
+                         nbt.LongArray([0, -1] if footprint else []),
+                         "mod:ruin": nbt.LongArray([1])})
+    for name in ("igloo", "fortress", "monument", "mansion", "village", "buried_treasure"):
+        refs[name if old else "minecraft:" + name] = nbt.LongArray([])
+    starts = nbt.Compound({"mod:ruin": nbt.Compound(id=nbt.String("INVALID"))})
+    key, label = ("old_slot", "Stronghold") if old else ("minecraft:stronghold", "mod:generator")
+    entry = nbt.Compound(id=nbt.String(label if start else "INVALID"))
+    if start:
+        entry["Children"] = nbt.List([nbt.Compound(BB=nbt.IntArray([0, 0, i, 15, 20, i + 1]))
+                                      for i in range(16)])
+    starts[key] = entry
+    return nbt.Compound({"References": refs, "Starts" if old else "starts": starts})
+
+
 def biome(name):
     return nbt.Compound(palette=nbt.List([nbt.String("minecraft:" + name)]))
 
 
-def template(version, forest, gold, sets=False, vary=False, membership=False):
+def template(version, forest, gold, sets=False, vary=False, membership=False, structures=False):
     """Save the decisive names near the end and status after sections."""
     rows = nbt.List[nbt.Compound]()
     for y in range(-4 if version >= 2834 else 0, 20 if version >= 2834 else 16):
@@ -116,6 +146,8 @@ def template(version, forest, gold, sets=False, vary=False, membership=False):
                     row["biomes"] = chosen
         rows.append(row)
     body = nbt.Compound(xPos=nbt.Int(0), zPos=nbt.Int(0))
+    if structures:
+        body["Structures" if version < 2834 else "structures"] = structure_tables(version, forest, gold)
     if version < 2834:
         values = [1] * (256 if version < 1451 else 1024)
         values[-1] = 4 if forest else 1
@@ -138,10 +170,10 @@ def template(version, forest, gold, sets=False, vary=False, membership=False):
     return data, x, z
 
 
-def generate(world, version, side, sets=False, vary=False, membership=False):
+def generate(world, version, side, sets=False, vary=False, membership=False, structures=False):
     region = world / "region"
     region.mkdir(parents=True)
-    layouts = {(f, g): template(version, f, g, sets, vary, membership)
+    layouts = {(f, g): template(version, f, g, sets, vary, membership, structures)
                for f in (True, False) for g in (True, False)}
     for rx in range(-(side // 2), side - side // 2):
         for rz in range(side):
@@ -169,11 +201,11 @@ def run_case(root, programs, case, query, side, threads, writer):
         even, gold = x % 2 == 0, z % 4 == 1
         if case == "branches":
             return even or gold
-        if case in ("single", "pair") or query == HAS_GOLD:
+        if case in ("single", "pair") or query in (HAS_GOLD, START):
             return gold
         if query == NO_GOLD:
             return not gold
-        if query == BOTH:
+        if query in (BOTH, BOTH_STRUCTURES):
             return even and gold
         return even
 
@@ -217,6 +249,7 @@ def main():
     parser.add_argument("--side", type=int, default=1, help="Regions along each axis")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sets", action="store_true", help="Exercise 24-biome lists and merged numeric IDs")
+    mode.add_argument("--structures", action="store_true", help="Check structure references and starts")
     mode.add_argument("--blocks", action="store_true", help="Check exact and combined block filters")
     mode.add_argument("--legacy-membership", action="store_true",
                       help="Check numeric IDs, shared metadata and separate OR branches on 1.12 terrain")
@@ -245,14 +278,17 @@ def main():
         cases = BLOCK_CASES if args.blocks else SET_CASES if args.sets else CASES
         if args.legacy_membership:
             cases = MEMBERSHIP
+        elif args.structures:
+            cases = STRUCTURE_CASES
         for version in sorted({v for v, _ in cases.values()}):
             with TemporaryDirectory(prefix="mca-filter-") as temp:
                 root = Path(temp)
                 generate(root / "source", version, args.side, args.sets, args.vary_palettes,
-                         args.legacy_membership)
+                         args.legacy_membership, args.structures)
                 for case, (target, query) in cases.items():
                     if version == target:
-                        selected = rust if version >= 5116 or case == "set-exact" else programs
+                        rust_only = version >= 5116 or case == "set-exact" or "StructureStarts" in query
+                        selected = rust if rust_only else programs
                         run_case(root, selected, case, query, args.side, args.threads, writer)
 
 

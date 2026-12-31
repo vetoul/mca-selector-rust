@@ -47,6 +47,9 @@ pub(crate) use tag_payload::{
     append_field, array_payload, edit_field_name, list_element_type, replace_scalar, resized_array,
     wrap_child,
 };
+#[path = "structure_tags.rs"]
+mod structure_tags;
+pub(crate) use structure_tags::StructureTags;
 #[path = "reference_table.rs"]
 mod reference_table;
 pub(crate) use reference_table::{ReferenceTable, References};

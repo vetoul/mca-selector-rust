@@ -1,5 +1,5 @@
 use crate::entity_lists::{EntityLists, LiveSource};
-use crate::nbt_wire::Fields;
+use crate::nbt_wire::{Fields, StructureTags};
 use crate::players::Sources;
 pub use crate::players::has_player_files;
 use crate::script::{self, Program};
@@ -1433,18 +1433,19 @@ impl Query {
                         selected.set(i, hit);
                         continue;
                     }
-                    if n.references {
-                        rec.references =
-                            crate::structures::references(bytes).with_context(terrain)?;
-                    }
-                    if n.starts {
-                        rec.starts = crate::structures::starts(bytes).with_context(terrain)?;
-                    }
-                    if (n.starts || n.references)
-                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Structures)?
-                    {
-                        selected.set(i, hit);
-                        continue;
+                    if n.starts || n.references {
+                        let tags = StructureTags::read(bytes, n.references, n.starts)
+                            .with_context(terrain)?;
+                        if n.references {
+                            rec.references = tags.reference_names();
+                        }
+                        if n.starts {
+                            rec.starts = tags.start_names().with_context(terrain)?;
+                        }
+                        if let Some(hit) = self.expr.evaluate(&rec, Phase::Structures)? {
+                            selected.set(i, hit);
+                            continue;
+                        }
                     }
                     match payload {
                         Payload::None => bail!("incomplete filter evaluation"),

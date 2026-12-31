@@ -6,7 +6,7 @@ mod components;
 #[path = "structure_pieces.rs"]
 mod pieces;
 
-use super::{Root, Start, canonical, packed};
+use super::{StructureTags, canonical, packed};
 use crate::{
     query::Progress,
     region::Reader,
@@ -14,18 +14,8 @@ use crate::{
     world::World,
 };
 use anyhow::{Context, Result, ensure};
-use fastnbt::LongArray;
 use rayon::prelude::*;
-use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
-
-#[derive(Deserialize)]
-struct Links<S> {
-    #[serde(alias = "Starts")]
-    starts: Option<BTreeMap<String, S>>,
-    #[serde(rename = "References", alias = "references")]
-    references: Option<BTreeMap<String, LongArray>>,
-}
 
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
@@ -51,11 +41,6 @@ pub enum Coverage {
     ReferencesAndPieces,
 }
 
-fn links<'a, S: Deserialize<'a>>(data: &'a [u8]) -> Result<Option<Links<S>>> {
-    let root: Root<Links<S>> = fastnbt::from_bytes(data)?;
-    Ok(root.level.and_then(|b| b.structures).or(root.structures))
-}
-
 impl Index {
     fn start(&mut self, name: &str, id: Option<&str>, here: i64) -> bool {
         if !super::active_start(id) {
@@ -71,54 +56,50 @@ impl Index {
     }
 
     fn add(&mut self, data: &[u8], here: i64, coverage: Coverage) -> Result<()> {
-        // Project only the requested fields. A malformed child list should
-        // not affect the original references-only operation.
-        let references = match coverage {
-            Coverage::References => {
-                let Some(tags) = links::<Start>(data)? else {
-                    return Ok(());
-                };
-                for (key, start) in tags.starts.unwrap_or_default() {
-                    self.start(&key, start.id.as_deref(), here);
+        let tags = StructureTags::read(data, true, true)?;
+        let first = self.pieces.len();
+        for (key, start) in tags.starts {
+            let active = self.start(&key, start.id.as_deref(), here);
+            if coverage == Coverage::ReferencesAndPieces {
+                // Only decode each start, never the surrounding terrain.
+                let detail: pieces::DetailedStart = fastnbt::from_bytes(start.bytes)
+                    .with_context(|| format!("Invalid start in {key}"))?;
+                if active {
+                    detail
+                        .append(here, &mut self.pieces)
+                        .with_context(|| format!("Invalid pieces in {key}"))?;
                 }
-                tags.references
             }
-            Coverage::ReferencesAndPieces => {
-                let Some(tags) = links::<pieces::DetailedStart>(data)? else {
-                    return Ok(());
-                };
-                let first = self.pieces.len();
-                for (key, start) in tags.starts.unwrap_or_default() {
-                    if self.start(&key, start.id.as_deref(), here) {
-                        start
-                            .append(here, &mut self.pieces)
-                            .with_context(|| format!("Invalid pieces in {key}"))?;
-                    }
-                }
-                // Multiple pieces stacked vertically often share a footprint.
-                self.pieces[first..].sort_unstable();
-                tags.references
-            }
-        };
-        for (name, mut refs) in references.unwrap_or_default() {
+        }
+        // Multiple pieces stacked vertically often share a footprint.
+        self.pieces[first..].sort_unstable();
+        for (name, refs) in tags.references {
             if refs.is_empty() {
                 continue;
             }
-            // Collapse repeated IDs before allocating graph storage.
-            refs.sort_unstable();
             let pairs = &mut self
                 .families
                 .entry(canonical(&name))
                 .or_default()
                 .references;
-            for run in refs.chunk_by(|a, b| a == b) {
-                if run[0] != here {
-                    pairs.push((here, run[0]));
-                }
+            // Identical packed IDs are adjacent in an ordered array. The
+            // byte order need not match signed order to identify runs.
+            let links = refs
+                .chunk_by(|a, b| a == b)
+                .map(|run| i64::from_be_bytes(run[0]))
+                .filter(|&to| to != here);
+            if refs.is_sorted() {
+                pairs.extend(links.map(|to| (here, to)));
+            } else {
+                let mut ids: Vec<_> = links.collect();
+                ids.sort_unstable();
+                ids.dedup();
+                pairs.extend(ids.into_iter().map(|to| (here, to)));
             }
         }
         Ok(())
     }
+
     fn region(world: &World, r: Region, progress: &Progress, coverage: Coverage) -> Result<Self> {
         check(progress)?;
         let mut index = Self::default();
@@ -264,9 +245,27 @@ impl StructureRule {
 mod tests {
     use super::*;
     use crate::region::{Writer, encode};
-    use fastnbt::{Value, nbt};
+    use fastnbt::{LongArray, Value, nbt};
     fn record(tags: Value) -> Result<Vec<u8>> {
         encode(&fastnbt::to_bytes(&tags)?)
+    }
+
+    #[test]
+    fn ordered_and_interleaved_references_keep_the_same_unique_nonlocal_links() -> Result<()> {
+        for refs in [
+            vec![0_i64, 1, 1, 3, 3, -1, -1],
+            vec![3_i64, 1, -1, 1, 3, 0, -1],
+        ] {
+            let bytes = fastnbt::to_bytes(&nbt!({"structures":{"References":{
+                "Mineshaft":LongArray::new(refs)
+            }}}))?;
+            let mut index = Index::default();
+            index.add(&bytes, 0, Coverage::References)?;
+            let links = &mut index.families.get_mut("mineshaft").unwrap().references;
+            links.sort_unstable();
+            assert_eq!(links.as_slice(), [(0, -1), (0, 1), (0, 3)]);
+        }
+        Ok(())
     }
 
     #[test]

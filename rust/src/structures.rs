@@ -8,41 +8,12 @@ pub(crate) use registry::{filter_names, known_structure};
 mod selection;
 pub use selection::{Coverage, StructureRule, include_connected};
 
-use crate::{region::Reader, selection::Region};
+use crate::{nbt_wire::StructureTags, region::Reader, selection::Region};
 use anyhow::{Context, Result, ensure};
-use fastnbt::LongArray;
-use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
 };
-
-#[derive(Deserialize)]
-struct Root<T> {
-    #[serde(rename = "Level")]
-    level: Option<Body<T>>,
-    #[serde(alias = "Structures")]
-    structures: Option<T>,
-}
-#[derive(Deserialize)]
-struct Body<T> {
-    #[serde(alias = "Structures")]
-    structures: Option<T>,
-}
-#[derive(Deserialize)]
-struct Footprints {
-    #[serde(rename = "References", alias = "references")]
-    references: Option<BTreeMap<String, LongArray>>,
-}
-#[derive(Deserialize)]
-struct Points {
-    #[serde(alias = "Starts")]
-    starts: Option<BTreeMap<String, Start>>,
-}
-#[derive(Deserialize)]
-struct Start {
-    id: Option<String>,
-}
 
 pub(crate) fn box_coordinates(bb: &[i32]) -> Result<[i32; 6]> {
     let data: [i32; 6] = bb
@@ -113,63 +84,53 @@ pub(crate) fn parse_name(name: &str) -> Result<String> {
     Ok(canonical(name))
 }
 
-pub(crate) fn references(data: &[u8]) -> Result<HashSet<String>> {
-    let root: Root<Footprints> = fastnbt::from_bytes(data)?;
-    let fields = root.level.and_then(|b| b.structures).or(root.structures);
-    Ok(fields
-        .and_then(|s| s.references)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(_, refs)| !refs.is_empty())
-        .map(|(name, _)| canonical(&name))
-        .collect())
-}
-
 fn active_start(id: Option<&str>) -> bool {
     id.is_some_and(|id| !id.is_empty() && id != "INVALID")
 }
 
 /// References identify the entry key. Several variants can share the same id.
 pub(crate) fn start_keys(data: &[u8]) -> Result<HashSet<String>> {
-    let root: Root<Points> = fastnbt::from_bytes(data)?;
-    Ok(root
-        .level
-        .and_then(|b| b.structures)
-        .or(root.structures)
-        .and_then(|s| s.starts)
-        .unwrap_or_default()
+    Ok(StructureTags::read(data, false, true)?
+        .starts
         .into_iter()
         .filter(|(_, start)| active_start(start.id.as_deref()))
         .map(|(key, _)| canonical(&key))
         .collect())
 }
 
-pub(crate) fn starts(data: &[u8]) -> Result<Vec<String>> {
-    let root: Root<Points> = fastnbt::from_bytes(data)?;
-    let legacy = root.level.is_some();
-    let fields = root.level.and_then(|b| b.structures).or(root.structures);
-    let mut ids = Vec::new();
-    for (key, start) in fields.and_then(|s| s.starts).unwrap_or_default() {
-        if start.id.as_deref() == Some("INVALID") {
-            continue;
-        }
-        // Old generators store the real ID inside the tag, whereas newer
-        // versions identify variants (e.g. village_plains) by the map key.
-        let name = if legacy {
-            let Some(id) = start.id else { continue };
-            id
-        } else {
-            key
-        };
-        ensure!(
-            !name.is_empty() && name.len() <= 256 && !name.contains(char::is_control),
-            "invalid structure identifier"
-        );
-        ids.push(canonical(&name));
+impl StructureTags<'_> {
+    pub(crate) fn reference_names(&self) -> HashSet<String> {
+        self.references
+            .iter()
+            .filter(|(_, refs)| !refs.is_empty())
+            .map(|(key, _)| canonical(key))
+            .collect()
     }
-    ids.sort_unstable();
-    ids.dedup();
-    Ok(ids)
+
+    pub(crate) fn start_names(self) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+        for (key, start) in self.starts {
+            if start.id.as_deref() == Some("INVALID") {
+                continue;
+            }
+            // Older generators store the ID inside the tag. Modern saves
+            // identify variants (e.g. village_plains) by their map keys.
+            let name = if self.legacy {
+                let Some(id) = start.id else { continue };
+                id
+            } else {
+                key
+            };
+            ensure!(
+                !name.is_empty() && name.len() <= 256 && !name.contains(char::is_control),
+                "invalid structure identifier"
+            );
+            ids.push(canonical(&name));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
 }
 
 pub type Markers = BTreeMap<usize, Vec<String>>;
@@ -275,7 +236,7 @@ fn scan_markers(
             }
         };
         if let Some(layer) = &mut markers.starts {
-            match starts(bytes) {
+            match StructureTags::read(bytes, false, true).and_then(StructureTags::start_names) {
                 Err(error) => report(
                     i,
                     error.context(format!("invalid structure starts in slot {i}")),

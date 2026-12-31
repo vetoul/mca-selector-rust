@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 pub(super) struct DetailedStart {
-    pub id: Option<String>,
     #[serde(rename = "BB")]
     bounds: Option<IntArray>,
     #[serde(rename = "Children", alias = "children")]
