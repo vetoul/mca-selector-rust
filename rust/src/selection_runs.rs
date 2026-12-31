@@ -111,6 +111,25 @@ impl Partials {
         }
     }
 
+    fn changed_chunks(&self) -> u64 {
+        // Count each repeated mask once. Keep scratch space bounded even
+        // when the end of the stroke contains mostly unique masks.
+        if let Self::Shared(shared) = self
+            && shared.masks.len() <= SAMPLE
+        {
+            let mut lengths = [0u16; SAMPLE];
+            for (size, mask) in lengths.iter_mut().zip(&shared.masks) {
+                *size = mask.len() as u16;
+            }
+            return shared
+                .rows
+                .iter()
+                .map(|&(_, slot)| u64::from(lengths[slot]))
+                .sum();
+        }
+        self.iter().map(|(_, mask)| u64::from(mask.len())).sum()
+    }
+
     fn iter(&self) -> impl Iterator<Item = (Region, &Mask)> {
         let (plain, rows, masks) = match self {
             Self::Plain(entries) => (entries.as_slice(), &[][..], &[][..]),
@@ -123,13 +142,18 @@ impl Partials {
     }
 }
 
+enum NextCount {
+    LiveDrag { add: bool },
+    Restore(u64),
+}
+
 #[derive(Default)]
 pub struct Changes {
     runs: Vec<Run>,
     partial: Partials,
     len: usize,
     partial_key_changes: usize,
-    previous_count: Option<(Weak<World>, u64)>,
+    next_count: Option<(Weak<World>, NextCount)>,
 }
 
 impl Changes {
@@ -172,6 +196,17 @@ impl Changes {
         self.partial.trim();
     }
 
+    pub(super) fn mark_live_drag(&mut self, world: &Arc<World>, add: bool) {
+        self.next_count = Some((Arc::downgrade(world), NextCount::LiveDrag { add }));
+    }
+
+    // A rectangle either adds or removes the entire XOR, including for
+    // inverted CSVs. Count full regions without expanding their runs.
+    fn changed_chunks(&self) -> u64 {
+        let whole = (self.len - self.partial.len()) as u64 * 1024;
+        whole + self.partial.changed_chunks()
+    }
+
     // Undo and redo visit the two sides of this edit in strict alternation.
     // Reuse the count only for the very same immutable world index. A weak
     // reference lets the old region map drop immediately on reload.
@@ -181,18 +216,28 @@ impl Changes {
         selected: &Selection,
         count: &mut u64,
     ) {
-        let previous = self.previous_count.take();
-        *count = world.map_or(0, |world| {
-            let key = Arc::downgrade(world);
-            let cached = previous.filter(|(index, _)| index.ptr_eq(&key));
-            self.previous_count = Some((key, *count));
-            cached.map_or_else(|| world.count_selected(selected), |(_, n)| n)
-        });
+        let Some(world) = world else {
+            self.forget_count();
+            *count = 0;
+            return;
+        };
+        let key = Arc::downgrade(world);
+        let cached = self
+            .next_count
+            .take()
+            .filter(|(index, _)| index.ptr_eq(&key));
+        self.next_count = Some((key, NextCount::Restore(*count)));
+        *count = match cached {
+            Some((_, NextCount::Restore(n))) => n,
+            Some((_, NextCount::LiveDrag { add: true })) => *count + self.changed_chunks(),
+            Some((_, NextCount::LiveDrag { add: false })) => *count - self.changed_chunks(),
+            None => world.count_selected(selected),
+        };
     }
 
     pub(super) fn forget_count(&mut self) {
         // A stroke can cross the bulk threshold when its key count changes.
-        self.previous_count = None;
+        self.next_count = None;
     }
 
     pub(super) fn prefer_patch(&self) -> bool {
@@ -326,6 +371,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn count_weights_repeated_masks_by_frequency_and_includes_whole_runs() {
+        let mut changes = Changes::default();
+        for z in 0..2048 {
+            let mask = match z % 4 {
+                0 => Mask::FULL,
+                1 => Mask([1; 16]),
+                _ => Mask([7; 16]),
+            };
+            changes.push(Region(0, z), None, mask);
+        }
+        changes.trim();
+        assert!(matches!(&changes.partial, Partials::Shared(s) if s.masks.len() == 2));
+        assert_eq!(changes.changed_chunks(), 512 * (1024 + 16 + 2 * 48));
+    }
+
+    #[test]
     fn short_and_irregular_strokes_keep_masks_inline() {
         let mut changes = Changes::default();
         for z in 0..SAMPLE as i32 - 1 {
@@ -372,6 +433,13 @@ mod tests {
         assert_eq!(
             shared.masks.len(),
             4 + (1..1024).filter(|z| z % 7 != 0).count()
+        );
+        assert_eq!(
+            changes.changed_chunks(),
+            entries
+                .clone()
+                .map(|(_, m)| u64::from(m.len()))
+                .sum::<u64>()
         );
         assert!(changes.iter().map(|(r, &m)| (r, m)).eq(entries));
         assert_eq!(

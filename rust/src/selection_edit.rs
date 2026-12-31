@@ -64,6 +64,16 @@ impl SelectionEdit {
         (changes.len() != 0).then_some(Self::Toggle(changes))
     }
 
+    // Only the terrain-clipped rectangle path can guarantee that every
+    // changed bit corresponds to a generated chunk in this world index.
+    pub(super) fn mark_live_drag(&mut self, world: &Arc<World>, add: bool) {
+        if let Self::Toggle(changes) = self
+            && changes.len() >= 256
+        {
+            changes.mark_live_drag(world, add);
+        }
+    }
+
     /// Apply or undo this edit. Counts use the live region masks because
     /// reloading the same world can add or remove chunks between edits.
     pub fn swap(

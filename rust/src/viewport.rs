@@ -292,7 +292,7 @@ impl Rect {
             b.max(d) | mask,
         )
     }
-    pub fn finish(self, base: &Selection, world: &World) -> Option<SelectionEdit> {
+    pub fn finish(self, base: &Selection, world: &Arc<World>) -> Option<SelectionEdit> {
         let (x0, z0, x1, z1) = self.bounds();
         let n = base.regions.len();
         if n == 0 && self.add == base.inverted {
@@ -304,18 +304,23 @@ impl Rect {
         // Avoid scanning a large selection to paint a small rectangle.
         let sweep =
             n == 0 || (area >= n.div_ceil(2) as i64 && world.regions.len() <= n.saturating_mul(4));
-        // Whole regions include empty CSV slots and never need the terrain mask.
-        if self.whole {
-            return SelectionEdit::drag(
+        let mut edit = if self.whole {
+            SelectionEdit::drag(
                 base,
                 self.add,
                 regions.map(|(&r, _)| (r, Mask::FULL)),
                 sweep,
-            );
+            )
+        } else {
+            let rect = ChunkRect::new(x0, z0, x1, z1);
+            let chunks = regions.map(|(&r, present)| (r, present.intersect(rect.mask(r))));
+            SelectionEdit::drag(base, self.add, chunks, sweep)
+        }?;
+        // Whole-region mode includes empty CSV positions in partial terrain.
+        if !self.whole || world.count == world.regions.len() as u64 * 1024 {
+            edit.mark_live_drag(world, self.add);
         }
-        let rect = ChunkRect::new(x0, z0, x1, z1);
-        let chunks = regions.map(|(&r, present)| (r, present.intersect(rect.mask(r))));
-        SelectionEdit::drag(base, self.add, chunks, sweep)
+        Some(edit)
     }
 }
 

@@ -91,6 +91,40 @@ fn undo_recounts_when_an_equally_large_world_moves_its_chunks() {
 }
 
 #[test]
+fn replacing_the_index_between_drag_and_commit_invalidates_the_live_delta() {
+    let full = Arc::new(tests::world(16));
+    let mut sparse = tests::world(16);
+    for mask in sparse.regions.values_mut() {
+        *mask = Mask([1; 16]);
+    }
+    sparse.count = sparse.regions.len() as u64 * 16;
+    let sparse = Arc::new(sparse);
+    for whole in [true, false] {
+        for inverted in [true, false] {
+            let mut selected = Arc::new(Selection {
+                inverted,
+                ..Default::default()
+            });
+            let original = selected.clone();
+            let rect = Rect {
+                start: (-512, -512),
+                end: (511, 511),
+                whole,
+                add: !inverted,
+            };
+            let mut edit = rect.finish(&selected, &full).unwrap();
+            let mut count = sparse.count_selected(&selected);
+            edit.swap(&mut selected, &mut count, Some(&sparse));
+            assert_eq!(count, if inverted { 0 } else { sparse.count });
+            assert_eq!(count, sparse.count_selected(&selected));
+            edit.swap(&mut selected, &mut count, Some(&sparse));
+            assert_eq!(selected, original);
+            assert_eq!(count, sparse.count_selected(&original));
+        }
+    }
+}
+
+#[test]
 fn switching_between_bulk_and_incremental_undo_keeps_the_live_count() {
     let world = Arc::new(tests::world(16));
     let mut selected = Arc::new(Selection {
@@ -253,14 +287,21 @@ fn time_irregular_selection_history() {
     time_history(Terrain::Irregular);
 }
 
+#[test]
+#[ignore = "manual timing of whole-region drags across gaps in generated terrain"]
+fn time_sparse_region_history() {
+    time_history(Terrain::SparseRegions);
+}
+
 enum Terrain {
     Full,
+    SparseRegions,
     Repeated,
     Irregular,
 }
 
 fn time_history(terrain: Terrain) {
-    let whole = matches!(terrain, Terrain::Full);
+    let whole = matches!(terrain, Terrain::Full | Terrain::SparseRegions);
     let mut world = tests::world(128);
     // Start with all CSV positions selected, including empty slots. Chunk
     // strokes must retain the empty slots in four out of five regions.
@@ -268,7 +309,7 @@ fn time_history(terrain: Terrain) {
         inverted: false,
         regions: world.regions.iter().map(|(&r, &m)| (r, m.into())).collect(),
     });
-    if !whole {
+    if !matches!(terrain, Terrain::Full) {
         for (&Region(x, z), present) in &mut world.regions {
             if (x + z) % 5 != 0 {
                 *present = if matches!(terrain, Terrain::Irregular) {
@@ -301,7 +342,11 @@ fn time_history(terrain: Terrain) {
         let mut actual = selected.regions.iter().map(|(r, m)| (r, &**m));
         for (r, present) in &world.regions {
             let expected = if r.0 < cutoff {
-                present.inverted()
+                if whole {
+                    Mask::default()
+                } else {
+                    present.inverted()
+                }
             } else {
                 live += u64::from(present.len());
                 Mask::FULL
