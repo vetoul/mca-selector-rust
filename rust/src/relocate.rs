@@ -13,6 +13,7 @@ use std::collections::HashMap;
 mod copies;
 #[path = "relocate_entities.rs"]
 mod entities;
+pub(crate) const MAX_ACTOR_DEPTH: usize = entities::MAX_DEPTH;
 
 type Tags = HashMap<String, Value>;
 type Coord = (i32, i32);

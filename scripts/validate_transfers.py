@@ -7,6 +7,7 @@ source and destination saves, are generated inside a temporary directory.
 import argparse
 import io
 from pathlib import Path
+import subprocess
 import tempfile
 
 import nbtlib as nbt
@@ -136,6 +137,53 @@ def validate_identities(root, name, cmd, dx):
           "leash followed copy" if target == current else "leash still targets source")
 
 
+def validate_ambiguous_mobs(root, exe):
+    """Inject duplicate NBT keys without passing them through a Python dict."""
+    src, dst = root / "source", root / "destination"
+    original = [put(src, "region", terrain(*START), START), put(dst, "region", terrain(1, 1), (1, 1))]
+    (dst / "entities").mkdir()
+    scope = root / "selection.csv"
+    scope.write_text("0;0;3;7\n", encoding="ascii")
+    for case in ("mob", "passenger", "riding", "position", "list", "level"):
+        doc = actors(*START)
+        lead = doc["Entities"][0]
+        if case == "level":
+            doc["Level"] = nbt.Compound()
+        elif case == "list":
+            lead["Passengers"] = nbt.Compound()
+        elif case != "position":
+            if case == "riding":
+                lead["Riding"] = lead.pop("Passengers")[0]
+                lead = lead["Riding"]
+            elif case == "passenger":
+                lead = lead["Passengers"][0]
+            lead["UUID"] = nbt.IntArray([1, 2, 3, 4])
+        buf = io.BytesIO()
+        doc.write(buf)
+        raw = buf.getvalue()
+        if case == "position":
+            start = raw.index(b"\x09\0\x03Pos")
+            # List header with three doubles.
+            raw = raw[:start] + raw[start:start + 35] + raw[start:]
+        elif case not in ("list", "level"):
+            header = b"\x0b\0\x04UUID\0\0\0\x04"
+            start = raw.index(header)
+            raw = raw[:start] + header + bytes(16) + raw[start:]
+        region = src / "entities/r.0.0.mca"
+        region.parent.mkdir(exist_ok=True)
+        data = fixture(raw, *START)
+        region.write_bytes(data)
+        for dx in (0, 2):
+            out = root / f"{case}-{dx}"
+            result = subprocess.run([exe, "-m", "import", "-w", dst, "--source-world", src,
+                                     "--source-selection", scope, "--x-offset", str(dx), "-o", out],
+                                    capture_output=True, timeout=90)
+            assert result.returncode and b"entities chunk (3, 7)" in result.stderr, (case, dx, result)
+            assert not out.exists() and region.read_bytes() == data
+            assert all(file.read_bytes() == before for file, before in original)
+    print("Rejected 12 ambiguous entity imports without publishing output")
+
+
 def validate_dimension_folders(root, exe):
     """Compare direct folder imports with imports by ID into the same nested dimension."""
     save = root / "save"
@@ -178,6 +226,8 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         validate_dimension_folders(Path(tmp), args.exe.resolve())
+    with tempfile.TemporaryDirectory() as tmp:
+        validate_ambiguous_mobs(Path(tmp), args.exe.resolve())
     for name, cmd in [("rust", [args.exe.resolve()]), ("java", ["java", "-jar", args.jar.resolve()])]:
         with tempfile.TemporaryDirectory() as tmp:
             validate(Path(tmp), name, cmd)

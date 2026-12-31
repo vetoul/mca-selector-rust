@@ -4,18 +4,21 @@
 //! and to entities in later regions can be resolved in a single write pass.
 use super::{Mapping, Tags, Transfer, entities};
 use crate::{
-    entity_lists::Entries,
-    nbt_wire::{ACTOR_REFERENCES, patch_identities, skip_terrain_actors, uuid},
+    nbt_wire::{
+        ACTOR_REFERENCES, ActorIds, ActorScope, patch_identities, skip_terrain_actors, uuid,
+    },
     operations::{WriteProgress, maybe_open},
     sections::{self, Sections},
     selection::{Mask, Region, Selection},
     world::World,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 use rayon::prelude::*;
-use serde::Deserialize;
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -25,36 +28,6 @@ pub(super) struct Plan {
     // without actors or links to copied actors.
     embedded: Selection,
     standalone: Selection,
-}
-
-// Skip terrain palettes and other unrelated payloads in the planning pass.
-#[derive(Deserialize)]
-struct Actors {
-    #[serde(rename = "Entities")]
-    embedded: Option<Entries<Value>>,
-    entities: Option<Vec<Value>>,
-}
-
-impl Actors {
-    fn into_list(self, layer: &str) -> Result<Vec<Value>> {
-        match (self.embedded, self.entities) {
-            (Some(_), Some(_)) => bail!("ambiguous entity lists in Level"),
-            (Some(Entries::List(items)), _) | (None, Some(items)) => Ok(items),
-            (None, None) => Ok(Vec::new()),
-            (Some(Entries::Placeholder), None) => {
-                ensure!(layer == "region", "invalid entity layer placeholder");
-                Ok(Vec::new())
-            }
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct Chunk {
-    #[serde(rename = "Level")]
-    level: Option<Actors>,
-    #[serde(default, rename = "Entities", alias = "entities")]
-    entities: Vec<Value>,
 }
 
 impl Transfer<'_> {
@@ -76,16 +49,17 @@ impl Transfer<'_> {
         let identity_only = sections.is_none() && self.same_location();
         let from = self.origins(progress)?;
         progress.layer("entity IDs", from.regions.len())?;
-        // Fold results into the final index a region at a time. The total
-        // scratch storage depends on the worker count, not the world size.
+        // Fold results into the index a region at a time. An overlapping
+        // paste can keep some IDs. Track them only until planning finishes
+        // so they cannot collide with each other or with a copied ID.
         let targets = &self.targets;
         let structures = &self.structures;
-        let output = Mutex::new(&mut self.copies);
+        let output = Mutex::new((&mut self.copies, HashSet::new()));
         from.regions
             .par_iter()
             .try_for_each(|(&r, mask)| -> Result<()> {
                 progress.check()?;
-                let mut ids = Vec::new();
+                let mut ids = ActorIds::default();
                 let mut raw = Vec::new();
                 let mut data = Vec::new();
                 let overwritten = targets.mask(r);
@@ -93,74 +67,72 @@ impl Transfer<'_> {
                 let mut standalone = Mask::default();
                 for layer in ["region", "entities"] {
                     let retained = src.layers.dir(layer) != dst.layers.dir(layer);
-                    let mut eligible = **mask;
-                    if !retained && sections.is_none_or(Sections::all) {
-                        eligible = eligible.intersect(overwritten.inverted());
-                    }
-                    if eligible.is_empty() {
-                        continue;
-                    }
                     let Some(mut reader) = maybe_open(src, layer, r)? else {
                         continue;
                     };
-                    for i in reader.scan_order(eligible) {
+                    for i in reader.scan_order(**mask) {
                         progress.check()?;
                         let (_, bytes) = reader.decode_view(i, &mut raw, &mut data)?;
                         if layer == "region" && skip_terrain_actors(bytes, identity_only)? {
                             continue;
                         }
-                        let chunk: Chunk = fastnbt::from_bytes(bytes)?;
-                        let entities = match chunk.level {
-                            Some(level) => level.into_list(layer)?,
-                            None => chunk.entities,
-                        };
-                        if identity_only {
-                            if layer == "region" {
-                                embedded.set(i, true);
-                            } else if !entities.is_empty() {
-                                standalone.set(i, true);
-                            }
-                        }
-                        if entities.is_empty() {
-                            continue;
-                        }
                         // When the paste overlaps its own source, two chunks can
                         // contribute different height limits to the same position.
-                        let slices = sections.map(|slice| {
+                        let replaces = !retained && overwritten.contains(i);
+                        let scope = if let Some(slice) = sections {
                             let coord = r.chunk(i);
                             let at = |source| {
                                 structures
                                     .as_ref()
                                     .map_or(slice, |plan| plan.for_source(source, slice))
                             };
-                            let incoming = (!retained && overwritten.contains(i))
-                                .then(|| at((coord.0 - offset.0, coord.1 - offset.1)));
-                            (at(coord), incoming)
-                        });
-                        for actor in &entities {
-                            if let Some((source, incoming)) = slices {
-                                let y = sections::index(actor, "Entities")?;
-                                if !source.contains(y)
-                                    || incoming.is_some_and(|slice| {
-                                        slice.contains(y.saturating_sub(slice.shift))
-                                    })
-                                {
-                                    continue;
-                                }
+                            ActorScope::Sections {
+                                source: at(coord),
+                                incoming: replaces
+                                    .then(|| at((coord.0 - offset.0, coord.1 - offset.1))),
                             }
-                            collect(actor, &mut ids, 0)?;
+                        } else if replaces {
+                            ActorScope::Move
+                        } else {
+                            ActorScope::Copy
+                        };
+                        let has_actors = ids
+                            .collect(bytes, layer == "region", &scope)
+                            .with_context(|| {
+                                let (x, z) = r.chunk(i);
+                                format!("Indexing {layer} chunk ({x}, {z})")
+                            })?;
+                        if identity_only {
+                            if layer == "region" {
+                                embedded.set(i, true);
+                            } else if has_actors {
+                                standalone.set(i, true);
+                            }
                         }
                     }
                 }
-                if !ids.is_empty() || !embedded.is_empty() || !standalone.is_empty() {
+                if !ids.copied.is_empty()
+                    || !ids.moved.is_empty()
+                    || !embedded.is_empty()
+                    || !standalone.is_empty()
+                {
                     progress.check()?;
                     let pairs = ids
+                        .copied
                         .into_iter()
                         .map(|id| (id, Uuid::new_v4()))
                         .collect::<Vec<_>>();
-                    let mut plan = output
+                    let mut index = output
                         .lock()
                         .map_err(|_| anyhow::anyhow!("entity index interrupted"))?;
+                    let (plan, moved) = &mut *index;
+                    moved.try_reserve(ids.moved.len())?;
+                    for id in ids.moved {
+                        ensure!(
+                            !plan.replacements.contains_key(&id) && moved.insert(id),
+                            "Ambiguous duplicate entity UUID in paste source: {id}"
+                        );
+                    }
                     if !embedded.is_empty() {
                         plan.embedded.set_mask(r, embedded);
                     }
@@ -170,7 +142,7 @@ impl Transfer<'_> {
                     plan.replacements.try_reserve(pairs.len())?;
                     for (id, new) in pairs {
                         ensure!(
-                            plan.replacements.insert(id, new).is_none(),
+                            !moved.contains(&id) && plan.replacements.insert(id, new).is_none(),
                             "Ambiguous duplicate entity UUID in paste source: {id}"
                         );
                     }
@@ -209,41 +181,6 @@ fn halves(t: &Tags, high: &str, low: &str) -> Option<Uuid> {
         return None;
     };
     Some(Uuid::from_u64_pair(*a as u64, *b as u64))
-}
-
-fn collect(value: &Value, ids: &mut Vec<Uuid>, depth: usize) -> Result<()> {
-    ensure!(
-        depth < super::entities::MAX_DEPTH,
-        "passenger nesting too deep"
-    );
-    let Value::Compound(t) = value else {
-        bail!("expected a compound in the entity list")
-    };
-    let mut found = None;
-    if let Some(value) = t.get("UUID") {
-        found = Some(uuid(value).context("Malformed entity UUID")?);
-    }
-    if t.contains_key("UUIDMost") || t.contains_key("UUIDLeast") {
-        let old = halves(t, "UUIDMost", "UUIDLeast").context("Incomplete legacy entity UUID")?;
-        ensure!(
-            found.is_none_or(|id| id == old),
-            "Conflicting entity UUID fields"
-        );
-        found = Some(old);
-    }
-    if let Some(id) = found {
-        ids.push(id);
-    }
-    // A passenger belongs to its vehicle even when their Y levels differ.
-    if let Some(Value::List(children)) = t.get("Passengers") {
-        for child in children {
-            collect(child, ids, depth + 1)?;
-        }
-    }
-    if let Some(child) = t.get("Riding") {
-        collect(child, ids, depth + 1)?;
-    }
-    Ok(())
 }
 
 impl Plan {

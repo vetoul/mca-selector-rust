@@ -35,6 +35,9 @@ pub(crate) use terrain_position::move_plain_terrain;
 #[path = "terrain_actors.rs"]
 mod terrain_actors;
 pub(crate) use terrain_actors::skip_terrain_actors;
+#[path = "actor_ids.rs"]
+mod actor_ids;
+pub(crate) use actor_ids::{ActorIds, ActorScope};
 #[path = "identity_patch.rs"]
 mod identity_patch;
 pub(crate) use identity_patch::{ACTOR_REFERENCES, patch_identities};

@@ -41,9 +41,11 @@ fn key(v: &Value) -> &Value {
 }
 
 fn linked(base: &Path) -> Result<(World, Selection)> {
+    linked_with_horse(base, nbt!([I;55,-6,77,8]))
+}
+fn linked_with_horse(base: &Path, right: Value) -> Result<(World, Selection)> {
     let mut selection = Selection::default();
     let left = nbt!([I;-1,2,3,4]);
-    let right = nbt!([I;55,-6,77,8]);
     let passenger = nbt!({"id":"minecraft:sheep","UUID":[I;9,10,11,12],
         "Pos":[0.5,49.0,2.5],"leash":right.clone()});
     let vehicle = nbt!({"id":"minecraft:boat","Pos":[0.5,5.25,2.5],"UUID":left.clone(),
@@ -300,6 +302,40 @@ fn legacy_uuid_halves_and_leash_references_preserve_long_tags() -> Result<()> {
         assert_eq!(Some(value), get(get(&pair[1], "Leash").unwrap(), field));
     }
     assert_ne!(get(&pair[0], "UUIDMost"), Some(&nbt!(-1i64)));
+    Ok(())
+}
+
+#[test]
+fn overlapping_paste_checks_moved_and_copied_ids_across_regions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("src");
+    // The right-hand horse shares its ID with the left vehicle's passenger.
+    // One original will be overwritten, but both actors arrive in the copy.
+    let (world, selection) = linked_with_horse(&base, nbt!([I;9,10,11,12]))?;
+    let left = actors(&base, 0)?;
+    let right = actors(&base, 32)?;
+    let slice = Sections::parse("0:0", 0)?;
+    for offset in [-32, 32] {
+        for sections in [None, Some(&slice)] {
+            let out = temp.path().join("copy");
+            let edit = Edit::Paste {
+                structure_links: None,
+                source: &world,
+                offset: (offset, 0),
+                destination: None,
+                sections,
+                overwrite: true,
+            };
+            let err = apply(&world, &selection, edit, &out).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("duplicate entity UUID"),
+                "{err:#}"
+            );
+            assert!(!out.exists());
+            assert_eq!(actors(&base, 0)?, left);
+            assert_eq!(actors(&base, 32)?, right);
+        }
+    }
     Ok(())
 }
 

@@ -2,7 +2,8 @@
 
 Use Python 3.10+, nbtlib 2.0.4, NumPy and a trusted MCA Selector 2.9 JAR.
 With --terrain, synthesize one region using the pinned rust-anvil terrain
-from validate_rust_anvil. Otherwise create four small regions from scratch.
+from validate_rust_anvil. Use --passengers for one region with inventory data.
+Otherwise create four small regions from scratch.
 All imports use temporary directories. Only the report is retained.
 """
 import argparse
@@ -35,7 +36,7 @@ def neighbor(x, width):
     return x if x in (0, width - 1) else x + (1 if x % 2 else -1)
 
 
-def chunk(layer, x, z, width):
+def chunk(layer, x, z, width, passengers=False):
     other = neighbor(x, width)
     px, pz = x * 16 + (15 if other > x else 0), z * 16 + 8
     home = other * 16 + (15 if other < x else 0)
@@ -55,6 +56,18 @@ def chunk(layer, x, z, width):
                                  ticks_since_last_hurt_by_mob=nbt.Int(11), last_hurt_by_player=uid(3, x, z))
         actor, target = mob(1, "creaking", 93.), mob(2, "drowned", 60.)
         actor["home_pos"] = nbt.IntArray([home, 93, pz])
+        if passengers:
+            rider = mob(5, "villager", 95.)
+            rider["last_hurt_by_mob"] = uid(2, other, z)
+            # A nested UUID in an item is not a living entity or an owner.
+            custom = nbt.Compound(UUID=uid(1, x, z), note=nbt.String("stock"))
+            components = nbt.Compound({"minecraft:custom_data": custom})
+            rider["Inventory"] = nbt.List([
+                nbt.Compound(id=nbt.String("minecraft:bread"), count=nbt.Int(n), components=components)
+                for n in range(1, 9)
+            ])
+            actor["Passengers"] = nbt.List([rider])
+            target["last_hurt_by_mob"] = uid(5, other, z)
         data.update(Position=nbt.IntArray([x, z]), Entities=nbt.List([actor, target]))
     return data
 
@@ -69,8 +82,8 @@ def serialized(doc):
     return buffer.getvalue()
 
 
-def fixture(world, terrain):
-    side = 1 if terrain else 2
+def fixture(world, terrain, passengers=False):
+    side = 1 if terrain or passengers else 2
     if terrain:
         path = terrain / "r.8.-9.mca"
         digest = next(d for x, z, _, _, d in SAMPLES if (x, z) == (8, -9))
@@ -85,7 +98,7 @@ def fixture(world, terrain):
         for rx, rz in itertools.product(range(side), repeat=2):
             raw = bytearray(8192)
             for i in range(1024):
-                doc = chunk(layer, rx * 32 + i % 32, rz * 32 + i // 32, side * 32)
+                doc = chunk(layer, rx * 32 + i % 32, rz * 32 + i // 32, side * 32, passengers)
                 if terrain and layer == "region":
                     base = parse(terrain_rows[i])
                     base.update(doc)
@@ -105,7 +118,8 @@ def snapshot(world):
             for p in world.rglob("*") if p.is_file()}
 
 
-def check(src, out, side, required):
+def check(src, out, side, required, passengers=False):
+    linked = {1: 2, 2: 5 if passengers else 1, 3: 1, 4: 2, 5: 2}
     actors, targets, seen = {}, {}, set()
     for layer in ("entities", "region"):
         for rx, rz in itertools.product(range(side), repeat=2):
@@ -122,14 +136,18 @@ def check(src, out, side, required):
                     assert serialized(doc) == zlib.decompress(raw[5:]), (layer, x, z)
                 if layer == "entities":
                     first, second = doc["Entities"]
-                    for k, mob in enumerate((first, second), 1):
+                    group = [(1, first), (2, second)]
+                    if passengers:
+                        rider, = first["Passengers"]
+                        group.append((5, rider))
+                    for k, mob in group:
                         new = mob["UUID"]
                         assert len(new) == 4 and tuple(new) not in seen
                         seen.add(tuple(new))
                         actors[k, x, z] = new
                         mob["UUID"] = uid(k, x, z)
                         targets[k, x, z] = mob["last_hurt_by_mob"]
-                        mob["last_hurt_by_mob"] = uid(3 - k, neighbor(x, side * 32), z)
+                        mob["last_hurt_by_mob"] = uid(linked[k], neighbor(x, side * 32), z)
                 else:
                     heart, conduit = doc["block_entities"]
                     for k, site, key in [(1, heart, "creaking"), (2, conduit, "Target")]:
@@ -145,19 +163,19 @@ def check(src, out, side, required):
     fresh = len(seen - original)
     successful = stale = 0
     for (kind, x, z), value in targets.items():
-        target = (3 - kind if kind <= 2 else kind - 2, neighbor(x, side * 32), z)
+        target = (linked[kind], neighbor(x, side * 32), z)
         if tuple(value) == tuple(actors[target]):
             successful += 1
         else:
             assert tuple(value) == tuple(uid(*target))
             stale += 1
-    assert len(targets) == side ** 2 * 4096
+    assert len(targets) == side ** 2 * 1024 * (5 if passengers else 4)
     if required:
         assert fresh == len(actors) and not stale
     return fresh, successful, stale
 
 
-def run(folder, src, scope, side, program, command):
+def run(folder, src, scope, side, program, command, passengers=False):
     with TemporaryDirectory(dir=folder) as temp:
         path = Path(temp)
         dst = path / "base"
@@ -173,7 +191,7 @@ def run(folder, src, scope, side, program, command):
         elapsed, peak = timed(cmd, path)
         if target != dst:
             assert snapshot(dst) == marker
-        return elapsed, peak, *check(src, target, side, program == "Rust")
+        return elapsed, peak, *check(src, target, side, program == "Rust", passengers)
 
 
 def main():
@@ -183,7 +201,9 @@ def main():
     for param in ("rust", "jar", "report"):
         parser.add_argument(param, type=Path)
     parser.add_argument("--previous", type=Path)
-    parser.add_argument("--terrain", type=Path, help="pinned rust-anvil assets directory")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--passengers", action="store_true", help="Include a villager and its inventory per chunk")
+    mode.add_argument("--terrain", type=Path, help="pinned rust-anvil assets directory")
     parser.add_argument("--runs", type=int, default=6)
     args = parser.parse_args()
     if args.runs < 0:
@@ -198,18 +218,18 @@ def main():
     with TemporaryDirectory(prefix="mca-links-") as temp:
         folder = Path(temp)
         src = folder / "input"
-        side = fixture(src, args.terrain)
+        side = fixture(src, args.terrain, args.passengers)
         before = snapshot(src)
         scope = folder / "scope.csv"
         grid = itertools.product(range(side), repeat=2)
         scope.write_text("".join(f"{x};{z}\n" for x, z in grid), encoding="ascii")
-        print("Generated", side ** 2 * 1024, "chunks with two mobs and four links per chunk")
+        print("Generated", side ** 2 * 1024, "chunks with", 3 if args.passengers else 2, "mobs per chunk")
         with args.report.open("x", newline="", encoding="ascii") as f:
             writer = csv.writer(f)
             writer.writerow(["Round", "Program", "Milliseconds", "PeakMiB", "FreshIDs", "LinksToCopy", "StaleLinks"])
             for turn in range(args.runs + 1):
                 for program in orders[(turn - 1) % len(orders)]:
-                    result = run(folder, src, scope, side, program, commands[program])
+                    result = run(folder, src, scope, side, program, commands[program], args.passengers)
                     row = [turn, program, *result]
                     rows.append(row)
                     print(*row, flush=True)

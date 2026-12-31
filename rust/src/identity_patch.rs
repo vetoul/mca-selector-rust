@@ -1,6 +1,6 @@
 //! A same-position copy can often change just the 16 bytes of each UUID.
-//! Walk the complete record first. Leave legacy and nested references to
-//! the full entity remapper without partially changing its input.
+//! Walk the complete record and its passengers before writing. Unsupported
+//! encodings go to the full remapper without any partial changes.
 use super::Walk;
 use anyhow::{Result, ensure};
 use fastnbt::Tag;
@@ -69,7 +69,7 @@ pub(crate) fn patch_identities(data: &mut [u8], ids: &HashMap<Uuid, Uuid>) -> Re
             return Ok(None);
         }
         for _ in 0..count {
-            if !patches.entry(&mut input, actor)? {
+            if !patches.entry(&mut input, actor, 0)? {
                 return Ok(None);
             }
         }
@@ -82,7 +82,12 @@ pub(crate) fn patch_identities(data: &mut [u8], ids: &HashMap<Uuid, Uuid>) -> Re
 }
 
 impl Patches<'_> {
-    fn entry(&mut self, input: &mut Walk<'_>, actor: bool) -> Result<bool> {
+    fn entry(&mut self, input: &mut Walk<'_>, actor: bool, depth: usize) -> Result<bool> {
+        ensure!(
+            depth < crate::relocate::MAX_ACTOR_DEPTH,
+            "passenger nesting too deep"
+        );
+        let (mut passengers, mut riding) = (false, false);
         let mut id = None;
         let mut seen = 0u32;
         // The type identifier may follow a type-specific target.
@@ -107,8 +112,31 @@ impl Patches<'_> {
                     continue;
                 }
                 b"listener" => return Ok(false),
-                b"UUIDMost" | b"UUIDLeast" | b"Trusted" | b"trusted" | b"Riding"
-                | b"Passengers" | b"Brain" | b"anger"
+                b"Passengers" if actor => {
+                    if passengers || tag != Tag::List {
+                        return Ok(false);
+                    }
+                    passengers = true;
+                    let item = input.tag()?;
+                    let count = input.len()?;
+                    if count != 0 && item != Tag::Compound {
+                        return Ok(false);
+                    }
+                    for _ in 0..count {
+                        if !self.entry(input, true, depth + 1)? {
+                            return Ok(false);
+                        }
+                    }
+                    continue;
+                }
+                b"Riding" if actor => {
+                    if riding || tag != Tag::Compound || !self.entry(input, true, depth + 1)? {
+                        return Ok(false);
+                    }
+                    riding = true;
+                    continue;
+                }
+                b"UUIDMost" | b"UUIDLeast" | b"Trusted" | b"trusted" | b"Brain" | b"anger"
                     if actor =>
                 {
                     return Ok(false);
@@ -131,7 +159,7 @@ impl Patches<'_> {
                     .iter()
                     .position(|name| name.as_bytes() == key)
                 else {
-                    input.skip_value(tag)?;
+                    input.skip_values_at(tag, 1, 2 * depth + 2)?;
                     continue;
                 };
                 let flag = 1u32 << index;
@@ -237,6 +265,32 @@ mod tests {
     }
 
     #[test]
+    fn nested_actor_patches_preserve_unrelated_bytes_and_abort_together() -> Result<()> {
+        let document = |id: Value| {
+            nbt!({"Entities":[{
+                "UUID":id.clone(),
+                "Passengers":[{"Owner":id.clone(),"Riding":{"UUID":id}}],
+                "Items":[{"UUID":[I;-1,-1,-1,-1]}],
+                "SpawnData":{"Passengers":[{"UUID":[I;-1,-1,-1,-1]}]}
+            }]})
+        };
+        let raw = fastnbt::to_bytes(&document(nbt!([I;-1,-1,-1,-1])))?;
+        let ids = replacements();
+        let mut bytes = raw.clone();
+        assert_eq!(patch_identities(&mut bytes, &ids)?, Some(true));
+        let expected = document(nbt!([I;0x33333333,0x33333333,0x33333333,0x33333333]));
+        assert_eq!(fastnbt::from_bytes::<Value>(&bytes)?, expected);
+        // The three live links change. The inventory and template keep their IDs.
+        assert_eq!(bytes.iter().zip(&raw).filter(|(a, b)| a != b).count(), 48);
+        for end in 0..raw.len() {
+            let mut data = raw[..end].to_vec();
+            assert!(patch_identities(&mut data, &ids).is_err(), "{end}");
+            assert_eq!(data, raw[..end]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn duplicate_fields_and_unsupported_forms_leave_input_for_the_full_reader() -> Result<()> {
         let (data, pos) = record();
         let mut duplicate = data.clone();
@@ -248,8 +302,10 @@ mod tests {
             nbt!({"UUID":"ffffffff-ffff-ffff-ffff-ffffffffffff"}),
             nbt!({"Owner":{"M":-1i64,"L":-1i64}}),
             nbt!({"UUID":[I;1,2,3]}),
-            nbt!({"Passengers":[{}]}),
-            nbt!({"Riding":{}}),
+            nbt!({"Passengers":[{"UUIDMost":-1i64,"UUIDLeast":-1i64}]}),
+            nbt!({"Passengers":[1]}),
+            nbt!({"Riding":{"Brain":{}}}),
+            nbt!({"Riding":[]}),
             nbt!({"Brain":{}}),
             nbt!({"anger":{}}),
             nbt!({"trusted":[]}),

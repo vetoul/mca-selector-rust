@@ -43,6 +43,11 @@ enum Role {
     Clear,
 }
 
+pub(crate) fn entity_section(y: f64) -> Result<i32> {
+    ensure!(y.is_finite(), "invalid entity height");
+    Ok(y.floor() as i32 >> 4)
+}
+
 pub(crate) fn index(tag: &Value, name: &str) -> Result<i32> {
     let Value::Compound(t) = tag else {
         bail!("expected a compound in {name}")
@@ -55,8 +60,7 @@ pub(crate) fn index(tag: &Value, name: &str) -> Result<i32> {
             .get(1)
             .and_then(Value::as_f64)
             .context("missing entity height")?;
-        ensure!(y.is_finite(), "invalid entity height");
-        Ok(y.floor() as i32 >> 4)
+        entity_section(y)
     } else if matches!(name, "Sections" | "sections") {
         Ok(t.get("Y")
             .and_then(Value::as_i64)
