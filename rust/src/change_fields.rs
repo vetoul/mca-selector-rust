@@ -321,7 +321,51 @@ impl std::fmt::Display for InvalidRow {
     }
 }
 
+/// Byte offsets in an unescaped ReplaceBlocks value. A simple destination
+/// can be swapped without rebuilding adjacent rules or their SNBT.
+#[derive(Debug, PartialEq)]
+pub enum BlockDestination {
+    New,
+    Simple(std::ops::Range<usize>),
+    Manual(std::ops::Range<usize>),
+}
+
 impl Row {
+    /// Find an exact source using the command parser's quoting, delimiter
+    /// and namespace rules. A regex can coexist with an exact override.
+    pub fn block_destination(&self, source: &str) -> Result<BlockDestination> {
+        ensure!(self.field.name == "ReplaceBlocks", "expected ReplaceBlocks");
+        let wanted = crate::blocks::id(source)?;
+        let mut found = BlockDestination::New;
+        let value = self.value.trim_end();
+        if value.is_empty() {
+            return Ok(found);
+        }
+        let rules = split(value, ',')?;
+        for (index, rule) in rules.iter().enumerate() {
+            if rule.is_empty() && index + 1 == rules.len() {
+                break;
+            }
+            let (from, to) = rule.split_once('=').context("expected source=target")?;
+            if !crate::blocks::id(from).is_ok_and(|id| id == wanted) {
+                continue;
+            }
+            ensure!(found == BlockDestination::New, "duplicate replacement rule");
+            let target = to.trim();
+            let span = self
+                .value
+                .substr_range(target)
+                .expect("replacement slice")
+                .into();
+            found = if target.is_empty() || crate::blocks::id(target).is_ok() {
+                BlockDestination::Simple(span)
+            } else {
+                BlockDestination::Manual(span)
+            };
+        }
+        Ok(found)
+    }
+
     /// A row holds the already decoded value. Use its own offsets for the
     /// caret, never the ones from the escaped command sent to the parser.
     pub fn delimiter_error(&self, index: usize) -> Option<InvalidAssignment> {
@@ -443,6 +487,43 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_destinations_follow_exact_rules_in_a_decoded_value() -> Result<()> {
+        let mut row = Row::parse("ReplaceBlocks=stone=dirt")?.remove(0);
+        let nbt = r#"chest;{id:chest,CustomName:"雪, stone=air",Items:[]}"#;
+        let state = "{Name:oak_stairs,Properties:{facing:'east',half:'top'}}";
+        row.value = format!(
+            "barrel={nbt}, (sand|stone)=glass, minecraft:stone = 'minecraft:dirt' , oak_stairs={state}"
+        );
+        let BlockDestination::Simple(span) = row.block_destination("stone")? else {
+            panic!()
+        };
+        assert_eq!(&row.value[span], "'minecraft:dirt'");
+        assert_eq!(row.block_destination("sand")?, BlockDestination::New);
+        for (id, expected) in [("barrel", nbt), ("oak_stairs", state)] {
+            let BlockDestination::Manual(span) = row.block_destination(id)? else {
+                panic!()
+            };
+            assert_eq!(&row.value[span], expected);
+        }
+        for value in ["", " ", "sand=dirt, "] {
+            row.value = value.into();
+            assert_eq!(row.block_destination("stone")?, BlockDestination::New);
+        }
+        for value in ["stone=", "sand=dirt,stone=   "] {
+            row.value = value.into();
+            let BlockDestination::Simple(span) = row.block_destination("stone")? else {
+                panic!()
+            };
+            assert!(span.is_empty() && span.start >= value.find("stone=").unwrap() + 6);
+        }
+        for value in ["stone=dirt,minecraft:stone=grass_block", "stone={", "stone"] {
+            row.value = value.into();
+            assert!(row.block_destination("stone").is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn property_errors_select_only_the_failed_rule_in_each_editor() -> Result<()> {

@@ -17,6 +17,10 @@ mod biome_tests;
 mod name_tests;
 
 #[cfg(test)]
+#[path = "field_name_tests.rs"]
+mod change_tests;
+
+#[cfg(test)]
 #[path = "field_search_tests.rs"]
 mod tests;
 
@@ -29,10 +33,13 @@ pub(super) enum Target {
     FilterBlock,
     FilterEntity,
     FilterStructure,
+    ChangeStructure,
+    BlockSource,
+    BlockDestination,
 }
 
 impl Target {
-    pub(super) const COUNT: usize = Self::FilterStructure as usize + 1;
+    pub(super) const COUNT: usize = Self::BlockDestination as usize + 1;
 
     pub(super) fn names(field: &str) -> Option<Self> {
         match field {
@@ -50,12 +57,21 @@ impl Target {
             Self::FilterBiome | Self::ChangeBiome => "Choose biome",
             Self::FilterBlock => "Choose block",
             Self::FilterEntity => "Choose entity",
-            Self::FilterStructure => "Choose structure",
+            Self::FilterStructure | Self::ChangeStructure => "Choose structure",
+            Self::BlockSource => "Block to replace",
+            Self::BlockDestination => "Replace with",
         }
     }
 
     fn row_height(self) -> Pixels {
         px(if self == Self::FilterEntity { 41. } else { 59. })
+    }
+
+    fn block(self) -> bool {
+        matches!(
+            self,
+            Self::FilterBlock | Self::BlockSource | Self::BlockDestination
+        )
     }
 
     fn biome(self) -> bool {
@@ -67,6 +83,8 @@ impl Target {
             Self::Filter => matching(FILTERS.iter().map(|field| field.name), text),
             Self::Change => matching(CHANGES.iter().map(|field| field.name), text),
             Self::FilterBiome | Self::ChangeBiome => biomes::hits(text),
+            Self::BlockSource | Self::BlockDestination => names::hits(Self::FilterBlock, text),
+            Self::ChangeStructure => names::hits(Self::FilterStructure, text),
             Self::FilterBlock | Self::FilterEntity | Self::FilterStructure => {
                 names::hits(self, text)
             }
@@ -85,6 +103,13 @@ impl Target {
             ) if !hit.active => Action::Rules(rule_builder::Edit::Name(self, hit.id)),
             (Self::ChangeBiome, Entry::Match(hit)) if !hit.active => {
                 Action::Fields(field_editor::Edit::Biome(hit.id))
+            }
+            (Self::BlockSource | Self::BlockDestination | Self::ChangeStructure, _) => {
+                let name = match entry {
+                    Entry::Match(hit) if self == Self::BlockSource || !hit.active => Some(hit.id),
+                    _ => None,
+                };
+                Action::Fields(field_editor::Edit::Name(self, name))
             }
             // Keep the exact draft, including its namespace, quotes and whitespace.
             (Self::ChangeBiome | Self::Change, _) => Action::Fields(field_editor::Edit::Back),
@@ -179,7 +204,7 @@ impl Hit {
     fn detail(self, target: Target) -> Option<&'static str> {
         if target.biome() {
             Some(biomes::detail(self))
-        } else if target == Target::FilterBlock {
+        } else if target.block() {
             names::block_detail(self)
         } else {
             (self.id != self.label).then_some(self.id)
@@ -318,11 +343,11 @@ impl Studio {
                 .builder
                 .as_ref()
                 .and_then(rule_builder::Builder::picked_name),
-            Target::ChangeBiome => self
+            Target::Filter | Target::Change => None,
+            _ => self
                 .changes
                 .as_ref()
-                .and_then(field_editor::Draft::picked_biome),
-            _ => None,
+                .and_then(|draft| draft.picked_name(target)),
         };
         let selected = value.and_then(|value| target.existing(value));
         for hit in &mut hits {
@@ -383,15 +408,15 @@ impl Studio {
             self.find_field(target);
         } else {
             let back = match target {
-                Target::Filter
-                | Target::FilterBiome
-                | Target::FilterBlock
-                | Target::FilterEntity
-                | Target::FilterStructure => Action::Rules(rule_builder::Edit::Back),
-                Target::Change | Target::ChangeBiome => {
+                Target::Change
+                | Target::ChangeBiome
+                | Target::ChangeStructure
+                | Target::BlockSource
+                | Target::BlockDestination => {
                     let Some(draft) = &self.changes else { return };
                     Action::Fields(draft.escape())
                 }
+                _ => Action::Rules(rule_builder::Edit::Back),
             };
             self.act(back, win, cx);
         }
@@ -411,6 +436,9 @@ impl Studio {
             Target::FilterBlock => "filter-block-picker",
             Target::FilterEntity => "filter-entity-picker",
             Target::FilterStructure => "filter-structure-picker",
+            Target::ChangeStructure => "change-structure-picker",
+            Target::BlockSource => "block-source-picker",
+            Target::BlockDestination => "block-target-picker",
         };
         let cancel = matches!(back, Action::Fields(field_editor::Edit::Cancel));
         let panel = div()
@@ -436,7 +464,23 @@ impl Studio {
                         false,
                     )),
             )
-            .when(target.biome() || target == Target::FilterBlock, |d| {
+            .when_some(
+                self.changes
+                    .as_ref()
+                    .and_then(field_editor::Draft::replacement_source),
+                |d, source| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .text_color(rgb(ACCENT))
+                            .text_size(px(13.))
+                            .children(label_lines(source).map(|line| div().child(line))),
+                    )
+                },
+            )
+            .when(target.biome() || target.block(), |d| {
                 d.child(label("Name or numeric ID"))
             })
             .child(self.entry(cx, Field::Find(target)))

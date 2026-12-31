@@ -107,6 +107,12 @@ fn biome_search_preserves_drafts_lists_and_undo(cx: &mut TestAppContext) {
         s.act(Action::Fields(Change::ChooseBiome), win, cx);
     });
     cx.simulate_input("minecraft:cherry-grove");
+    view.update_in(cx, |s, win, cx| {
+        // An event queued by the underlying panel must not redirect the
+        // pending choice to LastUpdate or clear the search input.
+        s.act(Action::Fields(Change::Select(0)), win, cx);
+        s.act(Action::Fields(Change::Command), win, cx);
+    });
     cx.simulate_keystrokes("enter");
     view.update_in(cx, |s, win, cx| {
         assert_eq!(s.tools.fields, "LastUpdate=7,Biome=plains");

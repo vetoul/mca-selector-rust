@@ -349,6 +349,12 @@ Use `Status=noise_biomes` to find chunks waiting for a Minecraft 26.4 biome upgr
 
 **Tools → Edit fields** opens the current command as a list. Choose **Add field**, select a field and enter a value. New fields start blank. Choosing a field again reopens its row. **Remove field** drops that row. Use the text editor for standalone scripts or more than 128 fields.
 
+For **ReplaceBlocks**, click **Choose blocks**. Pick the block to find, then its replacement. Searching for `#35:14` finds `red_wool`. Picking a source that already has an exact rule changes only its replacement. If that rule includes block states or block entity data, the editor highlights the full replacement in **Value** for manual editing. Other rules stay intact.
+
+For **DeleteStructureReference**, use **Choose structure** for the first name. Use **Add** to append another name or **Replace last** to change the final entry in a list. You can also type a custom name such as `'mod:Tower'` in **Value**.
+
+While the value is still focused, **Ctrl+Z** undoes a picker change and **Esc** restores the value from before the choice. **Use fields** checks the draft and copies it to the command box without writing to the world.
+
 Enter `minecraft:(red|blue)_wool=white_wool` in the **ReplaceBlocks** value to change both colors in named palettes. Check the [pattern rules](cli.md#block-name-patterns) before matching a whole family of blocks.
 
 Choose **Edit command** or press **Ctrl+N** while viewing the rows to edit them together. For example, enter `LastUpdate=200,InhabitedTime=600`. **Shift+Enter** adds a line. **Enter** or **Update fields** checks the command and returns to the rows. If a value is rejected, correct it in place or press **Esc** to restore the previous rows. Choose **Use fields** to copy the draft to the main command box. Neither step starts a world edit.

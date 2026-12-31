@@ -151,32 +151,44 @@ impl Target {
         let value = value.trim();
         let literal = value.strip_prefix('\'').and_then(|s| s.strip_suffix('\''));
         let path = literal.unwrap_or(value);
-        if self == Self::FilterStructure {
+        if matches!(self, Self::FilterStructure | Self::ChangeStructure) {
             // Registered old spellings like Village have lowercase identities.
             return Some(mca_selector::structures::canonical_id(path));
         }
         path.strip_prefix("minecraft:")
-            .or_else(|| literal.is_none().then_some(path))
+            .or_else(|| (literal.is_none() || self == Self::BlockDestination).then_some(path))
     }
 
-    pub(in super::super) fn replace(self, value: &mut String, name: &str, append: bool) {
+    pub(in super::super) fn replacement(
+        self,
+        value: &str,
+        name: &str,
+        append: bool,
+    ) -> Option<(std::ops::Range<usize>, String)> {
         let last = value.rsplit(',').next().unwrap_or_default();
+        let end = value.len();
         if append && !last.trim().is_empty() {
-            if !value
+            if value
                 .split(',')
                 .any(|item| self.existing(item) == Some(name))
             {
-                value.push(',');
-                value.push_str(name);
+                return None;
             }
+            Some((end..end, format!(",{name}")))
         } else {
             let item = last.trim_start();
-            let qualified = item.starts_with("minecraft:");
-            value.truncate(value.len() - item.len());
-            if qualified {
-                value.push_str("minecraft:");
-            }
-            value.push_str(name);
+            let prefix = if item.starts_with("minecraft:") {
+                "minecraft:"
+            } else {
+                ""
+            };
+            Some((end - item.len()..end, format!("{prefix}{name}")))
+        }
+    }
+
+    pub(in super::super) fn replace(self, value: &mut String, name: &str, append: bool) {
+        if let Some((range, text)) = self.replacement(value, name, append) {
+            value.replace_range(range, &text);
         }
     }
 }

@@ -7,6 +7,9 @@ use mca_selector::changes::fields::{
 };
 use status_picker::{Choice, Target};
 
+#[path = "field_names.rs"]
+mod names;
+
 const PAGE: usize = 5;
 
 #[derive(Clone, Copy)]
@@ -19,6 +22,9 @@ pub(super) enum Edit {
     ChooseStatus,
     Status(Choice),
     ChooseBiome,
+    ChooseStructure { append: bool },
+    ChooseBlocks,
+    Name(field_search::Target, Option<&'static str>),
     Biome(&'static str),
     Back,
     Add(usize),
@@ -35,6 +41,14 @@ enum Page {
     Editor,
     Stages,
     Biomes,
+    Structures {
+        append: bool,
+    },
+    Source(Option<&'static str>),
+    Destination {
+        source: &'static str,
+        span: Option<std::ops::Range<usize>>,
+    },
     Command(String),
 }
 
@@ -116,13 +130,6 @@ impl Draft {
         &mut self.rows[self.selected].value
     }
 
-    pub(super) fn picked_biome(&self) -> Option<&str> {
-        self.rows
-            .get(self.selected)
-            .filter(|row| self.page == Page::Biomes && row.field.name == "Biome")
-            .map(|row| row.value.as_str())
-    }
-
     pub(super) fn escape(&self) -> Edit {
         if self.page != Page::Editor && !self.rows.is_empty() {
             Edit::Back
@@ -134,12 +141,16 @@ impl Draft {
     fn edit(&mut self, edit: Edit) -> anyhow::Result<()> {
         match edit {
             Edit::Choose => self.page = Page::Fields,
-            Edit::ChooseBiome
-                if self.editing_value() && self.rows[self.selected].field.name == "Biome" =>
-            {
+            Edit::ChooseBiome if self.editing_field("Biome") => {
                 self.page = Page::Biomes;
             }
-            Edit::Biome(name) if self.picked_biome().is_some() => {
+            Edit::ChooseBlocks if self.editing_field("ReplaceBlocks") => {
+                self.page = Page::Source(None);
+            }
+            Edit::ChooseStructure { append } if self.editing_field("DeleteStructureReference") => {
+                self.page = Page::Structures { append };
+            }
+            Edit::Biome(name) if self.search() == Some(field_search::Target::ChangeBiome) => {
                 *self.value_mut() = name.to_owned();
                 self.page = Page::Editor;
             }
@@ -161,7 +172,12 @@ impl Draft {
                     self.page = Page::Stages;
                 }
             }
-            Edit::Back if !self.rows.is_empty() => self.page = Page::Editor,
+            Edit::Back if !self.rows.is_empty() => {
+                self.page = match self.page {
+                    Page::Destination { source, .. } => Page::Source(Some(source)),
+                    _ => Page::Editor,
+                };
+            }
             Edit::Add(i) => {
                 let Some(&field) = FIELDS.get(i) else {
                     return Ok(());
@@ -183,7 +199,7 @@ impl Draft {
                 };
                 self.page = Page::Editor;
             }
-            Edit::Select(i) if i < self.rows.len() => self.selected = i,
+            Edit::Select(i) if self.editing_value() && i < self.rows.len() => self.selected = i,
             Edit::Remove if !self.rows.is_empty() => {
                 self.rows.remove(self.selected);
                 self.selected = self.selected.min(self.rows.len().saturating_sub(1));
@@ -297,11 +313,33 @@ impl Draft {
                 match selected.field.name {
                     "Status" => Some(("Choose status", Edit::ChooseStatus)),
                     "Biome" => Some(("Choose biome", Edit::ChooseBiome)),
+                    "ReplaceBlocks" => Some(("Choose blocks", Edit::ChooseBlocks)),
+                    "DeleteStructureReference" => Some((
+                        if selected.value.contains(',') {
+                            "Replace last"
+                        } else {
+                            "Choose structure"
+                        },
+                        Edit::ChooseStructure { append: false },
+                    )),
                     _ => None,
                 },
                 |d, (label, edit)| {
                     d.child(div().flex_1())
                         .child(command(cx, label, edit, false))
+                        .when(
+                            selected.field.name == "DeleteStructureReference"
+                                && !selected.value.trim().is_empty()
+                                && !selected.value.trim_end().ends_with(','),
+                            |d| {
+                                d.child(command(
+                                    cx,
+                                    "Add",
+                                    Edit::ChooseStructure { append: true },
+                                    false,
+                                ))
+                            },
+                        )
                 },
             ))
             .child(studio.entry(cx, Field::ChangeValue))
@@ -383,14 +421,14 @@ impl Draft {
 
     pub(super) fn panel(&self, studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
         let (id, panel) = match self.page {
-            Page::Fields | Page::Biomes => {
+            Page::Fields
+            | Page::Biomes
+            | Page::Structures { .. }
+            | Page::Source(_)
+            | Page::Destination { .. } => {
                 return studio
                     .field_picker(
-                        if self.page == Page::Biomes {
-                            field_search::Target::ChangeBiome
-                        } else {
-                            field_search::Target::Change
-                        },
+                        self.search().expect("picker page"),
                         Action::Fields(self.escape()),
                         cx,
                     )
@@ -444,7 +482,22 @@ impl Studio {
         let in_command = draft.and_then(Draft::command).is_some();
         match action {
             Action::Fields(Edit::Update) | Action::Edit(Field::DraftCommand) => !in_command,
-            Action::Fields(Edit::Back | Edit::Command) => false,
+            Action::Fields(Edit::Name(target, _)) => draft.and_then(Draft::search) != Some(target),
+            Action::Fields(Edit::Biome(_)) => {
+                draft.and_then(Draft::search) != Some(field_search::Target::ChangeBiome)
+            }
+            Action::Fields(Edit::ChooseBiome) => !draft.is_some_and(|d| d.editing_field("Biome")),
+            Action::Fields(Edit::ChooseBlocks) => {
+                !draft.is_some_and(|d| d.editing_field("ReplaceBlocks"))
+            }
+            Action::Fields(Edit::ChooseStructure { .. }) => {
+                !draft.is_some_and(|d| d.editing_field("DeleteStructureReference"))
+            }
+            Action::Fields(Edit::Back) => false,
+            Action::Fields(Edit::Command) => {
+                !in_command && !draft.is_some_and(Draft::editing_value)
+            }
+            Action::Fields(_) if draft.is_some_and(Draft::picking_name) => true,
             Action::Fields(_) => in_command,
             Action::Edit(Field::ChangeValue) => !draft.is_some_and(Draft::editing_value),
             _ => false,
@@ -556,6 +609,7 @@ impl Studio {
                 }
             }
             Edit::Update => {}
+            Edit::Name(target, name) => self.pick_field_name(target, name)?,
             Edit::Open => self.changes = Some(Draft::open(&self.tools.fields)?),
             Edit::Cancel => self.changes = None,
             Edit::UseCurrent => {
@@ -589,10 +643,8 @@ impl Studio {
                 }
             }
         }
-        match self.changes.as_ref().map(|draft| &draft.page) {
-            Some(Page::Fields) => self.find_field(field_search::Target::Change),
-            Some(Page::Biomes) => self.find_field(field_search::Target::ChangeBiome),
-            _ => {}
+        if let Some(target) = self.changes.as_ref().and_then(Draft::search) {
+            self.find_field(target);
         }
         Ok(())
     }

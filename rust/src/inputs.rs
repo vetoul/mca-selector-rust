@@ -196,6 +196,30 @@ impl Studio {
         }
     }
 
+    // Use the normal text buffer so the whole picker choice is one undo
+    // step and Escape can restore the exact draft from before the choice.
+    pub(super) fn insert_assignment(
+        &mut self,
+        span: std::ops::Range<usize>,
+        input: &str,
+    ) -> anyhow::Result<()> {
+        self.edit(Field::ChangeValue);
+        self.highlight_assignment(span);
+        if let (Some(edit), Some(draft)) = (&mut self.editing, &mut self.changes)
+            && edit.field == Field::ChangeValue
+        {
+            edit.buffer
+                .insert(draft.value_mut(), None, input, true, false, None)
+                .map_err(|max| {
+                    anyhow::anyhow!(
+                        tr("Input exceeds {max} characters")
+                            .replace("{max}", &formatted(max as u64))
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
     fn script_target(&self, field: Field) -> Option<ScriptTarget> {
         match field {
             Field::Query => Some(ScriptTarget::Filter),
