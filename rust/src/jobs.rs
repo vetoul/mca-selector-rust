@@ -155,6 +155,40 @@ pub enum Message {
     Markers(u64, Region, mca_selector::structures::MarkerPreview),
 }
 
+fn standalone_region(path: &Path) -> Result<bool> {
+    Ok(path.file_name().is_some_and(|n| n == "region")
+        && !path.join("region").is_dir()
+        && !World::has_terrain_parent(path)?)
+}
+
+fn loose_candidate(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<mca_selector::world::WorldPathError>(),
+        Some(mca_selector::world::WorldPathError::NoRegions(_))
+    )
+}
+
+pub(crate) fn open_terrain(path: &Path, progress: &Progress) -> Result<Update> {
+    finish_open(World::open_terrain(path, progress)?, None, progress)
+}
+
+fn desktop_world(
+    path: &Path,
+    dimension: Option<&str>,
+    inputs: &InputPaths,
+    progress: &Progress,
+) -> Result<World> {
+    if dimension.is_none() && !inputs.paths().any() && standalone_region(path)? {
+        return World::open_terrain(path, progress);
+    }
+    match World::open_layers_tracked(path, dimension, inputs.paths(), progress) {
+        Err(e) if dimension.is_none() && !inputs.paths().any() && loose_candidate(&e) => {
+            World::open_terrain(path, progress)
+        }
+        result => result,
+    }
+}
+
 pub fn open_layers(
     path: &Path,
     dimension: Option<&str>,
@@ -162,7 +196,7 @@ pub fn open_layers(
     selection: Option<PathBuf>,
     progress: &Progress,
 ) -> Result<Update> {
-    let world = World::open_layers_tracked(path, dimension, inputs.paths(), progress)?;
+    let world = desktop_world(path, dimension, inputs, progress)?;
     finish_open(world, selection, progress)
 }
 
@@ -200,7 +234,13 @@ pub(crate) fn opened(
 }
 
 pub fn open(path: PathBuf, progress: &Progress) -> Result<Update> {
-    let list = DimensionList::discover(&path, progress)?;
+    if standalone_region(&path)? {
+        return open_terrain(&path, progress);
+    }
+    let list = match DimensionList::discover(&path, progress) {
+        Err(e) if loose_candidate(&e) => return open_terrain(&path, progress),
+        other => other?,
+    };
     // A drop of individual .mca files explicitly targets their region folder.
     let explicit_region = path.file_name().is_some_and(|n| n == "region")
         && path.canonicalize()? == list.base().join("region");
@@ -550,10 +590,10 @@ pub fn index(
         else {
             return Ok(Update::Cancelled);
         };
-        let world = Arc::new(World::open_layers_tracked(
+        let world = Arc::new(desktop_world(
             &path,
             None,
-            Default::default(),
+            &InputPaths::default(),
             progress,
         )?);
         return Ok(Update::Copied(Clipboard::copy(
@@ -979,6 +1019,88 @@ mod tests {
         assert_eq!(World::open(&source)?.count, world.count);
         Ok(())
     }
+    #[test]
+    fn bare_region_folder_does_not_copy_the_enclosing_directory() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let parent = tmp.path().join("Downloads");
+        let dir = parent.join("region");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("r.0.0.mca"), [0; 8192])?;
+        std::fs::write(parent.join("private.txt"), b"unrelated")?;
+        let open = || desktop_world(&dir, None, &InputPaths::default(), &Progress::default());
+        let world = open()?;
+        assert!(world.is_terrain_only());
+        let out = tmp.path().join("out");
+        operations::apply(&world, &Selection::default(), Edit::Compact, &out)?;
+        assert!(!out.join("private.txt").exists());
+        std::fs::write(parent.join("level.dat"), b"stand-in")?;
+        let standard = open()?;
+        assert_eq!(standard.base, parent.canonicalize()?);
+        assert!(!standard.is_terrain_only());
+        Ok(())
+    }
+
+    #[test]
+    fn loose_terrain_reloads_and_clipboards_stay_in_the_same_folder() -> Result<()> {
+        use mca_selector::region::Writer;
+        let tmp = tempfile::tempdir()?;
+        let parent = tmp.path().join("save");
+        fixture::generate(&parent, 1, false)?;
+        let loose = parent.join("backup");
+        std::fs::create_dir(&loose)?;
+        for x in 0..2 {
+            let mut file = Writer::create(&loose.join(Region(x, 0).name()))?;
+            file.push(0, 123, &fixture::chunk(x * 32, 0, false)?)?;
+            file.finish()?;
+        }
+        let inputs = InputPaths::default();
+        let world = desktop_world(&loose, None, &inputs, &Progress::default())?;
+        assert_eq!(world.base, loose.canonicalize()?);
+        assert_eq!(world.count, 2);
+        assert!(world.is_terrain_only());
+        let mut recent = crate::recent::Recent::from_world(&world);
+        let mut selected = Selection::default();
+        selected.set(0, 0, true);
+        let stamp = world.revision.selection_stamp(&selected);
+        let paste = |recent: &crate::recent::Recent| {
+            PasteIndex::open(
+                &recent.path,
+                &recent.dimension,
+                recent.folder.as_deref(),
+                recent.inputs.paths(),
+                &selected,
+                Some(&stamp),
+                &Progress::default(),
+            )
+        };
+        let Update::Reloaded(next, None) = reload(&world, &Progress::default())? else {
+            panic!("unexpected reload")
+        };
+        assert_eq!(next.layers, world.layers);
+        assert_eq!(recent.open(&Progress::default())?.layers, world.layers);
+        let partial = paste(&recent)?;
+        assert_eq!(
+            partial
+                .complete(&operations::WriteProgress::default())?
+                .layers,
+            world.layers
+        );
+        recent.inputs.region = None;
+        assert!(recent.open(&Progress::default()).is_err() && paste(&recent).is_err());
+        recent.inputs = InputPaths::current(&world);
+        // Placing a normal world under the old path must not redirect an open
+        // map, saved history entry or pending paste to the new terrain.
+        fixture::generate(&loose.join("DIM-1"), 1, false)?;
+        assert!(reload(&world, &Progress::default()).is_err());
+        assert!(recent.open(&Progress::default()).is_err() && paste(&recent).is_err());
+        assert!(
+            partial
+                .complete(&operations::WriteProgress::default())
+                .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn reload_keeps_the_indexed_folder_when_a_second_layout_appears() -> Result<()> {
         let temp = tempfile::tempdir()?;

@@ -18,6 +18,10 @@ If a saved setting fails to load, open **Details** in the status bar to see whic
 
 You can drag a save folder, `level.dat`, a dimension folder or its `region` directory from Explorer onto the map. Dropping one or more `r.x.z.mca` files from the same `region` directory opens the containing map. With a world open, drop a single CSV onto the map to load it or [combine it with your selection](#select-and-filter-chunks). Dropping it onto a **Selection** rule in **Edit rules** sets the draft path instead.
 
+In builds after v0.1.0, use **Open world** to choose a separate terrain folder such as `terrain-backup`, or drop its `r.x.z.mca` files on the map. The **Terrain** badge means the editor opened every terrain region in that folder. This also applies to a lone `region` folder outside a recognized save. To include sibling POI and entity layers, open the complete save.
+
+Use terrain files only. Renamed POI or entity files can look like terrain files. Keep referenced `.mcc` files alongside their regions. Saving writes the terrain and its external chunks to a new `region` directory and leaves unrelated files behind. When either dimension is unknown, a paste leaves dimension-qualified targets such as lodestone positions unchanged.
+
 To open a world with a saved selection, run this in PowerShell from the extracted folder.
 
 ```powershell

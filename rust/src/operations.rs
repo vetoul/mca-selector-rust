@@ -81,6 +81,11 @@ pub enum Edit<'a> {
 /// Preserve files that the Anvil writer does not own. External payloads are handled
 /// by rewrite only if the original header actually points to the .mcc file.
 fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgress) -> Result<()> {
+    // A loose terrain directory can contain arbitrary unrelated files.
+    // The region writers already copy referenced external chunk payloads.
+    if world.is_terrain_only() {
+        return Ok(());
+    }
     let active_layer = LAYERS
         .into_iter()
         .find(|layer| src == world.layers.dir(layer));

@@ -40,13 +40,19 @@ impl Startup {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum DropTarget<'a> {
+    World(&'a Path),
+    Terrain(&'a Path),
+}
+
 // An Anvil file identifies its terrain directory. It does not restrict the map
 // to one region. Reject mixed worlds and never treat POI/entity data as terrain.
-fn world_path(paths: &[PathBuf]) -> Result<&Path> {
+fn world_path(paths: &[PathBuf]) -> Result<DropTarget<'_>> {
     const DROP_HINT: &str = "Drop a Java world, its region directory or terrain region files";
     let first = paths.first().context(DROP_HINT)?;
     if paths.len() == 1 && first.is_dir() {
-        return Ok(first);
+        return Ok(DropTarget::World(first));
     }
     let parent = first.parent().context(DROP_HINT)?;
     ensure!(
@@ -54,9 +60,11 @@ fn world_path(paths: &[PathBuf]) -> Result<&Path> {
         "Drop files from a single world directory"
     );
     if paths.len() == 1 && first.file_name().is_some_and(|n| n == "level.dat") && first.is_file() {
-        return Ok(parent);
+        return Ok(DropTarget::World(parent));
     }
-    if parent.file_name().is_some_and(|n| n == "region")
+    if !parent
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("poi") || n.eq_ignore_ascii_case("entities"))
         && paths.iter().all(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
@@ -65,12 +73,12 @@ fn world_path(paths: &[PathBuf]) -> Result<&Path> {
                 && p.is_file()
         })
     {
-        return Ok(parent);
+        return Ok(DropTarget::Terrain(parent));
     }
     if paths.len() <= 3
-        && paths
+        && let Some(region) = paths
             .iter()
-            .any(|p| p.file_name().is_some_and(|n| n == "region"))
+            .find(|p| p.file_name().is_some_and(|n| n == "region"))
         && paths.iter().all(|p| {
             matches!(
                 p.file_name().and_then(|n| n.to_str()),
@@ -78,7 +86,12 @@ fn world_path(paths: &[PathBuf]) -> Result<&Path> {
             ) && p.is_dir()
         })
     {
-        return Ok(parent);
+        // In a known save these paths already select one dimension.
+        return Ok(DropTarget::World(if World::has_terrain_parent(region)? {
+            region
+        } else {
+            parent
+        }));
     }
     anyhow::bail!(DROP_HINT)
 }
@@ -138,7 +151,15 @@ impl Studio {
                 s.editing = None;
                 s.opening_from = Some(Arc::downgrade(&s.selected));
                 s.start_scan(ScanKind::OPEN, move |progress| {
-                    jobs::open(world_path(files.paths())?.to_owned(), progress)
+                    match world_path(files.paths())? {
+                        DropTarget::World(path) => jobs::open(path.to_owned(), progress),
+                        DropTarget::Terrain(dir) if World::has_terrain_parent(dir)? => {
+                            // A nested world is never the target of a file drop.
+                            ensure!(!dir.join("region").is_dir(), "Ambiguous region directory");
+                            jobs::open(dir.to_owned(), progress)
+                        }
+                        DropTarget::Terrain(dir) => jobs::open_terrain(dir, progress),
+                    }
                 });
             });
         }
@@ -313,6 +334,31 @@ mod tests {
     }
 
     #[test]
+    fn terrain_drops_never_guess_a_world_from_a_sibling_folder() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let backup = tmp.path().join("terrain-backup");
+        fs::create_dir(&backup)?;
+        for x in [0, 1] {
+            fs::write(backup.join(Region(x, 0).name()), [0; 8192])?;
+        }
+        let first = backup.join("r.0.0.mca");
+        let second = backup.join("r.1.0.mca");
+        assert_eq!(
+            world_path(&[first.clone(), second])?,
+            DropTarget::Terrain(&backup)
+        );
+        for name in ["poi", "ENTITIES"] {
+            let other = tmp.path().join(name);
+            fs::create_dir(&other)?;
+            let path = other.join("r.0.0.mca");
+            fs::write(&path, [0; 8192])?;
+            assert!(world_path(&[first.clone(), path.clone()]).is_err());
+            assert!(world_path(&[path]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn explorer_files_resolve_one_world_without_guessing_across_layers() {
         let tmp = tempfile::tempdir().unwrap();
         let world = tmp.path().join("世界 1");
@@ -325,16 +371,22 @@ mod tests {
         }
         fs::write(world.join("level.dat"), []).unwrap();
         fs::write(terrain.join("r.3.2.mca"), []).unwrap();
-        assert_eq!(world_path(std::slice::from_ref(&world)).unwrap(), world);
-        assert_eq!(world_path(&[world.join("level.dat")]).unwrap(), world);
+        assert_eq!(
+            world_path(std::slice::from_ref(&world)).unwrap(),
+            DropTarget::World(&world)
+        );
+        assert_eq!(
+            world_path(&[world.join("level.dat")]).unwrap(),
+            DropTarget::World(&world)
+        );
         assert_eq!(
             world_path(&[poi.clone(), terrain.clone(), entities.clone()]).unwrap(),
-            world
+            DropTarget::World(&terrain)
         );
         let a = terrain.join("r.-1.0.mca");
         assert_eq!(
             world_path(&[a.clone(), terrain.join("r.3.2.mca")]).unwrap(),
-            terrain
+            DropTarget::Terrain(&terrain)
         );
         assert!(world_path(&[a.clone(), poi.join("r.-1.0.mca")]).is_err());
         assert!(world_path(&[entities.join("r.-1.0.mca")]).is_err());

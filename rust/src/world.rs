@@ -16,6 +16,9 @@ mod revision;
 pub use revision::Revision;
 pub(crate) use revision::{external_coords, fingerprint};
 
+#[path = "loose_terrain.rs"]
+mod loose_terrain;
+
 #[path = "paste_index.rs"]
 mod paste_index;
 pub use paste_index::PasteIndex;
@@ -323,6 +326,9 @@ impl World {
     /// A newly discovered legacy sibling can change a modern dimension's
     /// picker key. Keep its storage key stable across either layout.
     pub fn stored_dimension(&self) -> &str {
+        if self.is_terrain_only() {
+            return Self::TERRAIN_ONLY;
+        }
         let name = &self.dimensions[self.dimension].0;
         VANILLA_FOLDERS
             .iter()
@@ -343,19 +349,30 @@ impl World {
         paths: Overrides,
         progress: &Progress,
     ) -> Result<Self> {
-        let (list, selected) =
-            Self::saved_dimension(base, key, folder, paths.region.is_some(), progress)?;
-        list.open_layers(Some(&selected), paths, progress)
+        Self::saved_files(base, key, folder, paths, progress)?.index_tracked(progress)
     }
 
-    fn saved_dimension(
+    fn saved_files(
         base: &Path,
         key: &str,
         folder: Option<&Path>,
-        redirected: bool,
+        paths: Overrides,
         progress: &Progress,
-    ) -> Result<(DimensionList, String)> {
-        let list = DimensionList::read(base, redirected, &|| check_open(progress))?;
+    ) -> Result<WorldFiles> {
+        let check = || check_open(progress);
+        check()?;
+        if key == Self::TERRAIN_ONLY {
+            ensure!(
+                folder == Some(base)
+                    && paths.region == Some(base)
+                    && paths.poi.is_none()
+                    && paths.entities.is_none()
+                    && base.canonicalize()? == base,
+                "The world paths changed. Reopen this world."
+            );
+            return WorldFiles::terrain(base.to_owned(), progress);
+        }
+        let list = DimensionList::read(base, paths.region.is_some(), &check)?;
         let id = dimension_id(key);
         let mut matches = list.entries.iter().filter(|(name, path)| {
             let found = dimension_id(name);
@@ -371,7 +388,7 @@ impl World {
             "The world paths changed. Reopen this world."
         );
         let selected = name.clone();
-        Ok((list, selected))
+        list.resolve(Some(&selected), paths, &check)
     }
 
     /// Read a complete dimension index or discard it. Check between directory
@@ -416,9 +433,8 @@ impl DimensionList {
     ) -> Result<World> {
         let check = || check_open(progress);
         check()?;
-        let files = self.resolve(requested, paths, &check)?;
-        progress.begin_regions(files.revision.terrain().len());
-        files.index(check, || progress.finish_region())
+        self.resolve(requested, paths, &check)?
+            .index_tracked(progress)
     }
 
     pub fn base(&self) -> &Path {
@@ -431,6 +447,11 @@ impl DimensionList {
 }
 
 impl WorldFiles {
+    fn index_tracked(self, progress: &Progress) -> Result<World> {
+        progress.begin_regions(self.revision.terrain().len());
+        self.index(|| check_open(progress), || progress.finish_region())
+    }
+
     fn index(
         self,
         check: impl Fn() -> Result<()> + Sync,

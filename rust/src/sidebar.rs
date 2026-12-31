@@ -89,7 +89,14 @@ impl Studio {
                                             cx,
                                         )
                                     }))
-                                    .child(tr("Custom paths")),
+                                    .child(tr(
+                                        if self.world.as_deref().is_some_and(World::is_terrain_only)
+                                        {
+                                            "Terrain"
+                                        } else {
+                                            "Custom paths"
+                                        },
+                                    )),
                             )
                         },
                     ),

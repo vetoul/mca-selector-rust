@@ -404,6 +404,43 @@ fn mixed_layout_relocates_named_targets_using_registry_ids_in_both_directions() 
 }
 
 #[test]
+fn loose_terrain_keeps_dimension_qualified_lodestones_in_place() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("world");
+    let chest = |x, z| {
+        nbt!({
+            "id":"minecraft:chest","x":x,"y":10,"z":z,
+            "Items":[stack(3,10,8,"minecraft:overworld")]
+        })
+    };
+    let chunk = nbt!({"DataVersion":4440,"xPos":0,"zPos":0,"block_entities":[chest(3,8)]});
+    write(&base, "region", chunk.clone())?;
+    let folder = temp.path().join("backup");
+    write(&folder, "", chunk)?;
+    let loose = World::open_terrain(&folder, &Default::default())?;
+    let world = World::open(&base)?;
+    for (name, source, target) in [("from", &loose, &world), ("into", &world, &loose)] {
+        let out = temp.path().join(name);
+        apply(
+            target,
+            &one(),
+            Edit::Paste {
+                structure_links: None,
+                source,
+                overwrite: false,
+                offset: (1, -1),
+                destination: None,
+                sections: None,
+            },
+            &out,
+        )?;
+        let moved = read(&out, "region", 1, -1)?;
+        assert_eq!(get(&moved, "block_entities"), Some(&nbt!([chest(19, -8)])));
+    }
+    Ok(())
+}
+
+#[test]
 fn numeric_folders_never_become_modern_lodestone_registry_keys() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let base = temp.path().join("world");

@@ -20,6 +20,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -264,7 +265,7 @@ def fixture(folder, root):
     return world
 
 
-def exercise(folder, root, world, locale, *, shutdown, cycles=1):
+def exercise(folder, root, world, locale, *, shutdown, cycles=1, dimension="minecraft:overworld"):
     args = [folder / "MCA Selector.exe", "--debug", "--world", world, "--locale", locale,
             "--process-threads", "4", "--write-threads", "1"]
     indexed = r"desktop_index regions=4 chunks=4096 "
@@ -305,7 +306,7 @@ def exercise(folder, root, world, locale, *, shutdown, cycles=1):
     with closing(sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("SELECT root, dimension FROM recent").fetchall()
         require(len(rows) == 1 and Path(rows[0][0]).samefile(world)
-                and rows[0][1] == "minecraft:overworld", f"Unexpected history {rows}")
+                and rows[0][1] == dimension, f"Unexpected history {rows}")
 
 
 def main():
@@ -348,6 +349,14 @@ def main():
             else:
                 print(locale, "verified startup, fit, both overlay toggles, reload, held keys, exit, history and input hashes",
                       f"({args.reload_cycles} shortcut cycles)", flush=True)
+        if not args.shutdown_runs:
+            loose = shutil.copytree(world / "region", root / "terrain-backup")
+            (loose / "notes.txt").write_bytes(b"unrelated")
+            before = snapshot(loose)
+            with tempfile.TemporaryDirectory(dir=root) as home:
+                exercise(folder, Path(home), loose, locales[0], shutdown=False, dimension="@terrain")
+            require(snapshot(loose) == before, "Opening loose terrain changed the folder")
+            print("Verified loose terrain draw, overlay, reload, history and input hashes", flush=True)
 
 
 if __name__ == "__main__":

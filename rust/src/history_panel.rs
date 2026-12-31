@@ -67,7 +67,9 @@ impl Studio {
                                         .truncate()
                                         .text_size(px(12.))
                                         .text_color(rgb(ACCENT))
-                                        .child(if entry.inputs.paths().any() {
+                                        .child(if entry.dimension == World::TERRAIN_ONLY {
+                                            tr("Terrain").to_owned()
+                                        } else if entry.inputs.paths().any() {
                                             format!(
                                                 "{}  ·  {}",
                                                 entry.dimension,

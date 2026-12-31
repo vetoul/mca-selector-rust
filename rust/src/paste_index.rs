@@ -49,9 +49,7 @@ impl PasteIndex {
             !selected.inverted && !selected.regions.is_empty(),
             "invalid clipboard selection"
         );
-        let (list, name) =
-            World::saved_dimension(base, key, folder, paths.region.is_some(), progress)?;
-        let files = list.resolve(Some(&name), paths, &check)?;
+        let files = World::saved_files(base, key, folder, paths, progress)?;
         if let Some(expected) = revision {
             ensure!(
                 expected == files.revision.selection_stamp(selected),

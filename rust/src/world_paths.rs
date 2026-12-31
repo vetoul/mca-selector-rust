@@ -127,6 +127,9 @@ impl Studio {
         let Some(world) = self.world.clone() else {
             return;
         };
+        if world.is_terrain_only() {
+            return;
+        }
         let title = format!("{} · {}", tr("Paths"), tr(layer.name()));
         self.start_scan(ScanKind::OPEN, move |progress| {
             let path = if reset {
@@ -158,6 +161,20 @@ impl Studio {
         let Some(world) = &self.world else {
             return div();
         };
+        if world.is_terrain_only() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(label("Terrain"))
+                .child(
+                    div().text_color(rgb(MUTED)).text_size(px(12.)).child(
+                        dunce::simplified(&world.base)
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                );
+        }
         let mut paths = InputPaths::current(world);
         let mut panel = div()
             .id("layer-paths")

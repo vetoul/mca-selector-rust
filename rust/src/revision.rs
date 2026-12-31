@@ -335,6 +335,9 @@ impl World {
     }
 
     pub(crate) fn check_revision_while(&self, check: impl Fn() -> Result<()>) -> Result<()> {
+        if self.is_terrain_only() {
+            super::loose_terrain::check_folder(&self.base)?;
+        }
         check()?;
         ensure!(
             self.revision.level == Stamp::level(&self.base)?,

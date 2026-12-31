@@ -67,6 +67,11 @@ fn merge(selection: &mut Selection, r: Region, mask: Mask) {
 }
 
 fn dimensions(src: &World, dst: &World) -> Option<(String, String)> {
+    // A backup carries no reliable dimension ID. Preserve qualified
+    // lodestones and memories even when moving the containing chunk.
+    if src.is_terrain_only() || dst.is_terrain_only() {
+        return None;
+    }
     Some((
         crate::world::dimension_id(&src.dimensions.get(src.dimension)?.0).to_owned(),
         crate::world::dimension_id(&dst.dimensions.get(dst.dimension)?.0).to_owned(),
