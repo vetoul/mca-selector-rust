@@ -276,8 +276,7 @@ impl Studio {
             Control::Panel | Control::Focus => {
                 self.map.open = !self.map.open || matches!(control, Control::Focus);
                 self.tools_open = false;
-                self.tools.offset = None;
-                self.grab = None;
+                self.end_placement();
                 if matches!(control, Control::Focus) {
                     self.section(Section::Map);
                     self.edit(Field::Jump);
@@ -543,8 +542,7 @@ impl Studio {
         self.map.section = page;
         self.map.open = true;
         self.tools_open = false;
-        self.tools.offset = None;
-        self.grab = None;
+        self.end_placement();
         self.panel_scroll(ScrollPanel::View)
             .set_offset(Default::default());
     }

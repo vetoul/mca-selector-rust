@@ -598,6 +598,10 @@ impl Studio {
         self.swap_selection(&mut SelectionEdit::Replace(selection));
     }
     fn swap_selection(&mut self, edit: &mut SelectionEdit) {
+        // Undo or an asynchronous selection replacement invalidates a pending cut.
+        if self.removing_destinations() {
+            self.cancel_map_gesture();
+        }
         if self.png.take().is_some() {
             self.status = "Ready".into();
         }
@@ -649,6 +653,22 @@ impl Studio {
         self.grab = None;
         self.pan_drag = None;
     }
+    fn end_placement(&mut self) {
+        if self.tools.offset.take().is_some() {
+            self.cancel_map_gesture();
+        }
+    }
+
+    fn removing_destinations(&self) -> bool {
+        self.tools.offset.is_some() && (self.drag.is_some() || self.stroke.is_some())
+    }
+
+    fn editable_positions(&self) -> bool {
+        // A destination limit can include ungenerated chunks even when normal
+        // map selection is restricted to existing terrain.
+        self.include_empty || (self.tools.offset.is_some() && self.tools.limit)
+    }
+
     fn place_at(&mut self, offset: (i32, i32)) {
         // A folder or clipboard scan can finish between mouse-down and
         // mouse-up. Never commit an unfinished selection into the import mask.
@@ -793,8 +813,7 @@ impl Studio {
                             let count = publication.clip.count;
                             self.tools.clipboard = Some(publication.clip);
                             self.tools.reset_import();
-                            self.tools.offset = None;
-                            self.grab = None;
+                            self.end_placement();
                             match publication.item {
                                 Ok((text, metadata)) => {
                                     cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
@@ -1070,11 +1089,7 @@ impl Studio {
             coverage,
             points: Vec::new(),
             preview: self.drag,
-            paste: self
-                .tools
-                .offset
-                .zip(self.tools.clipboard.as_ref())
-                .map(|(p, c)| (c.chunks.clone(), p)),
+            paste: self.paste_preview(),
             grid: self.grid,
             hover: self.hover.map(|hit| hit.chunk),
         }
@@ -1119,6 +1134,17 @@ impl Studio {
         ) != self.color_picker.is_some()
         {
             return;
+        }
+        // Never open an output dialog using the old destination mask. Keep
+        // navigation and zoom available until the right button is released.
+        if self.removing_destinations() {
+            match action {
+                Action::Job(_) | Action::Copy | Action::Paste | Action::ClipboardPaste => return,
+                #[cfg(windows)]
+                Action::CopyJava | Action::PasteJava => return,
+                Action::LimitPaste | Action::Undo | Action::Redo => self.cancel_map_gesture(),
+                _ => {}
+            }
         }
         if !matches!(action, Action::Navigate(..) | Action::Zoom(_)) {
             self.navigation = Default::default();
@@ -1301,8 +1327,7 @@ impl Studio {
             Action::Tools => {
                 self.map.open = false;
                 self.tools_open = !self.tools_open;
-                self.tools.offset = None;
-                self.grab = None;
+                self.end_placement();
             }
             Action::Copy => {
                 if let Some(w) = self.world.clone() {
@@ -1361,9 +1386,8 @@ impl Studio {
                 }
             }
             Action::CancelPaste => {
-                self.tools.offset = None;
+                self.end_placement();
                 self.tools.structure_links = None;
-                self.grab = None;
                 self.status = "Placement cancelled".into();
             }
             Action::ImportLinks => {
@@ -1513,19 +1537,19 @@ impl Studio {
             let hit = self.hit(p);
             self.hover = Some(hit);
             let cell = hit.chunk;
-            if let Some((dx, dz)) = self.tools.offset {
-                if e.button == MouseButton::Left {
-                    self.grab = Some((
-                        i64::from(cell.0) - i64::from(dx),
-                        i64::from(cell.1) - i64::from(dz),
-                    ));
-                    cx.notify();
-                }
+            if let Some((dx, dz)) = self.tools.offset
+                && e.button == MouseButton::Left
+            {
+                self.grab = Some((
+                    i64::from(cell.0) - i64::from(dx),
+                    i64::from(cell.1) - i64::from(dz),
+                ));
+                cx.notify();
                 return;
             }
             if e.modifiers.shift || self.pointer == PointerMode::Brush {
                 if let Some(world) = &self.world {
-                    let begin = if self.include_empty {
+                    let begin = if self.editable_positions() {
                         Stroke::positions
                     } else {
                         Stroke::new
@@ -1635,7 +1659,7 @@ impl Studio {
         } else if let Some(rect) = self.drag.take()
             && let Some(w) = &self.world
         {
-            if self.include_empty {
+            if self.editable_positions() {
                 rect.finish_positions(&self.selected)
             } else {
                 Ok(rect.finish(&self.selected, w))

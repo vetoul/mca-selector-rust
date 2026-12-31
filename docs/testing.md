@@ -116,7 +116,7 @@ On Windows, run `cargo test --release --locked --bin mca-selector compact_dimens
 
 The same test clicks **Open recent** and **Back**. It temporarily moves the generated `DIM-1` folder and checks that choosing its stale entry leaves the open world and history unchanged. Once the folder is restored, the same click must open it and move its entry to the top. **Clear** must empty only the isolated history database and keep the active world open.
 
-Run `cargo test --release --locked --bin mca-selector placement_takes_over` to paste during a rectangle or brush stroke. Releasing the mouse must leave the selection and undo history unchanged. Arrow-key adjustments must survive further dragging.
+Run `cargo test --release --locked --bin mca-selector placement_preview` to check clipboard placement, arrow keys, right-drag removal, brush strokes, undo and cancellation. The tests compare highlighted destinations with the import plan across region boundaries, including inverted selections, empty positions and overwrite protection. Clearing a limited selection must disable saving.
 
 Run `cargo test --release --locked --bin mca-selector compact_imports_in_every_language -- --ignored --nocapture` on Windows. The test checks both pointer tools, horizontal and vertical movement, reset, overwrite protection, selection limits, structure links and cancellation in all 19 languages. Set `MCA_SELECTOR_IMPORT_FRAMES` to a new folder to keep the eight frames per language. Use `cargo test --release --locked --test sections --test relocation` to verify positions, command text, previous output and untouched source records on generated copies.
 

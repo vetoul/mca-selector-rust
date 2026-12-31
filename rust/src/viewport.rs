@@ -328,6 +328,10 @@ impl Rect {
 mod brush;
 pub use brush::Stroke;
 
+#[path = "paste_targets.rs"]
+mod paste_targets;
+pub use paste_targets::Paste;
+
 #[path = "paste_overview.rs"]
 mod paste_overview;
 #[path = "paste_runs.rs"]
@@ -380,7 +384,7 @@ pub struct Scene {
     pub missing: Option<Arc<Vec<[i32; 4]>>>,
     pub points: Vec<(i32, i32, u32)>,
     pub preview: Option<Rect>,
-    pub paste: Option<(Arc<Selection>, (i32, i32))>,
+    pub paste: Option<Paste>,
     pub grid: Grid,
     pub hover: Option<(i32, i32)>,
 }
@@ -456,6 +460,18 @@ impl Scene {
                 colors.region,
             );
         }
+        let runs = |win: &mut Window, x: f32, y: f32, mask, tint, border| {
+            spans(mask, |row, start, end| {
+                let a = (x + start as f32 * s).round();
+                let t = (y + row as f32 * s).round();
+                let w = (x + end as f32 * s).round() - a;
+                let h = (y + (row + 1) as f32 * s).round() - t;
+                quad(win, a, t, w, h, tint);
+                if border {
+                    outline(win, a, t, w, h, border_color(tint));
+                }
+            });
+        };
         let empty = self
             .empty
             .partial
@@ -476,24 +492,12 @@ impl Scene {
                 (x + edge).round() - x.round(),
                 (y + edge).round() - y.round(),
             );
-            let runs = |win: &mut Window, mask, tint, border| {
-                spans(mask, |row, start, end| {
-                    let a = (x + start as f32 * s).round();
-                    let t = (y + row as f32 * s).round();
-                    let w = (x + end as f32 * s).round() - a;
-                    let h = (y + (row + 1) as f32 * s).round() - t;
-                    quad(win, a, t, w, h, tint);
-                    if border {
-                        outline(win, a, t, w, h, border_color(tint));
-                    }
-                });
-            };
             if let Some(color) = self.header_color {
                 if color & 255 != 0 {
                     if tile.present == Mask::FULL {
                         win.paint_quad(fill(bounds, rgba(color)));
                     } else if s >= 2. {
-                        runs(win, tile.present, color, false);
+                        runs(win, x, y, tile.present, color, false);
                     } else if !tile.present.is_empty() {
                         masks.paint(win, bounds, tile.present, Layer::Presence(color), s);
                     }
@@ -535,7 +539,7 @@ impl Scene {
                 if s < 4. {
                     masks.paint(win, bounds, mask, Layer::Highlight(color), s);
                 } else {
-                    runs(win, mask, color, s > 6.);
+                    runs(win, x, y, mask, color, s > 6.);
                 }
             }
         }
@@ -557,7 +561,8 @@ impl Scene {
         if self.paste.is_none() || s >= TERRAIN_SCALE as f32 {
             masks.paste = Default::default();
         }
-        if let Some((chunks, (dx, dz))) = self.paste {
+        let placing = self.paste.is_some();
+        if let Some(Paste::Footprint(chunks, (dx, dz))) = self.paste {
             let bounds = cam.source_bounds((dx, dz));
             if s < TERRAIN_SCALE as f32 {
                 // The old individual squares overlapped below three pixels
@@ -586,7 +591,7 @@ impl Scene {
                     if **mask == Mask::FULL {
                         quad(win, x, y, edge, edge, colors.paste);
                         outline(win, x, y, edge, edge, border_color(colors.paste));
-                    } else if s < 4. {
+                    } else {
                         masks.paint(
                             win,
                             rect(
@@ -599,19 +604,34 @@ impl Scene {
                             Layer::Highlight(colors.paste),
                             s,
                         );
-                    } else {
-                        for i in mask.indices() {
-                            let (a, b) = r.chunk(i);
-                            let (l, t) = pos(a + dx, b + dz);
-                            quad(win, l, t, s, s, colors.paste);
-                            if s >= 6. {
-                                outline(win, l, t, s, s, border_color(colors.paste));
-                            }
-                        }
                     }
                 }
             }
-        } else if let Some(preview) = self.preview {
+        } else if let Some(Paste::Chunks(targets)) = self.paste {
+            // Keep the clipboard shape visible when the entire paste is
+            // protected. Only eligible destinations have a bright edge.
+            let skipped = preview_tint(preview_tint(colors.paste));
+            for (region, cells) in targets {
+                let (x, y) = pos(region.0 * 32, region.1 * 32);
+                for (mask, color, active) in [
+                    (cells.skipped, skipped, false),
+                    (cells.eligible, colors.paste, true),
+                ] {
+                    if mask.is_empty() {
+                        continue;
+                    }
+                    if mask == Mask::FULL {
+                        quad(win, x, y, edge, edge, color);
+                        if active {
+                            outline(win, x, y, edge, edge, border_color(color));
+                        }
+                        continue;
+                    }
+                    runs(win, x, y, mask, color, active && s >= 6.);
+                }
+            }
+        }
+        if let Some(preview) = self.preview {
             let (x, z, a, c) = preview.bounds();
             let (l, t) = pos(x, z);
             let (w, h) = ((a - x + 1) as f32 * s, (c - z + 1) as f32 * s);
@@ -628,7 +648,7 @@ impl Scene {
                 },
             );
             outline(win, l, t, w, h, 0xffffffff);
-        } else if let Some((x, z)) = self.hover {
+        } else if !placing && let Some((x, z)) = self.hover {
             let whole = s < 4.;
             let (l, t) = if whole {
                 pos(x & !31, z & !31)

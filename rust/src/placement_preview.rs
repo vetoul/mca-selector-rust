@@ -95,11 +95,57 @@ impl Studio {
         if !preview.inputs.matches(&Inputs::read(self)?) {
             return None;
         }
-        preview.result.as_ref()
+        // Counts can change on release. A placement outside the build
+        // limits is invalid even if the user excludes the offending chunk.
+        let result = preview.result.as_ref()?;
+        if result.is_ok() && self.tools.limit && self.removing_destinations() {
+            return None;
+        }
+        Some(result)
+    }
+
+    pub(super) fn paste_preview(&self) -> Option<viewport::Paste> {
+        use mca_selector::selection::{ChunkRect, Mask};
+        let offset = self.tools.offset?;
+        let chunks = &self.tools.clipboard.as_ref()?.chunks;
+        let world = self.world.as_ref()?;
+        let outside = self.placement_counts().is_some_and(Result::is_err);
+        let removing = self.drag.map(|drag| {
+            let (x, z, a, b) = drag.bounds();
+            ChunkRect::new(x, z, a, b)
+        });
+        Some(viewport::Paste::new(
+            self.camera,
+            chunks,
+            offset,
+            |region| {
+                if outside {
+                    return Mask::default();
+                }
+                let mut allowed = Mask::FULL;
+                if self.tools.limit {
+                    allowed = self.selected.mask(region);
+                    if let Some(brush) = &self.stroke {
+                        allowed = brush.preview(region, allowed);
+                    } else if let Some(rect) = removing {
+                        allowed = allowed.intersect(rect.mask(region).inverted());
+                    }
+                }
+                if !self.tools.overwrite
+                    && let Some(present) = world.regions.get(&region)
+                {
+                    allowed = allowed.intersect(present.inverted());
+                }
+                allowed
+            },
+        ))
     }
 
     pub(super) fn can_import(&self) -> bool {
-        matches!(self.placement_counts(), Some(Ok(n)) if n.affected(self.tools.overwrite) > 0)
+        !self.busy
+            && self.writing.is_none()
+            && !self.removing_destinations()
+            && matches!(self.placement_counts(), Some(Ok(n)) if n.affected(self.tools.overwrite) > 0)
     }
 }
 
@@ -157,9 +203,24 @@ fn clearing_the_destination_never_widens_a_limited_paste(cx: &mut gpui::TestAppC
         empty.set(32, 0, true);
         s.change(empty);
         s.nudge_placement(32, 0);
+        s.camera.x = 32.5;
+        s.camera.z = 0.5;
         assert_eq!(s.count, 0);
+        assert!(!s.include_empty);
     });
     check(cx, true, 1, 0);
+    let at = view.read_with(cx, |s, _| s.bounds.get().center());
+    for shift in [false, true] {
+        let modifiers = Modifiers {
+            shift,
+            ..Default::default()
+        };
+        cx.simulate_mouse_down(at, MouseButton::Right, modifiers);
+        cx.simulate_mouse_up(at, MouseButton::Right, modifiers);
+        check(cx, true, 0, 0);
+        cx.simulate_keystrokes("ctrl-z");
+        check(cx, true, 1, 0);
+    }
     toggle(cx);
     check(cx, false, 2, 0);
     toggle(cx);
@@ -171,6 +232,10 @@ fn clearing_the_destination_never_widens_a_limited_paste(cx: &mut gpui::TestAppC
     });
     check(cx, false, 2, 0);
 }
+
+#[cfg(test)]
+#[path = "paste_targets_tests.rs"]
+mod paste_targets_tests;
 
 #[cfg(test)]
 #[gpui::test]

@@ -36,8 +36,7 @@ impl Studio {
         if self.map.open {
             self.control(Control::Section(map_controls::Section::Overlay));
         }
-        self.tools.offset = None;
-        self.grab = None;
+        self.end_placement();
         if field == Field::Query && self.builder.is_some() {
             self.rules(rule_builder::Edit::Query);
             return;
