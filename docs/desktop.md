@@ -80,7 +80,7 @@ A red cross on the terrain map means a chunk couldn’t be read. Hover over the 
 
 When you open a world, the editor records the size and modification time of `level.dat` and the active dimension’s terrain, entity and POI files, including external chunks. On NTFS it also checks the file’s change time. This helps detect edits even if another program restores the original modification time. A file attribute change can also trigger a reload request.
 
-Before staging and publishing an edited world or exporting chunks, the editor checks the files again. Imports check both worlds. A change to the occupied terrain slots also stops the operation when the region is read. Close other editors, press **F5** to reload and review your selection. These checks cannot prevent concurrent writes and can miss edits if the filesystem reports identical metadata and the same occupied slots.
+Before staging and publishing an edited world or exporting chunks, the editor checks the files again. Imports check both worlds. In builds after v0.1.0, the Windows editor also checks the files directly on NTFS. This catches changes made through another hard link even when the export skips the affected region and its directory entry still shows the old timestamps. A change to the occupied terrain slots also stops the operation when the region is read. Close other editors, press **F5** to reload and review your selection. These checks cannot prevent concurrent writes and can miss edits if the filesystem reports identical metadata and the same occupied slots.
 
 When copying large files such as other dimensions or mod data, the status bar shows MiB for each file of at least 16 MiB. Esc can interrupt a copy while the file is still being transferred.
 

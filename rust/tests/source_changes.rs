@@ -21,7 +21,17 @@ fn all() -> Selection {
 }
 
 fn refused(world: &World, edit: Edit, output: &Path, changed: &Path) -> Result<()> {
-    let err = apply(world, &all(), edit, output).expect_err("stale edit was published");
+    refused_selection(world, &all(), edit, output, changed)
+}
+
+fn refused_selection(
+    world: &World,
+    selection: &Selection,
+    edit: Edit,
+    output: &Path,
+    changed: &Path,
+) -> Result<()> {
+    let err = apply(world, selection, edit, output).expect_err("stale edit was published");
     assert!(format!("{err:#}").contains("Reload the world"), "{err:#}");
     let Some(WorldPathError::Changed(path)) = err.downcast_ref::<WorldPathError>() else {
         panic!("Missing the changed file in {err:#}");
@@ -236,4 +246,118 @@ fn restored_mtime_does_not_hide_an_edit() -> Result<()> {
     let level = src.join("level.dat");
     fs::write(&level, [0; 8])?;
     change(&level, 0)
+}
+
+#[cfg(windows)]
+mod hard_links {
+    use super::*;
+    use mca_selector::region::encode_as;
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+
+    enum Operation {
+        Delete,
+        Import,
+        Export,
+    }
+
+    fn changed_entities(external: bool, operation: Operation) -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        fs::create_dir_all(src.join("region"))?;
+        let mut terrain = Writer::create(&src.join("region/r.0.0.mca"))?;
+        terrain.push(0, 7, &fixture::chunk(0, 0, false)?)?;
+        terrain.finish()?;
+        let mut other = Writer::create(&src.join("region/r.1.0.mca"))?;
+        other.push(0, 7, &fixture::chunk(32, 0, false)?)?;
+        other.finish()?;
+
+        let dir = src.join("entities");
+        fs::create_dir(&dir)?;
+        let region = dir.join("r.0.0.mca");
+        let mut writer = Writer::create(&region)?;
+        let nbt = fastnbt::to_bytes(&fastnbt::nbt!({
+            "DataVersion":3465, "Position":[I;0,0],
+            "Entities":[{"id":"minecraft:pig","Pos":[0.5,64.0,0.5]}]
+        }))?;
+        let path = if external {
+            writer.push(0, 7, &[0, 0, 0, 1, 128 | 3])?;
+            let payload = dir.join("c.0.0.mcc");
+            fs::write(&payload, nbt)?;
+            payload
+        } else {
+            writer.push(0, 7, &encode_as(&nbt, 3)?)?;
+            region
+        };
+        writer.finish()?;
+        let alias = tmp.path().join("alias");
+        if let Err(e) = fs::hard_link(&path, &alias) {
+            if matches!(
+                e.raw_os_error().map(|n| n as u32),
+                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+            ) {
+                return Ok(());
+            }
+            return Err(e.into());
+        }
+        let before = World::open(&src)?;
+        let modified = alias.metadata()?.modified()?;
+        // Only the other link sees the write. NTFS can keep reporting the
+        // original directory entry's old change time despite the new mob.
+        let mut bytes = fs::read(&alias)?;
+        let id = bytes.windows(3).position(|s| s == b"pig").unwrap();
+        bytes[id..id + 3].copy_from_slice(b"cow");
+        std::thread::sleep(Duration::from_millis(25));
+        fs::write(&alias, &bytes)?;
+        fs::File::options()
+            .write(true)
+            .open(&alias)?
+            .set_modified(modified)?;
+
+        let dst = tmp.path().join("output");
+        match operation {
+            Operation::Export => {
+                let mut selected = Selection::default();
+                selected.set(32, 0, true);
+                refused_selection(&before, &selected, Edit::Export, &dst, &path)?;
+                // Reload should recover without having to touch the old
+                // source path manually or remove its other hard link.
+                apply(&World::open(&src)?, &selected, Edit::Export, &dst)?;
+                assert_eq!(World::open(&dst)?.count, 1);
+            }
+            Operation::Import => {
+                let base = tmp.path().join("base");
+                fs::create_dir_all(base.join("region"))?;
+                let edit = Edit::Import {
+                    source: &before,
+                    overwrite: false,
+                };
+                refused(&World::open(&base)?, edit, &dst, &path)?;
+            }
+            Operation::Delete => refused(&before, Edit::Delete, &dst, &path)?,
+        }
+        assert_eq!(fs::read(&path)?, bytes);
+        assert_eq!(path.metadata()?.modified()?, modified);
+        Ok(())
+    }
+
+    #[test]
+    fn delete_rejects_an_entity_region_changed_through_a_hard_link() -> Result<()> {
+        changed_entities(false, Operation::Delete)
+    }
+
+    #[test]
+    fn import_rejects_an_external_entity_changed_through_a_hard_link() -> Result<()> {
+        changed_entities(true, Operation::Import)
+    }
+
+    #[test]
+    fn delete_rejects_an_external_entity_changed_through_a_hard_link() -> Result<()> {
+        changed_entities(true, Operation::Delete)
+    }
+
+    #[test]
+    fn export_rechecks_unread_regions_and_external_records() -> Result<()> {
+        changed_entities(false, Operation::Export)?;
+        changed_entities(true, Operation::Export)
+    }
 }

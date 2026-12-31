@@ -324,7 +324,14 @@ impl Revision {
 
 impl World {
     pub(crate) fn check_revision(&self, progress: &WriteProgress) -> Result<()> {
-        self.check_revision_while(|| progress.check())
+        self.check_revision_while(|| progress.check())?;
+        // An export or a partial import can skip whole regions. On Windows
+        // the directory entry alone cannot vouch for a file we never open.
+        #[cfg(windows)]
+        for (files, layer) in self.revision.layers.iter().zip(LAYERS) {
+            files.confirm_for_save(self.layers.dir(layer), progress)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn check_revision_while(&self, check: impl Fn() -> Result<()>) -> Result<()> {
@@ -400,17 +407,25 @@ fn time_revision_checks() -> Result<()> {
     let opened = start.elapsed();
     assert_eq!(world.count, 4_194_304);
     assert_eq!(world.revision.terrain().len(), 4096);
-    world.check_revision_while(|| Ok(()))?;
-    let mut times = Vec::new();
-    for _ in 0..25 {
-        let start = Instant::now();
-        world.check_revision_while(|| Ok(()))?;
-        times.push(start.elapsed());
+    let progress = WriteProgress::default();
+    let mut samples = [Vec::new(), Vec::new()];
+    for trial in 0..=25 {
+        for mode in [trial % 2, 1 - trial % 2] {
+            let start = Instant::now();
+            if mode == 0 {
+                world.check_revision_while(|| Ok(()))?;
+            } else {
+                world.check_revision(&progress)?;
+            }
+            if trial > 0 {
+                samples[mode].push(start.elapsed());
+            }
+        }
     }
-    times.sort_unstable();
-    eprintln!(
-        "open {opened:?}, recheck median {:?}, max {:?}",
-        times[12], times[24]
-    );
+    eprintln!("open {opened:?}");
+    for (label, mut times) in ["directory", "save"].into_iter().zip(samples) {
+        times.sort_unstable();
+        eprintln!("{label} median {:?}, max {:?}", times[12], times[24]);
+    }
     Ok(())
 }

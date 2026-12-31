@@ -195,6 +195,42 @@ impl Stamp {
     }
 }
 
+impl Files {
+    /// Confirm the source itself, even if the output needs none of its slots.
+    /// Keep the ordinary index and read-only queries on the batched path.
+    pub(super) fn confirm_for_save(
+        &self,
+        dir: &Path,
+        progress: &super::WriteProgress,
+    ) -> Result<()> {
+        use rayon::prelude::*;
+
+        let regions = self
+            .regions
+            .par_iter()
+            .with_min_len(32)
+            .map(|(region, stamp)| (region.name(), stamp));
+        let external = self
+            .external
+            .par_iter()
+            .with_min_len(32)
+            .map(|((x, z), stamp)| (format!("c.{x}.{z}.mcc"), stamp));
+        regions.chain(external).try_for_each(|(name, stamp)| {
+            progress.check()?;
+            if stamp.persistent() {
+                let path = dir.join(name);
+                if !stamp.current(&path) {
+                    // Opening the stale link refreshes its directory record
+                    // for the next reload. Always reject the current edit.
+                    let _ = Stamp::read(&path);
+                    anyhow::bail!(super::WorldPathError::Changed(path));
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 /// None requests the portable scan for drivers without this information class.
 /// Never return a partial inventory on an error or cancellation.
 pub(super) fn inventory(path: &Path, check: &impl Fn() -> Result<()>) -> Result<Option<Files>> {
