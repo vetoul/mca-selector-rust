@@ -126,10 +126,20 @@ fn index(
             for slot in file.scan_order(included) {
                 progress.check()?;
                 let (_, bytes) = file.decode_view(slot, &mut buf, &mut data)?;
-                let input = Input::read(bytes)?;
+                let input = Input::read(bytes, side == Side::Source).with_context(|| {
+                    format!(
+                        "reading build limits and starts in chunk {:?}",
+                        region.chunk(slot)
+                    )
+                })?;
                 let slice = match destination {
                     Some((transfer, plan)) => {
-                        plan.for_source(transfer.origin(region.chunk(slot)), slice)
+                        let origin = transfer.origin(region.chunk(slot));
+                        let effective = plan.for_source(origin, slice);
+                        effective
+                            .check_overwrite()
+                            .with_context(|| format!("source chunk {origin:?}"))?;
+                        effective
                     }
                     None => limits
                         .source(slot, input.range, slice)

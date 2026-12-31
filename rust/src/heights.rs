@@ -517,6 +517,16 @@ impl Span {
         })
     }
 
+    // Before 21w06a, ordinary Anvil columns have 16 sections even when
+    // the terrain is sparse. A saved 3D grid takes precedence. Later
+    // variable-height worlds need real evidence for both boundaries.
+    pub(crate) fn legacy_range(self) -> Result<Option<std::ops::Range<i32>>> {
+        self.layers
+            .or_else(|| (self.version < 2694).then_some(16))
+            .map(|layers| SavedSections::checked_range(self.min, layers))
+            .transpose()
+    }
+
     pub fn biome_layers(self) -> Option<usize> {
         self.layers.filter(|_| self.has_grid)
     }

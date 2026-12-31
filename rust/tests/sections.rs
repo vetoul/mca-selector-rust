@@ -521,6 +521,240 @@ fn grid_fixture(
     World::open(path)
 }
 
+fn single_chunk(dir: &Path, root: &Value) -> Result<World> {
+    let world = dir.join("world");
+    fs::create_dir_all(world.join("region"))?;
+    let mut writer = Writer::create(&world.join("region/r.0.0.mca"))?;
+    writer.push(0, 42, &encode(&fastnbt::to_bytes(root)?)?)?;
+    writer.finish()?;
+    World::open(&world)
+}
+
+fn overwrite(
+    source: &World,
+    destination: &World,
+    scope: &str,
+    shift: i32,
+    x: i32,
+    out: &Path,
+) -> Result<()> {
+    apply(
+        destination,
+        &selected(),
+        Edit::Paste {
+            source,
+            offset: (x, 0),
+            destination: None,
+            overwrite: true,
+            sections: Some(&Sections::parse(scope, shift)?),
+            structure_links: None,
+        },
+        out,
+    )
+}
+
+#[test]
+fn unknown_build_height_needs_explicit_bounds_only_for_shifted_overwrites() -> Result<()> {
+    for chunk in [
+        nbt!({"DataVersion":2730, "Level":{"xPos":0,"zPos":0,
+              "Sections":[{"Y":1i8,"Palette":[{"Name":"minecraft:stone"}]}]}}),
+        nbt!({"DataVersion":3465, "xPos":0,"zPos":0,"yPos":0,
+              "sections":[{"Y":1i8,"block_states":{"palette":[{"Name":"minecraft:stone"}]}}]}),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let world = single_chunk(tmp.path(), &chunk)?;
+        let file = world.root.join("region/r.0.0.mca");
+        let before = fs::read(&file)?;
+        let paste =
+            |scope: &str, shift, x, out: &Path| overwrite(&world, &world, scope, shift, x, out);
+        let out = tmp.path().join("rejected");
+        let err = paste("1:", -1, 0, &out).unwrap_err();
+        assert!(format!("{err:#}").contains("Specify both ends"), "{err:#}");
+        assert!(!out.exists());
+        paste("1", -1, 0, &tmp.path().join("explicit"))?;
+        paste("1:", 0, 0, &tmp.path().join("no-shift"))?;
+        paste("1:", -1, 1, &tmp.path().join("new"))?;
+        assert_eq!(before, fs::read(file)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn shifted_open_ranges_cannot_clear_sidecars_in_empty_terrain_slots() -> Result<()> {
+    let chunk = nbt!({"DataVersion":3465,"xPos":0,"zPos":0,"yPos":0,
+        "sections":[{"Y":1i8,"block_states":{"palette":[{"Name":"minecraft:stone"}]}}]});
+    for layer in ["poi", "entities"] {
+        let (existing, empty) = if layer == "poi" {
+            (
+                nbt!({"DataVersion":3465,"Sections":{"1":{"Records":[{"pos":[I;19,19,1]}]}}}),
+                nbt!({"DataVersion":3465,"Sections":{}}),
+            )
+        } else {
+            (
+                nbt!({"DataVersion":3465,"Position":[I;1,0],
+                "Entities":[{"Pos":[19.5,19.,1.5],"id":"minecraft:pig","UUID":[I;1,2,3,4]}]}),
+                nbt!({"DataVersion":3465,"Position":[I;0,0],"Entities":[]}),
+            )
+        };
+        for incoming in [true, false] {
+            let tmp = tempfile::tempdir()?;
+            let base = single_chunk(tmp.path(), &chunk)?.root;
+            let file = base.join(layer).join("r.0.0.mca");
+            fs::create_dir_all(base.join(layer))?;
+            let mut writer = Writer::create(&file)?;
+            if incoming {
+                writer.push(0, 42, &encode(&fastnbt::to_bytes(&empty)?)?)?;
+            }
+            writer.push(1, 42, &encode(&fastnbt::to_bytes(&existing)?)?)?;
+            writer.finish()?;
+            let world = World::open(&base)?;
+            let before = fs::read(&file)?;
+            let paste = |scope: &str, out: &Path| {
+                apply(
+                    &world,
+                    &selected(),
+                    Edit::Paste {
+                        source: &world,
+                        offset: (1, 0),
+                        destination: None,
+                        overwrite: false,
+                        sections: Some(&Sections::parse(scope, -1)?),
+                        structure_links: None,
+                    },
+                    out,
+                )
+            };
+            let out = tmp.path().join("result");
+            let err = paste("1:", &out).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("Specify both ends"),
+                "{layer} {incoming} {err:#}"
+            );
+            assert!(!out.exists());
+            paste("1", &out)?;
+            assert_eq!(read(&out, layer, 1)?, existing);
+            assert_eq!(before, fs::read(file)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn column_biomes_use_fixed_limits_even_for_sparse_terrain() -> Result<()> {
+    for version in [0, 1343, 1631, 1952] {
+        let tmp = tempfile::tempdir()?;
+        let (section, columns) = if version < 1451 {
+            (
+                nbt!({"Y":0i8,"Blocks":fastnbt::ByteArray::new(vec![1;4096]),
+                "Data":fastnbt::ByteArray::new(vec![0;2048])}),
+                Value::ByteArray(fastnbt::ByteArray::new(vec![1; 256])),
+            )
+        } else {
+            (
+                nbt!({"Y":0i8,"Palette":[{"Name":"minecraft:stone"}],
+                "BlockStates":fastnbt::LongArray::new(vec![0;256])}),
+                Value::IntArray(fastnbt::IntArray::new(vec![1; 256])),
+            )
+        };
+        let mut root = nbt!({"Level":{"xPos":0,"zPos":0,"Biomes":columns.clone(),
+            "Sections":[section],"TileTicks":[{"x":2,"y":255,"z":1,"i":"minecraft:stone"}]}});
+        if version != 0 {
+            let Value::Compound(tags) = &mut root else {
+                unreachable!()
+            };
+            tags.insert("DataVersion".into(), Value::Int(version));
+        }
+        let world = single_chunk(tmp.path(), &root)?;
+        let file = world.root.join("region/r.0.0.mca");
+        let before = fs::read(&file)?;
+        let paste =
+            |scope: &str, shift, out: &Path| overwrite(&world, &world, scope, shift, 0, out);
+        let out = tmp.path().join("shifted");
+        paste(":0", 1, &out)?;
+        let result = read(&out, "region", 0)?;
+        let level = get(&result, "Level").unwrap();
+        assert_eq!(get(level, "Biomes"), Some(&columns));
+        let terrain = list(level, "Sections");
+        assert_eq!(terrain.len(), 2);
+        for y in [0i8, 1] {
+            assert!(terrain.iter().any(|s| get(s, "Y") == Some(&nbt!(y))));
+        }
+        // A tick can be the only record in an otherwise empty section.
+        let rejected = tmp.path().join("rejected");
+        for (scope, shift) in [("-1", 1), ("16:", -1), ("0", -1), (":", -1), ("15", 1)] {
+            let err = paste(scope, shift, &rejected).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("saved build range"),
+                "{version} {scope} {err:#}"
+            );
+            assert!(!rejected.exists());
+        }
+        assert_eq!(before, fs::read(file)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn open_legacy_pastes_preserve_the_destination_edge() -> Result<()> {
+    for (cells, bottom, biomes) in [
+        (1024, 0, true),  // 1.16
+        (1536, -4, true), // 21w06a
+        (1024, -4, true), // shifted 1.17, same cell count as 1.16
+        (2560, -8, true),
+        (1024, 4, false), // unfinished 1.17, only processing rows
+    ] {
+        let top = bottom + (cells / 64) as i32 - 1;
+        for (edge, dy, scope) in [
+            (top, -1, format!("{top}:")),
+            (bottom, 1, format!(":{bottom}")),
+        ] {
+            let tmp = tempfile::tempdir()?;
+            let make = |dir: &str, marker| {
+                grid_fixture(
+                    &tmp.path().join(dir),
+                    cells,
+                    bottom,
+                    edge as i8,
+                    marker,
+                    biomes,
+                )
+            };
+            let source = make("src", 10000)?;
+            let destination = make("dst", 20000)?;
+            let original = |world: &World| fs::read(world.root.join("region/r.0.0.mca"));
+            let before = (original(&source)?, original(&destination)?);
+            let paste = |selection: &str, dir: &str| -> Result<Value> {
+                let out = tmp.path().join(dir);
+                overwrite(&source, &destination, selection, dy, 0, &out)?;
+                read(&out, "region", 0)
+            };
+            let pasted = paste(&scope, "open")?;
+            let level = get(&pasted, "Level").unwrap();
+            let terrain = list(level, "Sections");
+            assert_eq!(terrain.len(), 2, "{cells} cells at {bottom}, {scope}");
+            for (y, marker) in [(edge, 20000), (edge + dy, 10000)] {
+                assert!(terrain.iter().any(|s| {
+                    get(s, "Y") == Some(&nbt!(y as i8)) && get(s, "source") == Some(&nbt!(marker))
+                }));
+                let row = (y - bottom) as usize;
+                if biomes {
+                    let Some(Value::IntArray(ids)) = get(level, "Biomes") else {
+                        panic!()
+                    };
+                    for i in 0..64 {
+                        assert_eq!(ids[row * 64 + i], marker + (edge - bottom) * 64 + i as i32);
+                    }
+                } else {
+                    assert_eq!(list(level, "PostProcessing")[row], nbt!([marker as i16]));
+                }
+            }
+            assert_eq!(pasted, paste(&edge.to_string(), "bounded")?);
+            assert_eq!(before, (original(&source)?, original(&destination)?));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn three_dimensional_biome_rows_follow_partial_transfers() -> Result<()> {
     for (size, bottom, source_y, dy) in [

@@ -315,7 +315,7 @@ In the placement panel, a switch with its knob on the right is on. Click either 
 3. Review the notice above **Save import**. Moving a command block leaves the command text unchanged. Check absolute coordinates before running the copied world. **Reset offset** restores the original position on all three axes.
 4. Once the count is above zero, choose **Save import** or press **Ctrl+V** again to save a new world. If the count is zero, try moving the preview to empty terrain or check **Limit to selection**. **Cancel** or **Esc** returns to the other tools.
 
-**Moving sections vertically in v0.1.0?** Enter both ends of the source range and check that the moved sections fit. In a standard modern Overworld, use `19` to copy the top section down one step. With **Overwrite**, `19:` can erase the original top section. [Check earlier imports](cli.md#check-older-edits).
+**Moving sections vertically in v0.1.0?** Enter both ends of the source range and check that the moved sections fit. With **Overwrite**, an open range can erase the original top section, including chest contents. To copy just that section down one step, use `15` in a standard 1.16.5 world or `19` in a standard 1.18+ Overworld. [Check earlier imports](cli.md#check-older-edits).
 
 If the panel shows **Outside world limits**, move the preview inward or choose **Reset offset**. A horizontal move must keep every selected chunk between −1,875,000 and +1,874,999 on both axes. **Go to** accepts block coordinates from −30,000,000 through +29,999,999. A server can set a smaller playable area.
 

@@ -227,6 +227,20 @@ impl Sections {
         }))
     }
 
+    // The source index has already clipped every known range. A remaining
+    // open end cannot tell the merge where to stop clearing old records.
+    pub(crate) fn check_overwrite(&self) -> Result<()> {
+        ensure!(
+            self.shift == 0
+                || self
+                    .ranges
+                    .iter()
+                    .all(|&(lo, hi)| lo != i32::MIN && hi != i32::MAX),
+            "unknown source build range. Specify both ends of the section range before shifting over existing chunks"
+        );
+        Ok(())
+    }
+
     pub fn all(&self) -> bool {
         self.ranges.contains(&(i32::MIN, i32::MAX))
     }
@@ -271,6 +285,12 @@ impl Sections {
         role: Role,
         records: &mut Records,
     ) -> Result<(bool, Span)> {
+        // The structure scan checks occupied terrain. POI and entity
+        // records can exist even when their terrain slot is empty, so
+        // check them on both merge and cut (missing source layer).
+        if role == Role::Destination && layer != "region" {
+            self.check_overwrite()?;
+        }
         let span = if layer == "region" {
             Span::read(root)?
         } else {
@@ -302,16 +322,15 @@ impl Sections {
             }
             return Ok((changed, span));
         }
-        if layer == "region" && role == Role::Source {
+        let build = if layer == "region" && role == Role::Source {
             self.move_biomes(t, span)?;
-        }
-        let legacy_limits = if layer == "region" && role == Role::Source {
-            span.layers.map(|n| span.min..span.min + n as i32)
-        } else {
-            None
-        };
-        let build = if layer == "region" && role == Role::Source && span.version >= 2834 {
-            SavedSections::read(t)?.range()
+            if span.version >= 2834 {
+                SavedSections::read(t)?.range()
+            } else if legacy || span.layers.is_some() {
+                span.legacy_range()?
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -359,21 +378,15 @@ impl Sections {
                             if crate::heights::light_marker(section) {
                                 continue;
                             }
+                            if span.layers.is_some() {
+                                bail!("terrain section {y} would leave its legacy biome grid");
+                            }
                             bail!(
                                 "section {y} shifted to {target} outside saved build range {}..={}",
                                 range.start,
                                 range.end - 1
                             );
                         }
-                    }
-                    if let Some(limits) = &legacy_limits
-                        && !limits.contains(&y.checked_add(dy).context("section overflow")?)
-                    {
-                        // Edge sections containing only lighting are discarded on relight.
-                        if crate::heights::light_marker(section) {
-                            continue;
-                        }
-                        bail!("terrain section {y} would leave its legacy biome grid");
                     }
                     if dy != 0 {
                         section.insert(
