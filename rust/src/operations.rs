@@ -301,6 +301,15 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         _ => {
             if let Some(plan) = transfer {
                 let targets = plan.targets.mask(r);
+                // Check before dropping any records, including the same-location
+                // fast path where the incoming layer may be entirely absent.
+                // Partial pastes check the actual shifted range during cut/merge.
+                if !partial
+                    && layer != "region"
+                    && let Some(i) = keep.intersect(targets).indices().next()
+                {
+                    plan.require_overwrite(layer, r.chunk(i))?;
+                }
                 keep = keep.intersect(targets.inverted());
                 if keep.is_empty()
                     && import.is_none()
@@ -454,11 +463,16 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
             let mut value = fastnbt::from_bytes(&nbt)?;
             let mut records = crate::nbt_wire::Records::default();
-            sections
+            if sections
                 .context("missing vertical range")?
-                .cut(&mut value, layer, &mut records)?;
-            writer.encode(&mut buf, &records.encode(&value, &nbt)?, codec)?;
-            new_record = true;
+                .cut(&mut value, layer, &mut records)?
+            {
+                transfer
+                    .context("missing import plan")?
+                    .require_overwrite(layer, destination)?;
+                writer.encode(&mut buf, &records.encode(&value, &nbt)?, codec)?;
+                new_record = true;
+            }
         } else if relocate
             || update_ids
             || import.is_some()

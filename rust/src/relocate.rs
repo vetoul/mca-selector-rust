@@ -24,6 +24,7 @@ pub struct Transfer<'a> {
     mapping: Mapping,
     dimensions: Option<(String, String)>,
     copies: copies::Plan,
+    overwrite: bool,
     pub(crate) structures: Option<crate::structure_slice::Plan>,
 }
 #[derive(Clone, Copy)]
@@ -211,9 +212,19 @@ impl<'a> Transfer<'a> {
             targets,
             structures: None,
             copies: copies::Plan::default(),
+            overwrite,
             mapping: Mapping::Translate(delta),
             dimensions: dimensions(source, dst),
         })
+    }
+    // Terrain collisions are filtered by import_tracked. The other layers
+    // can contain records in slots that have never held terrain.
+    pub(crate) fn require_overwrite(&self, layer: &str, at: Coord) -> Result<()> {
+        ensure!(
+            self.overwrite,
+            "Chunk {at:?} already has {layer} data. Exclude it or enable Overwrite (--overwrite) to replace that data."
+        );
+        Ok(())
     }
     pub(crate) fn same_location(&self) -> bool {
         matches!(self.mapping, Mapping::Translate((0, 0))) && !self.cross_dimension()
@@ -261,6 +272,7 @@ impl<'a> Transfer<'a> {
             targets,
             structures: None,
             copies: copies::Plan::default(),
+            overwrite: true,
             mapping: Mapping::Swap(chunks[0], chunks[1]),
             dimensions: dimensions(source, source),
         })
@@ -591,7 +603,11 @@ pub(crate) fn transfer_record(
                 &mut edits.destination,
             )?;
         }
-        slice.merge(&mut value, &mut destination, layer, span, &mut edits)?;
+        if slice.merge(&mut value, &mut destination, layer, span, &mut edits)? {
+            transfer
+                .context("missing import plan")?
+                .require_overwrite(layer, to)?;
+        }
         value = destination;
     }
     if sections.is_some() && layer == "region" {

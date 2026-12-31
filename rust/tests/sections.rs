@@ -580,7 +580,7 @@ fn unknown_build_height_needs_explicit_bounds_only_for_shifted_overwrites() -> R
 }
 
 #[test]
-fn shifted_open_ranges_cannot_clear_sidecars_in_empty_terrain_slots() -> Result<()> {
+fn paste_protects_sidecars_in_empty_terrain_slots() -> Result<()> {
     let chunk = nbt!({"DataVersion":3465,"xPos":0,"zPos":0,"yPos":0,
         "sections":[{"Y":1i8,"block_states":{"palette":[{"Name":"minecraft:stone"}]}}]});
     for layer in ["poi", "entities"] {
@@ -609,7 +609,7 @@ fn shifted_open_ranges_cannot_clear_sidecars_in_empty_terrain_slots() -> Result<
             writer.finish()?;
             let world = World::open(&base)?;
             let before = fs::read(&file)?;
-            let paste = |scope: &str, out: &Path| {
+            let paste = |sections: Option<&Sections>, overwrite, out: &Path| {
                 apply(
                     &world,
                     &selected(),
@@ -617,22 +617,103 @@ fn shifted_open_ranges_cannot_clear_sidecars_in_empty_terrain_slots() -> Result<
                         source: &world,
                         offset: (1, 0),
                         destination: None,
-                        overwrite: false,
-                        sections: Some(&Sections::parse(scope, -1)?),
+                        overwrite,
+                        sections,
                         structure_links: None,
                     },
                     out,
                 )
             };
             let out = tmp.path().join("result");
-            let err = paste("1:", &out).unwrap_err();
+            let err = paste(Some(&Sections::parse("1:", -1)?), false, &out).unwrap_err();
             assert!(
                 format!("{err:#}").contains("Specify both ends"),
                 "{layer} {incoming} {err:#}"
             );
             assert!(!out.exists());
-            paste("1", &out)?;
+            // A whole paste or moving the source section onto Y=1 would
+            // remove the existing record, even with no incoming sidecar.
+            for scope in [
+                None,
+                Some(Sections::parse(":", 0)?),
+                Some(Sections::parse("1", 0)?),
+            ] {
+                let err = paste(scope.as_ref(), false, &out).unwrap_err();
+                let message = format!("{err:#}");
+                assert!(
+                    message.contains("Overwrite")
+                        && message.contains(layer)
+                        && message.contains("(1, 0)"),
+                    "{message}"
+                );
+                assert!(!out.exists());
+            }
+            // A non-overlapping section at Y=0 remains eligible.
+            paste(Some(&Sections::parse("1", -1)?), false, &out)?;
             assert_eq!(read(&out, layer, 1)?, existing);
+            let replaced = tmp.path().join("replaced");
+            paste(Some(&Sections::parse("1", 0)?), true, &replaced)?;
+            let erased = read(&replaced, layer, 1)?;
+            if layer == "poi" {
+                assert_eq!(get(&erased, "Sections"), Some(&nbt!({})));
+            } else {
+                assert!(list(&erased, "Entities").is_empty());
+            }
+            assert_eq!(before, fs::read(file)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn same_position_import_protects_sidecars_before_copying_a_whole_file() -> Result<()> {
+    for layer in ["poi", "entities"] {
+        for incoming in [true, false] {
+            let tmp = tempfile::tempdir()?;
+            let src = create(&tmp.path().join("source"), "incoming", incoming)?;
+            let dst = tmp.path().join("destination");
+            fs::create_dir_all(dst.join("region"))?;
+            fs::create_dir_all(dst.join(layer))?;
+            let file = dst.join(layer).join("r.0.0.mca");
+            let existing = if layer == "poi" {
+                nbt!({"DataVersion":3465,"Sections":{"1":{"Records":[{"pos":[I;2,19,1]}]}}})
+            } else {
+                nbt!({"DataVersion":3465,"Position":[I;0,0],
+                    "Entities":[{"Pos":[2.5,19.,1.5],"id":"minecraft:pig"}]})
+            };
+            let mut writer = Writer::create(&file)?;
+            writer.push(0, 42, &encode(&fastnbt::to_bytes(&existing)?)?)?;
+            writer.finish()?;
+            let before = fs::read(&file)?;
+            let world = World::open(&dst)?;
+            let out = tmp.path().join("out");
+            let import = |overwrite| {
+                apply(
+                    &world,
+                    &selected(),
+                    Edit::Import {
+                        source: &src,
+                        overwrite,
+                    },
+                    &out,
+                )
+            };
+            let err = import(false).unwrap_err();
+            let message = format!("{err:#}");
+            assert!(
+                message.contains("Overwrite")
+                    && message.contains(layer)
+                    && message.contains("(0, 0)"),
+                "{message}"
+            );
+            assert!(!out.exists());
+            import(true)?;
+            assert_eq!(read(&out, "region", 0)?, read(&src.root, "region", 0)?);
+            if incoming {
+                assert_eq!(read(&out, layer, 0)?, read(&src.root, layer, 0)?);
+            } else {
+                assert!(!out.join(layer).join("r.0.0.mca").exists());
+            }
             assert_eq!(before, fs::read(file)?);
         }
     }

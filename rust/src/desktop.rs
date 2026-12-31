@@ -607,9 +607,6 @@ impl Studio {
             scan.progress.cancel();
         }
         edit.swap(&mut self.selected, &mut self.count, self.world.as_ref());
-        if self.count == 0 {
-            self.tools.limit = false;
-        }
         self.statistics = None;
         self.scripts.total = None;
     }
@@ -658,6 +655,11 @@ impl Studio {
         self.cancel_map_gesture();
         self.navigation = Default::default();
         self.tools.structure_links = None;
+        // Only default to an unrestricted paste when starting a new placement.
+        // Clearing the mask mid-placement must keep the import clipped to zero.
+        if self.selected.is_empty() {
+            self.tools.limit = false;
+        }
         self.pointer = PointerMode::Select;
         self.map.open = false;
         self.tools_open = true;

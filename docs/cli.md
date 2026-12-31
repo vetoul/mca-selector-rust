@@ -124,6 +124,10 @@ To remove the rest of a structure as well, use **Include structure pieces** and 
 
 ### Check older edits
 
+**Destination protection in v0.1.0** has two gaps. Clearing a selection during a limited paste can expand the paste to the whole clipboard. Cancel and start a new paste if the selection changes. A position without terrain can still contain entities or points of interest (POI). Even with **Overwrite** off, importing there can remove those records from the output. Compare affected copies with a backup and exclude those positions when repeating the import.
+
+Builds after 588 keep an empty destination limit in effect. With **Overwrite** off, a whole-chunk import stops if it would replace an entity or POI record without terrain. A partial import can still use a disjoint section range. The error identifies the layer and chunk coordinates. No output is published on failure.
+
 **Vertical pastes in v0.1.0** can erase an extra section from the output copy. This can also remove inventories, mobs, ticks and structure links. With **Overwrite**, use `15` instead of `15:` to copy the top section down one step in a standard 1.16.5 world. Use `0` instead of `:0` to copy the bottom section up. In a standard 1.18+ Overworld, use `19` and `-4` respectively. Keep both ends of the move inside the dimension. If you used an open range, compare the top and bottom sections with an untouched backup and redo affected imports from that backup.
 
 **Preview 26 and development builds through 495** can mistake plain quartz for a pillar in pre-1.13 worlds. For block ID 155, `quartz_pillar` incorrectly includes metadata 6 and 10, and `quartz_block` misses 5 through 15. If you used either name, rerun the filter or count on a fresh copy of your backup with the fix. Compare the selection with your saved CSV and redo any affected edits from the backup.

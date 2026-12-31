@@ -274,9 +274,11 @@ impl Sections {
     ) -> Result<Span> {
         Ok(self.retain(root, layer, Role::Source, records)?.1)
     }
-    pub(crate) fn cut(&self, root: &mut Value, layer: &str, records: &mut Records) -> Result<()> {
-        let (_, span) = self.retain(root, layer, Role::Destination, records)?;
-        span.refresh(body(root)?)
+    /// Report whether the shifted range removed any destination entries.
+    pub(crate) fn cut(&self, root: &mut Value, layer: &str, records: &mut Records) -> Result<bool> {
+        let (removed, span) = self.retain(root, layer, Role::Destination, records)?;
+        span.refresh(body(root)?)?;
+        Ok(removed)
     }
     fn retain(
         &self,
@@ -456,6 +458,7 @@ impl Sections {
         Ok((changed, span))
     }
     /// Merge already translated input into a destination stripped of the target ranges.
+    /// Return whether any destination list entries or POI sections were removed.
     pub(crate) fn merge(
         &self,
         source: &mut Value,
@@ -463,7 +466,7 @@ impl Sections {
         layer: &str,
         span: Span,
         edits: &mut SectionEdits,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         use crate::query::get;
         ensure!(
             get(source, "DataVersion") == get(dest, "DataVersion"),
@@ -473,7 +476,8 @@ impl Sections {
             get(source, "Level").is_some() == get(dest, "Level").is_some(),
             "incompatible section layouts"
         );
-        let (_, other) = self.retain(dest, layer, Role::Destination, &mut edits.destination)?;
+        let (removed, other) =
+            self.retain(dest, layer, Role::Destination, &mut edits.destination)?;
         ensure!(span.min == other.min, "different dimension minimum heights");
         ensure!(
             span.layers == other.layers && span.biome_layers() == other.biome_layers(),
@@ -503,7 +507,7 @@ impl Sections {
                 };
                 to.extend(entries);
             }
-            return Ok(());
+            return Ok(removed);
         }
         let destination_range = if layer == "region" && span.version >= 2834 {
             SavedSections::read(d)?.range()
@@ -563,6 +567,6 @@ impl Sections {
                 }
             }
         }
-        Ok(())
+        Ok(removed)
     }
 }

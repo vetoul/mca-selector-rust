@@ -105,6 +105,75 @@ impl Studio {
 
 #[cfg(test)]
 #[gpui::test]
+fn clearing_the_destination_never_widens_a_limited_paste(cx: &mut gpui::TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("world");
+    mca_selector::fixture::generate(&folder, 1, false).unwrap();
+    let world = Arc::new(World::open(&folder).unwrap());
+    let mut source = Selection::default();
+    source.set(0, 0, true);
+    source.set(1, 0, true);
+    let (view, cx) = cx.add_window_view(|win, cx| {
+        let mut s = Studio::empty(None, win, cx);
+        s.tools.clipboard = Some(jobs::Clipboard::copy(world.clone(), &source).unwrap());
+        s.world = Some(world);
+        s.pending.insert((s.epoch, Region(0, 0)));
+        let mut destination = Selection::default();
+        destination.set(0, 0, true);
+        s.change(destination);
+        s.place_at((0, 0));
+        s.tools.overwrite = true;
+        s
+    });
+    let check = |cx: &mut VisualTestContext, limited, empty, occupied| {
+        view.update(cx, |s, _| {
+            s.refresh_placement();
+            let counts = s.placement_counts().unwrap().as_ref().unwrap();
+            assert_eq!(s.tools.limit, limited);
+            assert_eq!((counts.empty, counts.occupied), (empty, occupied));
+            assert_eq!(s.can_import(), empty + occupied > 0);
+            assert!(!s.busy && s.writing.is_none());
+        });
+    };
+    let toggle = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |s, win, cx| s.act(Action::LimitPaste, win, cx));
+    };
+    toggle(cx);
+    check(cx, true, 0, 1);
+    cx.simulate_keystrokes("ctrl-l");
+    check(cx, true, 0, 0);
+    cx.simulate_keystrokes("ctrl-v ctrl-z");
+    check(cx, true, 0, 1);
+    cx.simulate_keystrokes("ctrl-y");
+    check(cx, true, 0, 0);
+    toggle(cx);
+    check(cx, false, 0, 2);
+    toggle(cx);
+    check(cx, true, 0, 0);
+
+    // A destination mask can include only chunks outside the generated terrain.
+    view.update(cx, |s, _| {
+        let mut empty = Selection::default();
+        empty.set(32, 0, true);
+        s.change(empty);
+        s.nudge_placement(32, 0);
+        assert_eq!(s.count, 0);
+    });
+    check(cx, true, 1, 0);
+    toggle(cx);
+    check(cx, false, 2, 0);
+    toggle(cx);
+    check(cx, true, 1, 0);
+    cx.simulate_keystrokes("ctrl-l escape");
+    view.update(cx, |s, _| {
+        assert!(s.tools.offset.is_none());
+        s.place_at((32, 0));
+    });
+    check(cx, false, 2, 0);
+}
+
+#[cfg(test)]
+#[gpui::test]
 fn placement_takes_over_unfinished_map_gestures(cx: &mut gpui::TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("world");

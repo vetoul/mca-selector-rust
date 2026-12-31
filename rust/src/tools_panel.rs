@@ -328,14 +328,12 @@ impl Studio {
                     Action::Overwrite,
                     self.tools.overwrite,
                 ))
-                .when(self.count > 0, |d| {
-                    d.child(setting(
-                        cx,
-                        "Limit to selection",
-                        Action::LimitPaste,
-                        self.tools.limit,
-                    ))
-                })
+                .child(setting(
+                    cx,
+                    "Limit to selection",
+                    Action::LimitPaste,
+                    self.tools.limit,
+                ))
                 .child(
                     row()
                         .child(button(cx, "Y −", Action::Vertical(-1), false))
