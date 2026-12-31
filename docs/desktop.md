@@ -174,6 +174,8 @@ The world name and selection count stay visible as you scroll the filter control
 
 Turn on **Select empty chunks** to draw across unexplored terrain or prepare a CSV for another world. Each drag or brush stroke still takes one undo step. **Save CSV** keeps the selected positions even when the counter reads zero. Turning the option off hides highlights outside existing regions and keeps your selection intact. Selecting empty positions creates no terrain.
 
+A position with no terrain can still hold entities or points of interest (POIs). In builds after v0.1.0, **Export chunks** and **Save copy without selection** work on those records even when the counter reads zero. The save dialog then shows **Entity and POI records only**. An export without terrain contains data files for those layers and shows an empty map when you open it.
+
 At very low zoom, a drag can span millions of missing regions. A rectangle that adds entries to the CSV can cover up to 262,144 regions. Each brush stroke can touch that many regions, with up to 262,144 steps between pointer samples. If a gesture exceeds these limits or goes outside the supported coordinate range, the editor cancels the entire edit. Zoom in or split it into smaller gestures.
 
 **Ctrl+Shift+U** flips all 1,024 positions in each region of a non-inverted selection. This includes empty positions and regions outside the open world. A fully selected region drops out. The status bar counts only generated chunks in this world. Save a CSV to keep the complete set of positions.

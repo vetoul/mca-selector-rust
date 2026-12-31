@@ -673,6 +673,39 @@ impl World {
             .is_some_and(|mask| mask.contains(slot))
     }
 
+    /// Check the other layers only when a selection misses all terrain.
+    /// A small brush stroke should not scan the entire dimension, and a
+    /// large imported mask should not open files outside the selection.
+    pub fn has_selected_sidecars(
+        &self,
+        selection: &Selection,
+        progress: &crate::operations::WriteProgress,
+    ) -> Result<bool> {
+        progress.before_dialog(|| {
+            for layer in ["entities", "poi"] {
+                let files = self.revision.regions(layer);
+                let sparse = !selection.inverted && selection.regions.len() < files.len();
+                let candidates = if sparse {
+                    rayon::iter::Either::Left(selection.regions.keys().copied())
+                } else {
+                    rayon::iter::Either::Right(files)
+                };
+                for r in candidates {
+                    progress.check()?;
+                    let selected = selection.mask(r);
+                    if selected.is_empty() || (sparse && !self.revision.has_region(layer, r)) {
+                        continue;
+                    }
+                    let present = Reader::occupancy(self.layers.dir(layer), r)?;
+                    if !present.intersect(selected).is_empty() {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })
+    }
+
     pub fn selected(&self, selection: &Selection) -> Selection {
         let mut out = Selection::default();
         for (r, mask) in self.selection_masks(selection) {

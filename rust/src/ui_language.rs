@@ -519,6 +519,7 @@ mod tests {
                 "Enter a radius between 0 and 128 chunks",
                 "Enter a radius above zero to grow the selection",
                 "No chunks matched the filter",
+                "Entity and POI records only",
                 "Move chunk",
                 "Move with structure links",
                 "Moving a chunk in a new copy…",

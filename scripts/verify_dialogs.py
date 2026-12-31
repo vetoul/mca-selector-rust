@@ -163,6 +163,12 @@ def write_files(editor, root):
         ("Choose a new directory for the world without selected chunks", "Trimmed world", "Trimmed 休"),
         ("Save as a new world outside the original", "Swapped world", "Swapped 休"),
         ("Save screenshot", "map-view.png", "Map 休.png"),
+        ("Move chunk   ·   (31, 0) → (32, 0)   ·   Save as a new world outside the original",
+         "Edited world", "Moved 休"),
+        ("Entity and POI records only   ·   Choose a new directory name for selected chunks",
+         "Selected chunks", "Entities 休"),
+        ("Entity and POI records only   ·   Choose a new directory for the world without selected chunks",
+         "Trimmed world", "Remaining 休"),
     ):
         choose(editor, title, root / output, suggested)
 
@@ -196,10 +202,28 @@ def check_outputs(root):
         expected["xPos"], expected["zPos"] = Int(i % 32), Int(i // 32)
         require(record[0] == stamp and canonical(parse(record[1])) == canonical(expected),
                 f"Wrong timestamp or NBT after moving {pair[i]} to {i}")
+    moved = root / "Moved 休"
+    remaining = {i: (t, raw) for i, t, raw in records(moved / REGION)}
+    require(remaining == {i: r for i, r in source.items() if i != 31}, "Wrong vacated chunk")
+    (slot, stamp, raw), = records(moved / "region/r.1.0.mca")
+    expected = parse(source[31][1])
+    expected["xPos"] = Int(32)
+    require(slot == 0 and stamp == source[31][0] and canonical(parse(raw)) == canonical(expected),
+            "Wrong coordinates, timestamp or NBT in new terrain region")
+
+    def entities(folder):
+        return {i: (t, raw) for i, t, raw in records(root / folder / "entities/r.1.0.mca")}
+
+    original = entities("source")
+    require(original.keys() == {1, 2, 3} and entities("Moved 休") == original, "Changed nearby entities")
+    require(entities("Entities 休") == {i: original[i] for i in (1, 2)}
+            and not list((root / "Entities 休/region").glob("*.mca")), "Wrong entity-only export")
+    require(entities("Remaining 休") == {3: original[3]} and region("Remaining 休") == source,
+            "Entity-only trim affected other records")
     with Image.open(root / "Map 休.png") as image:
         require(image.format == "PNG" and min(image.size) > 0, "Invalid screenshot")
         require(any(lo != hi for lo, hi in image.convert("RGB").getextrema()), "Blank map")
-    print("Verified CSV, exported and trimmed records, swap timestamps and NBT, and screenshot")
+    print("Verified CSV, export, trim, swap, screenshot, cross-region move and entity-only edits")
 
 
 def check(binary, screenshot, writes):

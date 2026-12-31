@@ -5,6 +5,7 @@ import argparse
 import io
 from pathlib import Path
 from random import Random
+from shutil import copytree
 import subprocess
 import tempfile
 
@@ -107,6 +108,39 @@ def check_csv_deletion(exe, root):
     print("Rejected six malformed selections without publishing any output")
 
 
+def check_unpopulated_selection(exe, jar, root):
+    """Select records in a terrain gap and beyond the last terrain file."""
+    source = root / "sparse"
+    (source / "region").mkdir(parents=True)
+    data = io.BytesIO()
+    nbt.File(dict(DataVersion=nbt.Int(3465), xPos=nbt.Int(0), zPos=nbt.Int(0))).write(data)
+    (source / REGION).write_bytes(fixture(data.getvalue(), 0, 0))
+    names = [REGION.name, "r.1.0.mca"]
+    sidecars(source, names)
+    before = snapshot(source)
+    scope = root / "sparse.csv"
+    body = b"0;0;1;0\n1;0;33;0\n"
+    scope.write_bytes(body)
+    for label, command in (("java", ["java", "-jar", jar]), ("rust", [exe])):
+        for mode in ("export", "delete"):
+            output = root / f"sparse-{label}-{mode}"
+            # Java deletes in place. Work exclusively on a disposable clone.
+            in_place = label == "java" and mode == "delete"
+            world = copytree(source, output) if in_place else source
+            target = [] if in_place else ["--output-world", output]
+            run(*command, "-m", mode, "-w", world, "--selection", scope, *target,
+                "--process-threads", "1", "--write-threads", "1")
+            assert snapshot(source) == before and scope.read_bytes() == body
+            for layer in ("region", "entities", "poi"):
+                for name in names:
+                    path = Path(layer) / name
+                    prior = list(records(source / path)) if (source / path).exists() else []
+                    expected = [row for row in prior if (row[0] == 1) == (mode == "export")]
+                    actual = list(records(output / path)) if (output / path).exists() else []
+                    assert actual == expected, (label, mode, path, len(actual), len(expected))
+            print(label, mode, "preserved records and timestamps at positions without terrain")
+
+
 def check_border_copy(exe, root):
     """A single trim must not consume the next border as regions are written."""
     source = root / "border"
@@ -175,6 +209,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         check_csv_deletion(args.exe.resolve(strict=True), root)
+        check_unpopulated_selection(args.exe.resolve(strict=True), args.jar.resolve(strict=True), root)
         check_border_copy(args.exe.resolve(strict=True), root)
         base = root / "world"
         base.mkdir()

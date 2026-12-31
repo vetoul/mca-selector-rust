@@ -95,7 +95,23 @@ impl WriteProgress {
         let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(*phase == Phase::Waiting, "Write progress already used");
         *phase = Phase::Preparing;
-        Ok(Active(self))
+        Ok(Active {
+            progress: self,
+            waiting_for_dialog: false,
+        })
+    }
+
+    /// Allow cancellation during a potentially large header scan. Return
+    /// to Waiting only after a successful scan, before showing the picker.
+    pub(crate) fn before_dialog<T>(&self, scan: impl FnOnce() -> Result<T>) -> Result<T> {
+        let mut active = self.begin()?;
+        let value = scan()?;
+        active.waiting_for_dialog = true;
+        drop(active);
+        // A cancellation racing the last header wins if it acquired the
+        // phase lock first. Once Waiting, only the picker can cancel.
+        self.check()?;
+        Ok(value)
     }
 
     pub(super) fn layer(&self, layer: &'static str, total: usize) -> Result<()> {
@@ -164,17 +180,50 @@ pub(crate) fn replace(
     Ok(())
 }
 
-pub(super) struct Active<'a>(&'a WriteProgress);
+pub(super) struct Active<'a> {
+    progress: &'a WriteProgress,
+    waiting_for_dialog: bool,
+}
 
 impl Drop for Active<'_> {
     fn drop(&mut self) {
-        *self.0.phase.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Finished;
+        let mut phase = self
+            .progress
+            .phase
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *phase = if self.waiting_for_dialog && *phase == Phase::Preparing {
+            Phase::Waiting
+        } else {
+            Phase::Finished
+        };
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancelling_at_the_last_header_prevents_the_save_dialog_and_write() -> Result<()> {
+        let progress = WriteProgress::default();
+        let result = progress.before_dialog(|| {
+            assert_eq!(progress.phase(), Phase::Preparing);
+            assert!(progress.cancel());
+            Ok(true)
+        });
+        assert!(result.is_err());
+        assert_eq!(progress.phase(), Phase::Finished);
+        assert!(progress.begin().is_err());
+
+        let progress = WriteProgress::default();
+        assert!(progress.before_dialog(|| Ok(true))?);
+        assert_eq!(progress.phase(), Phase::Waiting);
+        assert!(!progress.cancel());
+        let _save = progress.begin()?;
+        assert!(progress.cancel());
+        Ok(())
+    }
+
     #[test]
     fn abort_after_a_real_region_is_prepared_removes_the_entire_stage() -> Result<()> {
         use crate::{

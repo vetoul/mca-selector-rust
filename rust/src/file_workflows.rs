@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use anyhow::{Result, ensure};
+use mca_selector::region::{Writer, encode};
 use std::{fs, path::Path};
 
 #[test]
@@ -29,6 +30,21 @@ fn save_and_reopen_selection_then_export_trim_and_swap() -> Result<()> {
     let region = source.join("region/r.0.0.mca");
     let original = fs::read(&region)?;
     let metadata = fs::read(source.join("level.dat"))?;
+    // The terrain ends at X=31. Leave X=32 vacant for the move and
+    // create entity records without terrain in the next three positions.
+    fs::create_dir(source.join("entities"))?;
+    let entities = source.join("entities/r.1.0.mca");
+    let mut writer = Writer::create(&entities)?;
+    for x in 33..=35 {
+        let data = fastnbt::nbt!({"DataVersion":3465, "Position":[I;x,0], "Entities":[]});
+        writer.push(
+            (x - 32) as usize,
+            x as u32,
+            &encode(&fastnbt::to_bytes(&data)?)?,
+        )?;
+    }
+    writer.finish()?;
+    let original_entities = fs::read(&entities)?;
     let world = Arc::new(World::open(&source)?);
     compact_async(None, async move |cx, handle, _| {
         let mut selected = Selection::default();
@@ -43,19 +59,28 @@ fn save_and_reopen_selection_then_export_trim_and_swap() -> Result<()> {
             });
         })?;
         wait_for_single_tile(cx, handle).await?;
-        for (key, cancel) in [
-            ("ctrl-e", false),
-            ("ctrl-s", true),
-            ("ctrl-s", false),
-            ("ctrl-i", false),
-            ("ctrl-shift-e", false),
-            ("ctrl-d", false),
-            ("ctrl-m", false),
-            ("ctrl-p", false),
+        for (key, cancel, positions) in [
+            ("ctrl-e", false, None),
+            ("ctrl-s", true, None),
+            ("ctrl-s", false, None),
+            ("ctrl-i", false, None),
+            ("ctrl-shift-e", false, None),
+            ("ctrl-d", false, None),
+            ("ctrl-m", false, None),
+            ("ctrl-p", false, None),
+            ("ctrl-m", false, Some([31, 32])),
+            ("ctrl-shift-e", false, Some([33, 34])),
+            ("ctrl-d", false, Some([33, 34])),
         ] {
             cx.update_window(handle, |root, window, cx| -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
-                if cancel {
+                if let Some(xs) = positions {
+                    selected = Selection::default();
+                    for x in xs {
+                        selected.set(x, 0, true);
+                    }
+                    studio.update(cx, |s, _| s.change(selected.clone()));
+                } else if cancel {
                     selected.set(2, 2, true);
                     studio.update(cx, |s, _| s.change(selected.clone()));
                 }
@@ -85,9 +110,17 @@ fn save_and_reopen_selection_then_export_trim_and_swap() -> Result<()> {
                 );
                 ensure!(state.writing.is_none() && state.scan.is_none());
                 ensure!(state.world.as_ref().is_some_and(|w| Arc::ptr_eq(w, &world)));
-                let count = if key == "ctrl-e" { 1 } else { 2 };
+                let count = match positions {
+                    Some([31, 32]) => 1,
+                    Some(_) => 0,
+                    None if key == "ctrl-e" => 1,
+                    None => 2,
+                };
                 ensure!(*state.selected == selected && state.count == count, "{key}");
-                ensure!(state.unsaved_selection() == cancel, "{key}");
+                ensure!(
+                    state.unsaved_selection() == (cancel || positions.is_some()),
+                    "{key}"
+                );
                 if key == "ctrl-i" {
                     ensure!(state.filter.mode == Combine::Subtract);
                 }
@@ -98,6 +131,7 @@ fn save_and_reopen_selection_then_export_trim_and_swap() -> Result<()> {
         Ok(())
     })?;
     ensure!(original == fs::read(region)?);
+    ensure!(original_entities == fs::read(entities)?);
     ensure!(metadata == fs::read(source.join("level.dat"))?);
     fs::File::create_new(root.join("completed"))?;
     Ok(())

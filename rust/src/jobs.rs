@@ -685,8 +685,24 @@ pub fn run(
         action,
         Command::Compact | Command::Change(ChangeScope::Dimension)
     ) {
-        anyhow::ensure!(count > 0, "Select chunks on the map first");
+        // Export and trim apply the raw mask to each layer separately.
+        // Keep filters, image output and field edits scoped to terrain.
+        anyhow::ensure!(
+            count > 0
+                || matches!(
+                    action,
+                    Command::Export | Command::Delete | Command::DeleteLinked
+                ) && w.has_selected_sidecars(&selection, progress)?,
+            "Select chunks on the map first"
+        );
     }
+    let copy_title = |label| {
+        if count == 0 {
+            format!("{}   ·   {}", tr("Entity and POI records only"), tr(label))
+        } else {
+            tr(label).to_owned()
+        }
+    };
     let changes = if let Command::Change(scope) = action {
         Some(
             mca_selector::changes::fields::parse_for_editor(&tools.fields, tools.force)?
@@ -733,7 +749,9 @@ pub fn run(
                 .save_file()
         }
         Command::Export => dialog
-            .set_title(tr("Choose a new directory name for selected chunks"))
+            .set_title(copy_title(
+                "Choose a new directory name for selected chunks",
+            ))
             .set_file_name(tr("Selected chunks"))
             .save_file(),
         Command::Change(scope) => change_destination(&w, scope),
@@ -754,7 +772,7 @@ pub fn run(
             })
             .save_file(),
         Command::Delete | Command::DeleteLinked => dialog
-            .set_title(tr(
+            .set_title(copy_title(
                 "Choose a new directory for the world without selected chunks",
             ))
             .set_file_name(tr("Trimmed world"))
