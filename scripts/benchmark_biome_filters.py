@@ -1,4 +1,4 @@
-"""Compare biome, block, structure and entity filters on identical synthetic region files.
+"""Compare biome, block, structure, entity and metadata filters on identical synthetic region files.
 
 All selections are checked against the fixture coordinates. Only temporary
 copies are read by the editors. Rust-only checks cover
@@ -10,9 +10,11 @@ from contextlib import nullcontext
 import csv
 import io
 from itertools import permutations
+import os
 from pathlib import Path
 from statistics import median
 import struct
+import subprocess
 from tempfile import TemporaryDirectory
 import zlib
 
@@ -76,6 +78,14 @@ STRUCTURE_CASES = {
     f"{era}-{case}": (version, query)
     for era, version in [("legacy", 2730), ("modern", 3465)]
     for case, query in [("references", FOOTPRINT), ("starts", START), ("both", BOTH_STRUCTURES)]
+}
+
+
+ACTIVITY = "InhabitedTime < 1200"
+METADATA_CASES = {
+    "metadata-level": (2730, ACTIVITY + " AND Status = full"),
+    "metadata-root": (3465, ACTIVITY + " AND Status = full"),
+    "metadata-pending": (5141, ACTIVITY),
 }
 
 
@@ -150,7 +160,25 @@ def biome(name):
     return nbt.Compound(palette=nbt.List([nbt.String("minecraft:" + name)]))
 
 
-def template(version, forest, gold, sets=False, vary=False, membership=False, structures=False):
+# Include simple and multi-property states in the two classic metadata cases.
+# Rotating the palette and the indices together leaves these blocks unchanged.
+METADATA_STATES = {
+    "stone": ("oak_log", {"axis": "y"}),
+    "dirt": ("grass_block", {"snowy": "false"}),
+    "gravel": ("water", {"level": "0"}),
+    "sand": ("oak_stairs", {"facing": "north", "half": "bottom", "shape": "straight", "waterlogged": "false"}),
+}
+
+
+def metadata_state(block):
+    if block not in METADATA_STATES:
+        return nbt.Compound(Name=nbt.String("minecraft:" + block))
+    name, properties = METADATA_STATES[block]
+    return nbt.Compound(Name=nbt.String("minecraft:" + name),
+                        Properties=nbt.Compound({k: nbt.String(v) for k, v in properties.items()}))
+
+
+def template(version, forest, gold, sets=False, vary=False, membership=False, structures=False, activity=False):
     """Save the decisive names near the end and status after sections."""
     rows = nbt.List[nbt.Compound]()
     for y in range(-4 if version >= 2834 else 0, 20 if version >= 2834 else 16):
@@ -176,8 +204,11 @@ def template(version, forest, gold, sets=False, vary=False, membership=False, st
                 word = sum(((i - shift) % len(ids)) << (4 * i) for i in range(16))
             else:
                 word = 0x7654321076543210
-            names = [nbt.String("minecraft:" + name) for name in ids]
-            palette = nbt.List(names if version >= 5009 else [nbt.Compound(Name=s) for s in names])
+            if activity and version < 5009:
+                palette = nbt.List([metadata_state(block) for block in ids])
+            else:
+                names = [nbt.String("minecraft:" + name) for name in ids]
+                palette = nbt.List(names if version >= 5009 else [nbt.Compound(Name=s) for s in names])
             data = nbt.LongArray([word] * 256)
             if version < 2834:
                 row.update(Palette=palette, BlockStates=data)
@@ -202,13 +233,17 @@ def template(version, forest, gold, sets=False, vary=False, membership=False, st
         values[-1] = 4 if forest else 1
         body.update(Sections=rows, Status=nbt.String("full"),
                     Biomes=nbt.ByteArray(values) if version < 1451 else nbt.IntArray(values))
-        body = nbt.Compound(Level=body)
     else:
         body.update(sections=rows, yPos=nbt.Int(-4))
         if version >= 5116:
             body["status"] = nbt.String("minecraft:noise_biomes")
         else:
             body["Status"] = nbt.String("minecraft:full")
+    if activity:
+        # The forest fixture marks even X. Keep both filter fields after the section list.
+        body["InhabitedTime"] = nbt.Long(42 if forest else 2400)
+    if version < 2834:
+        body = nbt.Compound(Level=body)
     body["DataVersion"] = nbt.Int(version)
     stream = io.BytesIO()
     nbt.File(body).write(stream)
@@ -219,10 +254,10 @@ def template(version, forest, gold, sets=False, vary=False, membership=False, st
     return data, x, z
 
 
-def generate(world, version, side, sets=False, vary=False, membership=False, structures=False):
+def generate(world, version, side, sets=False, vary=False, membership=False, structures=False, activity=False):
     region = world / "region"
     region.mkdir(parents=True)
-    layouts = {(f, g): template(version, f, g, sets, vary, membership, structures)
+    layouts = {(f, g): template(version, f, g, sets, vary, membership, structures, activity)
                for f in (True, False) for g in (True, False)}
     for rx in range(-(side // 2), side - side // 2):
         for rz in range(side):
@@ -242,7 +277,11 @@ def generate(world, version, side, sets=False, vary=False, membership=False, str
 
 def run_case(root, programs, case, query, side, threads, writer, rounds):
     world = root / "source"
-    files = {p: digest(p) for p in world.glob("*/*.mca")}
+
+    def inputs():
+        return {p: (p.stat().st_mtime_ns, digest(p)) for p in world.rglob("*") if p.is_file()}
+
+    files = inputs()
     assert sum(p.parent.name == "region" for p in files) == side * side
     assert len(files) == side * side * (2 if case.startswith("separate-") else 1)
     start = -32 * (side // 2)
@@ -269,7 +308,19 @@ def run_case(root, programs, case, query, side, threads, writer, rounds):
             output = root / f"{case}-{turn}-{name}.csv"
             command = [*programs[name], "-m", "select", "-w", world, "-q", query,
                        "--process-threads", str(threads), "--write-threads", "1", "-o", output]
-            ms, peak = timed(command, root)
+            if case in METADATA_CASES:
+                # Each launch gets an empty application cache, including the warmup.
+                profile = output.with_suffix("")
+                profile.mkdir()
+                home = str(profile)
+                env = dict(os.environ, LOCALAPPDATA=home, APPDATA=home, HOME=home, TMP=home, TEMP=home,
+                           XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
+                           RAYON_NUM_THREADS=str(threads))
+                if name == "java":
+                    command[1:1] = [f"-Duser.home={home}", f"-DlogDir={home}"]
+                ms, peak = timed(command, profile, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            else:
+                ms, peak = timed(command, root)
             assert output.is_file(), (case, name, "missing selection", query)
             selected = coordinates(output)
             if selected != expected:
@@ -281,7 +332,7 @@ def run_case(root, programs, case, query, side, threads, writer, rounds):
                 samples[name].append(ms)
                 writer.writerow([case, turn, position, name, side * side * 1024,
                                  len(selected), round(ms, 3), peak])
-    assert files == {p: digest(p) for p in world.glob("*/*.mca")}
+    assert files == inputs(), f"{case}: input file, timestamp or contents changed"
     print(f"{case}, {len(expected)} selected, all coordinates and inputs verified")
     if writer:
         for name, times in samples.items():
@@ -300,6 +351,7 @@ def main():
                         help="Timed rounds with --csv, in multiples of six for balanced launch order")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sets", action="store_true", help="Exercise 24-biome lists and merged numeric IDs")
+    mode.add_argument("--metadata", action="store_true", help="Time late activity and status fields with fresh caches")
     mode.add_argument("--entities", action="store_true", help="Check embedded and separate entity lists")
     mode.add_argument("--structures", action="store_true", help="Check structure references and starts")
     mode.add_argument("--blocks", action="store_true", help="Check exact and combined block filters")
@@ -332,6 +384,8 @@ def main():
         cases = BLOCK_CASES if args.blocks else SET_CASES if args.sets else CASES
         if args.legacy_membership:
             cases = MEMBERSHIP
+        elif args.metadata:
+            cases = METADATA_CASES
         elif args.structures:
             cases = STRUCTURE_CASES
         elif args.entities:
@@ -343,7 +397,7 @@ def main():
                     generate_entities(root / "source", version, args.side)
                 else:
                     generate(root / "source", version, args.side, args.sets, args.vary_palettes,
-                             args.legacy_membership, args.structures)
+                             args.legacy_membership, args.structures, activity=args.metadata)
                 for case, (target, query) in cases.items():
                     if version == target:
                         rust_only = version >= 5116 or case == "set-exact" or "StructureStarts" in query

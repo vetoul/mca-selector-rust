@@ -322,6 +322,9 @@ impl Fields {
                         StatusTag::Other
                     });
                 }
+                b"Sections" | b"sections" if tag == Tag::List => {
+                    super::section_skip::skip_sections(input)?
+                }
                 b"Level" if root => field!(8, Level, Compound, {
                     let Some(level) = Self::project(input, false)? else {
                         return Ok(None);
@@ -346,6 +349,10 @@ fn read_status(input: &mut Walk<'_>) -> Result<Cow<'static, str>> {
         raw => Cow::Owned(cesu8::from_java_cesu8(raw)?.into_owned()),
     })
 }
+
+#[cfg(test)]
+#[path = "metadata_section_tests.rs"]
+mod section_tests;
 
 #[cfg(test)]
 mod tests {

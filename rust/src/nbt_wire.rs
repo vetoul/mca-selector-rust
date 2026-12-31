@@ -28,6 +28,8 @@ mod section_names;
 pub(crate) use section_names::SectionNames;
 #[path = "byte_array_ref.rs"]
 mod byte_array_ref;
+#[path = "section_skip.rs"]
+mod section_skip;
 pub(crate) use byte_array_ref::ByteArrayRef;
 #[path = "terrain_position.rs"]
 mod terrain_position;
